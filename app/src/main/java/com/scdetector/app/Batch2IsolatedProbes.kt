@@ -440,6 +440,9 @@ object Batch2IsolatedRunner {
             if (avdSeqno > 0L && mmOk == 1 && mmPl > 0L && avdSeqno != mmPl) {
                 d1Hits += "J2 avd.seqno($avdSeqno) != mmap.policyload($mmPl) (selinux_hide fake_status split!)"
             }
+            if (avdSeqno >= 4L && ((rdOk == 1 && rdPl == 0L) || (mmOk == 1 && mmPl == 0L))) {
+                d1Hits += "J2 silent kernel policydb reload desync: avd.seqno=$avdSeqno while status.policyload(rd=$rdPl,mm=$mmPl)==0 (KSU late-load/selinux_hide!)"
+            }
             if (mmOk == 1 && mmOffErr != 5) {
                 d1Hits += "status mmap(offset=pg) err=$mmOffErr != native EIO(5) (fake_status!)"
             }

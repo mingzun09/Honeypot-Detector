@@ -116,7 +116,7 @@
 
 - **`D1 / D2 / D2S / D3 / C5`（针对 KernelSU 越狱模式 `late-load` 与 `selinux_hide` 的 `J1–J5` 增强）**：
   - **`J1` (`D2S`)**：改用 `openat(O_RDONLY)` 探测 DAC 世界可读（`0644`/`0444`）但 SELinux 强禁的 `/sys/fs/selinux/{enforce,status,policyvers}`，彻底修复原 DAC 掩盖 Permissive 的盲区；
-  - **`J2` (`D1`)**：在 `AppZygote` 中校验 `/sys/fs/selinux/access` 第 5 字段 `avd.seqno == status.policyload`、`/sys/fs/selinux/enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)` 偏移行为及 `mmap(RW) == EACCES`；
+  - **`J2` (`D1`)**：在 `AppZygote` 中校验 `/sys/fs/selinux/access` 第 5 字段 `avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 的内核静默热修脱节，已在 OPPO `PLN110` 越狱模式实测 `seq=16 vs rdPl=0` 验证）、`/sys/fs/selinux/enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)` 偏移行为及 `mmap(RW) == EACCES`；
   - **`J3` (`D3`)**：新增 `ro.boot.selinux=permissive` 校验与 Bionic `prop_area` 线性分配器空叶墓碑（`resetprop --delete`）审计；
   - **`J4` (`D2`)**：补齐主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希闭环，并在 `AppZygote` 内下沉轻量 EROFS/`renameat2`；
   - **`J5` (`C5`)**：在 Linux 6.8+ 上以 `/data` 的 `STATX_MNT_ID_UNIQUE` 为时间基线检测核心 5 大只读分区的后置挂载倒置，并扩充 HyperOS 4 `/mnt/vendor/mi_product/` 只读白名单。
