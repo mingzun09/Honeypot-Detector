@@ -10,9 +10,8 @@
 -keep class com.scdetector.app.ProbeB2Service { *; }
 -keep class com.scdetector.app.ProbeIsolatedService { *; }
 
-# Keep reflection targets used by KeyAttestationHoneyBadger & ZygiskArtHoneyBadger
+# Suppress harmless warnings on dynamic framework reflection targets
 -dontwarn android.os.SystemProperties
+-dontwarn android.security.KeyStoreManager
+-dontwarn android.security.keystore.KeyStoreManager
 -dontwarn android.security.keystore2.**
--keepclassmembers class com.scdetector.app.KeyAttestationHoneyBadger { *; }
--keepclassmembers class com.scdetector.app.ZygiskArtHoneyBadger { *; }
--keepclassmembers class com.scdetector.app.HmaRemoteHoneyBadger { *; }

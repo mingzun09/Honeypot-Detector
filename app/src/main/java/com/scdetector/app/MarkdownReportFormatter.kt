@@ -16,7 +16,58 @@ import java.util.Locale
 object MarkdownReportFormatter {
 
     private fun mdCell(text: String): String =
-        text.replace("|", "\\|").replace("\r", " ").replace("\n", " ").trim()
+        text.replace("|", "\\|")
+            .replace("`", "'")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+
+    private fun mdHtml(text: String): String =
+        text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+
+    private fun appendCodeBlock(sb: StringBuilder, lang: String, content: String) {
+        var maxRun = 0
+        var cur = 0
+        for (ch in content) {
+            if (ch == '`') {
+                cur++
+                if (cur > maxRun) maxRun = cur
+            } else {
+                cur = 0
+            }
+        }
+        val fence = "`".repeat(maxOf(3, maxRun + 1))
+        sb.appendLine("$fence$lang")
+        sb.appendLine(content)
+        sb.appendLine(fence)
+    }
+
+    private fun localizedDomainTitle(d: DomainSummary, isZh: Boolean): String = if (!isZh) {
+        d.title
+    } else {
+        when (d.key) {
+            "attestation" -> "硬件证明 / TEE (TS · Teesim · OMK)"
+            "zygisk" -> "Zygisk / ART (ReZygisk · LSPosed · HMA)"
+            "ksu" -> "KSU / 内核 VFS (SukiSU · NoMount)"
+            else -> d.title
+        }
+    }
+
+    private fun localizedDomainSummary(d: DomainSummary, isZh: Boolean): String = if (!isZh) {
+        d.summary
+    } else {
+        when (d.verdict) {
+            "DETECTED" -> "检出异常 (T1=${d.tier1Hits}, 分值=${d.score}/100)"
+            "SUSPICIOUS" -> "存在启发式可疑项 (分值=${d.score}/100)"
+            "UNAVAILABLE" -> "当前环境不可用"
+            else -> "全部不变量校验通过"
+        }
+    }
 
     private fun formatUs(us: Long): String = when {
         us <= 0L -> "-"
@@ -65,10 +116,8 @@ object MarkdownReportFormatter {
             sb.appendLine()
         }
         complexRows.forEach { (k, v) ->
-            sb.appendLine("- `$k`:")
-            sb.appendLine("```json")
-            sb.appendLine(v)
-            sb.appendLine("```")
+            sb.appendLine("- `${mdCell(k)}`:")
+            appendCodeBlock(sb, "json", v)
         }
     }
 
@@ -116,7 +165,7 @@ object MarkdownReportFormatter {
         sb.appendLine(if (isZh) "| 技术域 | 判定 | Tier 1 命中 | 风险分值 | 说明 |" else "| Domain | Verdict | Tier 1 Hits | Score | Summary |")
         sb.appendLine("| :--- | :--- | :---: | :---: | :--- |")
         report.domains.forEach { d ->
-            sb.appendLine("| ${mdCell(d.title)} | ${verdictIcon(d.verdict)} | `${d.tier1Hits}` | `${d.score}/100` | ${mdCell(d.summary)} |")
+            sb.appendLine("| ${mdCell(localizedDomainTitle(d, isZh))} | ${verdictIcon(d.verdict)} | `${d.tier1Hits}` | `${d.score}/100` | ${mdCell(localizedDomainSummary(d, isZh))} |")
         }
         sb.appendLine()
 
@@ -161,9 +210,7 @@ object MarkdownReportFormatter {
                 sb.appendLine()
                 if (f.evidence.isNotBlank()) {
                     sb.appendLine(if (isZh) "**核心证据串**" else "**Core Evidence**")
-                    sb.appendLine("```text")
-                    sb.appendLine(f.evidence)
-                    sb.appendLine("```")
+                    appendCodeBlock(sb, "text", f.evidence)
                     sb.appendLine()
                 }
                 appendRawEvidenceTable(sb, f.rawEvidence, isZh)
@@ -203,15 +250,13 @@ object MarkdownReportFormatter {
                 val summary = ProbeLocalizer.summary(f, isZh)
                 val codeTag = if (f.code.isNotEmpty()) "[${f.code}] " else ""
                 sb.appendLine("<details>")
-                sb.appendLine("<summary><strong>$codeTag${mdCell(title)}</strong> (<code>${f.id}</code> · ${verdictIcon(f.verdict)} · T${f.tier} · +${f.score} · P${f.phase}/${f.isolation} · ${formatUs(f.durationUs)})</summary>")
+                sb.appendLine("<summary><strong>${mdHtml(codeTag + title)}</strong> (<code>${mdHtml(f.id)}</code> · ${verdictIcon(f.verdict)} · T${f.tier} · +${f.score} · P${f.phase}/${mdHtml(f.isolation)} · ${formatUs(f.durationUs)})</summary>")
                 sb.appendLine()
                 sb.appendLine("- **${if (isZh) "结论摘要" else "Summary"}**: $summary")
                 sb.appendLine()
                 if (f.evidence.isNotBlank()) {
                     sb.appendLine(if (isZh) "**核心证据串**" else "**Core Evidence**")
-                    sb.appendLine("```text")
-                    sb.appendLine(f.evidence)
-                    sb.appendLine("```")
+                    appendCodeBlock(sb, "text", f.evidence)
                     sb.appendLine()
                 }
                 appendRawEvidenceTable(sb, f.rawEvidence, isZh)

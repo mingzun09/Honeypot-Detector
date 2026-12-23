@@ -33,6 +33,7 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_B3,  "B3",  "zygisk_atexit",       "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b3_atexit_audit },
     { HB_P_B4,  "B4",  "zygisk_anon_elf",     "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b4_vma_closed_loop },
     { HB_P_B10, "B10", "zygisk_cfi_shadow",   "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b10_cfi_shadow },
+    { HB_P_B12, "B12", "zygisk_sigaction",    "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b12_sigaction_audit },
     { HB_P_C6,  "C6",  "ksu_global_residue",        "ksu_vfs",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_c6_global_residue },
     { HB_P_D3,  "D3",  "ksu_prop_integrity",        "ksu_abi",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_d3_prop_integrity },
     { HB_P_D6,  "D6",  "ksu_jailbreak_chronometer", "ksu_abi",    0, HB_ISO_IN_PROC, DEP_NONE, hb_probe_d6_jailbreak_chronometer },
@@ -43,6 +44,7 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_C1,  "C1",  "ksu_erofs_statx",     "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c1_erofs_statx },
     { HB_P_C3,  "C3",  "ksu_erofs_dirent",    "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c3_erofs_dirent },
     { HB_P_C5,  "C5",  "ksu_mount_topo",      "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c5_mount_matrix },
+    { HB_P_C7,  "C7",  "ksu_fdinfo_oracle",   "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c7_fdinfo_oracle },
 
     /* Phase 3: Segmented low/medium side-effect active checks */
     { HB_P_C2,  "C2",  "ksu_vfs_mmap_w_ok",   "ksu_vfs",    3, HB_ISO_FORK,    DEP_SNAP | DEP_VFS_WALK, hb_probe_c2_vfs_mmap_w_ok },
@@ -227,19 +229,20 @@ int hb_parse_probe_csv(const char *csv, uint32_t *out_mask) {
 }
 
 char *hb_list_probes_json_alloc(void) {
-    size_t cap = 4096;
+    size_t cap = 8192;
     char *buf = (char *)malloc(cap);
     if (!buf) return NULL;
+    buf[0] = '\0';
     size_t len = 0;
-    len += (size_t)snprintf(buf + len, cap - len, "[\n");
+    len = hb_sb_appendf(buf, cap, len, "[\n");
     for (size_t i = 0; i < k_probe_count; i++) {
         const hb_probe_desc_t *p = &k_probes[i];
         const char *iso = (p->iso_mode == HB_ISO_FORK) ? "fork_child" : "in_proc";
-        len += (size_t)snprintf(buf + len, cap - len,
+        len = hb_sb_appendf(buf, cap, len,
             "  {\"code\":\"%s\",\"id\":\"%s\",\"domain\":\"%s\",\"phase\":%d,\"isolation\":\"%s\",\"deps\":%u}%s\n",
             p->code, p->id, p->domain, p->phase, iso, p->deps, (i + 1 < k_probe_count) ? "," : "");
     }
-    len += (size_t)snprintf(buf + len, cap - len, "]\n");
+    len = hb_sb_appendf(buf, cap, len, "]\n");
     return buf;
 }
 

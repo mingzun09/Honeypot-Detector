@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -18,6 +19,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/system_properties.h>
 #include <sys/utsname.h>
 #include <sys/vfs.h>
@@ -154,8 +156,8 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
     int oem_legit_overlays = 0;
     char ev[350] = "";
 
-    unsigned int data_maj = (unsigned int)((snap->data_dev >> 8) & 0xfffU);
-    unsigned int data_min = (unsigned int)(snap->data_dev & 0xffU);
+    unsigned int data_maj = (unsigned int)major(snap->data_dev);
+    unsigned int data_min = (unsigned int)minor(snap->data_dev);
 
     for (int i = 0; i < snap->mnt_count; i++) {
         const hb_mnt_t *m = &snap->mnts[i];
@@ -186,10 +188,11 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
             }
         }
 
-        /* 3. DLKM integrity (/vendor_dlkm & /system_dlkm must be ro erofs/ext4 on dm-*) */
+        /* 3. DLKM integrity (/vendor_dlkm & /system_dlkm must be ro erofs/ext4 on dm- or mapper/) */
         if (strcmp(m->mp, "/vendor_dlkm") == 0 || strcmp(m->mp, "/system_dlkm") == 0) {
             int ok_fs  = (strcmp(m->fs_type, "erofs") == 0 || strcmp(m->fs_type, "ext4") == 0);
-            int ok_src = (strncmp(m->source, "/dev/block/dm-", 14) == 0);
+            int ok_src = (strncmp(m->source, "/dev/block/dm-", 14) == 0 ||
+                          strncmp(m->source, "/dev/block/mapper/", 18) == 0);
             if (!ok_fs || !m->is_ro || !ok_src) {
                 dlkm_tampered++;
                 snprintf(ev, sizeof(ev), "DLKM tampered: %s fs=%s ro=%d src=%s",
@@ -324,8 +327,8 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
     }
 
     /* 2. Zygote-inherited /proc/self/maps vs stat() ghost device split on RO partitions */
-    unsigned int data_maj = (unsigned int)((snap->data_dev >> 8) & 0xfffU);
-    unsigned int data_min = (unsigned int)(snap->data_dev & 0xffU);
+    unsigned int data_maj = (unsigned int)major(snap->data_dev);
+    unsigned int data_min = (unsigned int)minor(snap->data_dev);
     char last_checked[256] = "";
     for (int i = 0; i < snap->vma_count; i++) {
         const hb_vma_t *v = &snap->vmas[i];
@@ -435,6 +438,55 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
 }
 
 /* ============================================================================
+ * [C7] O_PATH /proc/self/fdinfo/<pfd> mnt_id/ino <-> statx <-> fstatfs(f_fsid)
+ * Pierces VFS/statx/mountinfo hooks via independent fs/proc/fd.c seq_show path.
+ * ============================================================================ */
+void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+
+    int hits = w->c7_mntid_mismatch_hits + w->c7_ino_mismatch_hits + w->c7_fsid_mismatch_hits;
+    char raw[384] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"filesChecked\":%d,\"mntIdMismatch\":%d,\"inoMismatch\":%d,\"fsidMismatch\":%d}",
+                 w->c7_files_checked, w->c7_mntid_mismatch_hits,
+                 w->c7_ino_mismatch_hits, w->c7_fsid_mismatch_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (w->c7_files_checked == 0) {
+        hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
+                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "No /proc/self/fdinfo entries readable for RO O_PATH samples",
+                          "gracefully skipped (fdinfo unavailable or 0 RO files scanned)",
+                          raw[0] ? raw : NULL);
+    } else if (hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "O_PATH fdinfo/fstatfs oracle break: mnt_id=%d ino=%d fsid=%d (%d RO files)",
+                 w->c7_mntid_mismatch_hits, w->c7_ino_mismatch_hits,
+                 w->c7_fsid_mismatch_hits, w->c7_files_checked);
+        hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
+                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, w->c7_first_ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d RO O_PATH fdinfo mnt_id/ino & fstatfs f_fsid match statx & mountinfo",
+                 w->c7_files_checked);
+        hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
+                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "verified /proc/self/fdinfo mnt_id & ino == statx == fstatfs(O_PATH)",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
  * [C2] Phase 3B Disposable fork() Child: mmap()->maps + mincore + faccessat(W_OK)
  * ============================================================================ */
 typedef struct {
@@ -466,6 +518,15 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                                                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (shm == MAP_FAILED) return;
     memset(shm, 0, sizeof(*shm));
+
+    /* Pre-allocate maps read buffer BEFORE fork() so child NEVER calls malloc/realloc/free! */
+    const size_t maps_cap = 1024 * 1024;
+    char *maps_buf = (char *)mmap(NULL, maps_cap, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (maps_buf == MAP_FAILED) {
+        munmap(shm, pg);
+        return;
+    }
 
     pid_t pid = fork();
     if (pid == 0) {
@@ -550,11 +611,23 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                 unsigned char mc = 0;
                 int mc_rc = mincore(p, pg, &mc);
 
-                char *mbuf = NULL;
                 int found_vma = 0;
-                if (hb_raw_read_file("/proc/self/maps", &mbuf, NULL, NULL) == 0 && mbuf) {
+                long mfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc/self/maps",
+                                           O_RDONLY | O_CLOEXEC, 0, 0, 0);
+                if (mfd >= 0) {
+                    size_t mlen = 0;
+                    while (mlen + 1 < maps_cap) {
+                        long mr = hb_raw_syscall6(__NR_read, mfd, (long)(uintptr_t)(maps_buf + mlen),
+                                                  (long)(maps_cap - 1 - mlen), 0, 0, 0);
+                        if (mr == -EINTR) continue;
+                        if (mr <= 0) break;
+                        mlen += (size_t)mr;
+                    }
+                    hb_raw_syscall6(__NR_close, mfd, 0, 0, 0, 0, 0);
+                    maps_buf[mlen] = '\0';
+
                     uintptr_t target_addr = (uintptr_t)p;
-                    char *line = mbuf;
+                    char *line = maps_buf;
                     while (line && *line) {
                         char *nl = strchr(line, '\n');
                         if (nl) *nl = '\0';
@@ -582,7 +655,6 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                         }
                         line = nl ? (nl + 1) : NULL;
                     }
-                    free(mbuf);
                 }
 
                 if (mc_rc == 0 && !found_vma) {
@@ -638,6 +710,7 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                           "zero parent maps pollution; all samples matched EROFS/statx invariants",
                           raw[0] ? raw : NULL);
     }
+    munmap(maps_buf, maps_cap);
     munmap(shm, pg);
 }
 
@@ -788,8 +861,13 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
         long sp = hb_raw_syscall6(__NR_setpriority, PRIO_USER, u, -20L, 0, 0, 0);
         if (gp != -ESRCH) app_vis++;
         if ((gp == -ESRCH) != (sp == -ESRCH)) {
-            gp_sp_mis++;
-            if (pev[0] == '\0') snprintf(pev, sizeof(pev), "app uid=%ld getprio=%ld vs setprio(-20)=%ld", u, gp, sp);
+            /* Retry once immediately to eliminate transient lmkd process exit race between the two syscalls */
+            long gp2 = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
+            long sp2 = hb_raw_syscall6(__NR_setpriority, PRIO_USER, u, -20L, 0, 0, 0);
+            if ((gp2 == -ESRCH) != (sp2 == -ESRCH)) {
+                gp_sp_mis++;
+                if (pev[0] == '\0') snprintf(pev, sizeof(pev), "app uid=%ld getprio=%ld vs setprio(-20)=%ld", u, gp2, sp2);
+            }
         }
     }
 
@@ -1100,14 +1178,16 @@ static int is_security_immutable_ro_prop(const char *name) {
     return 0;
 }
 
-/* J3: Bionic prop_area bump-allocator conservation & resetprop --delete empty-leaf audit */
+/* J3 / D3+: Bionic prop_area bump-allocator conservation, empty-leaf & leaf-offset monotonicity audit */
 typedef struct {
     const uint8_t *data;
     uint32_t data_size;
     uint32_t bytes_used;
     int nodes_visited;
     int empty_leaves;
+    int order_anom;
     uint64_t accounted_bytes;
+    char order_ev[220];
 } pa_walk_t;
 
 static void walk_prop_bt(pa_walk_t *w, uint32_t off, int depth) {
@@ -1123,7 +1203,8 @@ static void walk_prop_bt(pa_walk_t *w, uint32_t off, int depth) {
     memcpy(&children, w->data + off + 16, 4);
     if (namelen > 256u || off + 20u + namelen + 1u > w->data_size) return;
 
-    w->accounted_bytes += ((20u + namelen + 1u + 3u) & ~3u);
+    uint32_t bt_aligned = ((20u + namelen + 1u + 3u) & ~3u);
+    w->accounted_bytes += bt_aligned;
 
     /* Non-root prop_bt with children==0 && prop==0 cannot exist in stock init (resetprop --delete tombstone!) */
     if (off != 0 && children == 0 && prop_off == 0) {
@@ -1138,6 +1219,19 @@ static void walk_prop_bt(pa_walk_t *w, uint32_t off, int depth) {
         size_t nlen = strnlen(pname, maxn);
         if (nlen < maxn) {
             w->accounted_bytes += ((96u + (uint32_t)nlen + 1u + 3u) & ~3u);
+            /* D3+ bump-allocator monotonicity: for leaf security ro.boot.* props (children==0),
+             * stock init allocates prop_bt & prop_info back-to-back (prop_off == off + bt_aligned).
+             * resetprop --delete + recreate leaves bt in place and appends new prop_info at area tail! */
+            if (children == 0 && is_security_immutable_ro_prop(pname)) {
+                if (prop_off < off + bt_aligned || prop_off > off + bt_aligned + 256u) {
+                    w->order_anom++;
+                    if (w->order_ev[0] == '\0') {
+                        snprintf(w->order_ev, sizeof(w->order_ev),
+                                 "bump-alloc jump on %s (bt=%u exp=%u actual=%u)",
+                                 pname, off, off + bt_aligned, prop_off);
+                    }
+                }
+            }
         }
         if (ser & (1u << 16)) { /* kLongFlag */
             uint32_t loff = 0;
@@ -1158,49 +1252,86 @@ static void walk_prop_bt(pa_walk_t *w, uint32_t off, int depth) {
     if (children != 0 && children != off) walk_prop_bt(w, children, depth + 1);
 }
 
-static void audit_mapped_prop_areas(const hb_proc_snap_t *snap, int *out_areas,
-                                    int *out_empty_leaves, int *out_tombstone_areas,
-                                    char *ev, size_t ev_sz) {
+/* D3+: Re-scan live /proc/self/maps AFTER __system_property_foreach() so 100% of readable
+ * /dev/__properties__/u:object_r:* areas are audited via safe copy! */
+static void audit_all_prop_areas_live(int *out_areas, int *out_empty_leaves,
+                                      int *out_tombstone_areas, int *out_order_anom,
+                                      char *ev, size_t ev_sz) {
     *out_areas = 0;
     *out_empty_leaves = 0;
     *out_tombstone_areas = 0;
-    if (!snap || !snap->vmas) return;
+    *out_order_anom = 0;
 
-    for (int i = 0; i < snap->vma_count; i++) {
-        const hb_vma_t *v = &snap->vmas[i];
-        if (!v->r || v->end <= v->start) continue;
-        if (strncmp(v->path, "/dev/__properties__/u:object_r:", 31) != 0) continue;
-        size_t sz = (size_t)(v->end - v->start);
-        if (sz < 256 || sz > 256 * 1024) continue;
+    char *mbuf = NULL;
+    if (hb_raw_read_file("/proc/self/maps", &mbuf, NULL, NULL) != 0 || !mbuf) return;
 
-        const uint8_t *base = (const uint8_t *)v->start;
-        uint32_t bytes_used = 0, magic = 0, ver = 0;
-        memcpy(&bytes_used, base + 0, 4);
-        memcpy(&magic,      base + 8, 4);
-        memcpy(&ver,        base + 12, 4);
-        if (magic != 0x504f5250U || ver != 0xfc6ed0abU) continue;
-        uint32_t data_sz = (uint32_t)(sz - 128u);
-        if (bytes_used == 0 || bytes_used > data_sz) continue;
+    uint8_t *copy_buf = (uint8_t *)malloc(256 * 1024);
+    if (!copy_buf) {
+        free(mbuf);
+        return;
+    }
 
-        (*out_areas)++;
-        pa_walk_t w;
-        memset(&w, 0, sizeof(w));
-        w.data = base + 128u;
-        w.data_size = data_sz;
-        w.bytes_used = bytes_used;
-        walk_prop_bt(&w, 0, 0);
+    char *line = mbuf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
 
-        if (w.empty_leaves > 0 && bytes_used + 4096u < data_sz) {
-            *out_empty_leaves += w.empty_leaves;
-            if (ev[0] == '\0') {
-                snprintf(ev, ev_sz, "resetprop --delete empty leaf in %s (empty=%d used=%u acct=%llu)",
-                         v->path + 20, w.empty_leaves, bytes_used, (unsigned long long)w.accounted_bytes);
+        unsigned long long s = 0, e = 0, off = 0, ino = 0;
+        unsigned int dmaj = 0, dmin = 0;
+        char perm[8] = "", mpath[256] = "";
+        int m = sscanf(line, "%llx-%llx %7s %llx %x:%x %llu %255[^\n]",
+                       &s, &e, perm, &off, &dmaj, &dmin, &ino, mpath);
+        if (m >= 8 && perm[0] == 'r' && e > s) {
+            char *mp = mpath;
+            while (*mp == ' ' || *mp == '\t') mp++;
+            if (strncmp(mp, "/dev/__properties__/u:object_r:", 31) == 0) {
+                size_t sz = (size_t)(e - s);
+                if (sz >= 256 && sz <= 256 * 1024) {
+                    uint8_t hdr[16];
+                    if (hb_safe_copy_from_self((const void *)(uintptr_t)s, hdr, sizeof(hdr)) == 0) {
+                        uint32_t bytes_used = 0, magic = 0, ver = 0;
+                        memcpy(&bytes_used, hdr + 0, 4);
+                        memcpy(&magic,      hdr + 8, 4);
+                        memcpy(&ver,        hdr + 12, 4);
+                        uint32_t data_sz = (uint32_t)(sz - 128u);
+                        if (magic == 0x504f5250U && ver == 0xfc6ed0abU &&
+                            bytes_used > 0 && bytes_used <= data_sz &&
+                            hb_safe_copy_from_self((const void *)((uintptr_t)s + 128u),
+                                                   copy_buf, bytes_used) == 0) {
+                            (*out_areas)++;
+                            pa_walk_t w;
+                            memset(&w, 0, sizeof(w));
+                            w.data = copy_buf;
+                            w.data_size = bytes_used;
+                            w.bytes_used = bytes_used;
+                            walk_prop_bt(&w, 0, 0);
+
+                            if (w.empty_leaves > 0 && bytes_used + 4096u < data_sz) {
+                                *out_empty_leaves += w.empty_leaves;
+                                if (ev[0] == '\0') {
+                                    snprintf(ev, ev_sz, "resetprop --delete empty leaf in %s (empty=%d used=%u acct=%llu)",
+                                             mp + 20, w.empty_leaves, bytes_used, (unsigned long long)w.accounted_bytes);
+                                }
+                            }
+                            if (w.order_anom > 0) {
+                                *out_order_anom += w.order_anom;
+                                if (ev[0] == '\0') {
+                                    snprintf(ev, ev_sz, "%s (%s)", w.order_ev, mp + 20);
+                                }
+                            }
+                            if (bytes_used + 4096u < data_sz && bytes_used > w.accounted_bytes + 96u) {
+                                (*out_tombstone_areas)++;
+                            }
+                        }
+                    }
+                }
             }
         }
-        if (bytes_used + 4096u < data_sz && bytes_used > w.accounted_bytes + 96u) {
-            (*out_tombstone_areas)++;
-        }
+        line = nl ? (nl + 1) : NULL;
     }
+
+    free(copy_buf);
+    free(mbuf);
 }
 
 static void ro_serial_read_cb(void *cookie, const char *name, const char *value, uint32_t ser) {
@@ -1275,8 +1406,8 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
                         (strcmp(adb_root, "1") == 0 || strcmp(adb_sec, "0") == 0));
     int boot_selinux_perm = (strcmp(ro_btype, "user") == 0 && strcasecmp(ro_bsel, "permissive") == 0);
 
-    int pa_areas = 0, pa_empty_leaves = 0, pa_tombstone_areas = 0;
-    audit_mapped_prop_areas(&ctx->snap, &pa_areas, &pa_empty_leaves, &pa_tombstone_areas, ev, sizeof(ev));
+    int pa_areas = 0, pa_empty_leaves = 0, pa_tombstone_areas = 0, pa_order_anom = 0;
+    audit_all_prop_areas_live(&pa_areas, &pa_empty_leaves, &pa_tombstone_areas, &pa_order_anom, ev, sizeof(ev));
 
     if (boot_selinux_perm && ev[0] == '\0') {
         snprintf(ev, sizeof(ev), "ro.build.type=user yet ro.boot.selinux='%s' (Fastboot/Magica jailbreak!)", ro_bsel);
@@ -1291,17 +1422,22 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
 
     rep->prop_diff_hits = diff_hits + rsc.ro_sec_modified + adb_root_hit + boot_selinux_perm + pa_empty_leaves;
 
-    char raw[640] = "";
+    char esc_bsel[192];
+    hb_json_escape_str(ro_bsel, esc_bsel, sizeof(esc_bsel));
+
+    char raw[700] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"propInfoVer\":%u,\"memContexts\":%d,\"diskContexts\":%d,\"diskFiles\":%d,"
                  "\"diffValid\":%s,\"diffHits\":%d,\"roTotal\":%d,\"roSecSerialMod\":%d,"
                  "\"roOtherSerialMod\":%d,\"adbRootHit\":%d,\"roBootSelinux\":\"%s\","
-                 "\"bootSelinuxPerm\":%d,\"propAreasChecked\":%d,\"paEmptyLeaves\":%d,\"paTombstoneAreas\":%d}",
+                 "\"bootSelinuxPerm\":%d,\"propAreasChecked\":%d,\"paEmptyLeaves\":%d,"
+                 "\"paTombstoneAreas\":%d,\"paOrderAnom\":%d}",
                  pi_ver, mem_ctx ? mem_ctx->count : 0, disk_ctx ? disk_ctx->count : 0,
                  disk_files, diff_valid ? "true" : "false", diff_hits,
                  rsc.ro_total, rsc.ro_sec_modified, rsc.ro_other_modified, adb_root_hit,
-                 ro_bsel, boot_selinux_perm, pa_areas, pa_empty_leaves, pa_tombstone_areas);
+                 esc_bsel, boot_selinux_perm, pa_areas, pa_empty_leaves,
+                 pa_tombstone_areas, pa_order_anom);
     }
 
     free(mem_ctx);
@@ -1316,6 +1452,15 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
                           "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
                           1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (pa_order_anom > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Property bump-allocator order anomaly: order_anom=%d across %d prop_areas",
+                 pa_order_anom, pa_areas);
+        hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
+                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          2, 30, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
         char sum[220];
@@ -1333,13 +1478,16 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
 /* ============================================================================
  * [D4] Kernel Anchor: auxv AT_ENTRY + [vdso] .note.Linux + /proc/version + MIDR_EL1
  * ============================================================================ */
-static int read_vdso_linux_version(uintptr_t vdso_base, uint32_t *out_ver) {
-    if (vdso_base == 0) return -1;
+static int read_vdso_linux_version(uintptr_t vdso_base, size_t vdso_len, uint32_t *out_ver) {
+    if (vdso_base == 0 || vdso_len < sizeof(Elf64_Ehdr)) return -1;
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)vdso_base;
     if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_phnum > 32) return -1;
+    if (eh->e_phoff > vdso_len ||
+        (uint64_t)eh->e_phnum * sizeof(Elf64_Phdr) > vdso_len - eh->e_phoff) return -1;
     const Elf64_Phdr *phdrs = (const Elf64_Phdr *)(vdso_base + eh->e_phoff);
     for (int i = 0; i < eh->e_phnum; i++) {
         if (phdrs[i].p_type != PT_NOTE || phdrs[i].p_memsz < 16 || phdrs[i].p_memsz > 4096) continue;
+        if (phdrs[i].p_vaddr > vdso_len || phdrs[i].p_memsz > vdso_len - phdrs[i].p_vaddr) continue;
         const uint8_t *nbuf = (const uint8_t *)(vdso_base + phdrs[i].p_vaddr);
         size_t pos = 0, len = (size_t)phdrs[i].p_memsz;
         while (pos + 12 <= len) {
@@ -1443,8 +1591,11 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
     int u_maj = 0, u_min = 0, u_pat = -1;
     if (sscanf(rep->uname_release, "%d.%d.%d", &u_maj, &u_min, &u_pat) < 3) u_pat = -1;
     uintptr_t vdso_base = snap->auxv.at_sysinfo_ehdr ? snap->auxv.at_sysinfo_ehdr : (uintptr_t)getauxval(AT_SYSINFO_EHDR);
-    if (vdso_base != 0 && hb_is_range_readable(snap, vdso_base, sizeof(Elf64_Ehdr))) {
-        if (read_vdso_linux_version(vdso_base, &vdso_ver) == 0) {
+    const hb_vma_t *vdso_vma = vdso_base ? hb_find_vma(snap, vdso_base, 0) : NULL;
+    size_t vdso_len = (vdso_vma && vdso_vma->r && vdso_vma->end > vdso_base)
+                          ? (size_t)(vdso_vma->end - vdso_base) : 0;
+    if (vdso_base != 0 && vdso_len >= sizeof(Elf64_Ehdr)) {
+        if (read_vdso_linux_version(vdso_base, vdso_len, &vdso_ver) == 0) {
             vdso_ok = 1;
             int vmaj = (int)((vdso_ver >> 16) & 0xffU);
             int vmin = (int)((vdso_ver >> 8) & 0xffU);
@@ -1488,8 +1639,10 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
             cpu_set_t cs;
             CPU_ZERO(&cs);
             CPU_SET(0, &cs);
-            (void)sched_setaffinity(0, sizeof(cs), &cs);
-            mshm[0] = hb_read_midr_el1();
+            /* Only sample MIDR_EL1 when strictly pinned to CPU 0 (avoids big/little core mismatch if CPU 0 offline) */
+            if (sched_setaffinity(0, sizeof(cs), &cs) == 0) {
+                mshm[0] = hb_read_midr_el1();
+            }
             hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
             __builtin_unreachable();
         } else if (pid > 0) {
@@ -1533,14 +1686,17 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
         }
     }
 
-    char raw[640] = "";
+    char esc_exe[512];
+    hb_json_escape_str(me.app_path, esc_exe, sizeof(esc_exe));
+
+    char raw[768] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"atEntryGetauxval\":\"0x%lx\",\"atEntryFile\":\"0x%lx\",\"atEntryExpected\":\"0x%lx\","
                  "\"mainExe\":\"%s\",\"vdsoOk\":%s,\"vdsoVer\":\"%u.%u.%u\",\"unameVer\":\"%d.%d.%d\","
                  "\"midrCpu0\":\"0x%llx\",\"cpuinfoParsed\":%s,\"cpuinfoImpl\":\"0x%x\",\"cpuinfoPart\":\"0x%x\"}",
                  (unsigned long)ga_entry, (unsigned long)file_entry, (unsigned long)expected_entry,
-                 me.app_path, vdso_ok ? "true" : "false",
+                 esc_exe, vdso_ok ? "true" : "false",
                  (vdso_ver >> 16) & 0xffU, (vdso_ver >> 8) & 0xffU, vdso_ver & 0xffU,
                  u_maj, u_min, u_pat,
                  (unsigned long long)midr_cpu0, ci_parsed ? "true" : "false", ci_impl, ci_part);
@@ -1590,26 +1746,31 @@ void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
         memcpy(edge, "/system/bin/suX", 15);
     }
 
-    int anomalies = 0;
+    int anomalies = 0, fork_errs = 0;
     char ev[350] = "";
     long r_fa = 0, r_fs = 0, r_sx = 0, r_pr = 0, r_rb = 0, r_ex = 0;
     int s_fa, s_fs, s_sx, s_pr, s_rb = 0, s_ex;
 
     s_fa = hb_fork_safe_syscall(pg, __NR_faccessat, -1, (long)(uintptr_t)edge, 0x7fffffffL, 0, 0, 0, &r_fa);
-    if (!s_fa && r_fa != -EINVAL) { anomalies++; snprintf(ev, sizeof(ev), "faccessat(guard,bad_mode)=%ld", r_fa); }
+    if (s_fa < 0) fork_errs++;
+    else if (s_fa == 0 && r_fa != -EINVAL) { anomalies++; snprintf(ev, sizeof(ev), "faccessat(guard,bad_mode)=%ld", r_fa); }
 
     s_fs = hb_fork_safe_syscall(pg, __NR_newfstatat, -1, (long)(uintptr_t)edge, 0x1L, 0x7fffffffL, 0, 0, &r_fs);
-    if (!s_fs && r_fs != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "newfstatat(guard,bad_flags)=%ld", r_fs); }
+    if (s_fs < 0) fork_errs++;
+    else if (s_fs == 0 && r_fs != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "newfstatat(guard,bad_flags)=%ld", r_fs); }
 
     s_sx = hb_fork_safe_syscall(pg, __NR_statx, -1, (long)(uintptr_t)edge, 0x7fffffffL, 0, 0x1L, 0, &r_sx);
-    if (!s_sx && r_sx != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "statx(guard,bad_flags)=%ld", r_sx); }
+    if (s_sx < 0) fork_errs++;
+    else if (s_sx == 0 && r_sx != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "statx(guard,bad_flags)=%ld", r_sx); }
 
     s_pr = hb_fork_safe_syscall(pg, __NR_prctl, 0x5f5f5f51L, 1, 1, 1, 1, 0, &r_pr);
-    if (!s_pr && r_pr != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "prctl(0x5f5f5f51)=%ld", r_pr); }
+    if (s_pr < 0) fork_errs++;
+    else if (s_pr == 0 && r_pr != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "prctl(0x5f5f5f51)=%ld", r_pr); }
 
     if (rep->uid != 0) {
         s_rb = hb_fork_safe_syscall(pg, __NR_reboot, 0x11111111L, 0x22222222L, 0, 0x1L, 0, 0, &r_rb);
-        if (!s_rb && r_rb != -EPERM) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "reboot(bad_magic)=%ld", r_rb); }
+        if (s_rb < 0) fork_errs++;
+        else if (s_rb == 0 && r_rb != -EPERM) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "reboot(bad_magic)=%ld", r_rb); }
     }
 
     /* execveat(281): SYSCALL_DEFINE5 evaluates getname_flags() before do_execveat_common(),
@@ -1618,7 +1779,8 @@ void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
     static const char k_exec_path[] = "/system/bin/_hb_exec_0";
     s_ex = hb_fork_safe_syscall(pg, __NR_execveat, AT_FDCWD, (long)(uintptr_t)k_exec_path,
                                 0, 0, 0x7fffffffL, 0, &r_ex);
-    if (!s_ex && r_ex != -EINVAL && r_ex != -ENOSYS) {
+    if (s_ex < 0) fork_errs++;
+    else if (s_ex == 0 && r_ex != -EINVAL && r_ex != -ENOSYS) {
         anomalies++;
         if (!ev[0]) snprintf(ev, sizeof(ev), "execveat(valid_path,bad_flags)=%ld (exp -22)", r_ex);
     }
@@ -1650,6 +1812,12 @@ void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
                           "内核 ABI 哨兵页与 execveat 优先级预言机",
                           1, 60, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
+    } else if (fork_errs >= 5) {
+        hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
+                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
+                          "Disposable fork() unavailable during syscall ABI oracle",
+                          "degraded cleanly without false positive", raw[0] ? raw : NULL);
     } else {
         hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
                           "内核 ABI 哨兵页与 execveat 优先级预言机",
@@ -1758,10 +1926,12 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
                 uint64_t freq = hb_read_cntfrq();
                 if (freq == 0) freq = 19200000ULL;
                 const int N = 1500;
-                uint64_t *ta = (uint64_t *)malloc((size_t)N * sizeof(uint64_t));
-                uint64_t *tb = (uint64_t *)malloc((size_t)N * sizeof(uint64_t));
-
-                if (ta && tb) {
+                const size_t tbuf_sz = ((size_t)N * 2 * sizeof(uint64_t) + pg - 1) & ~(pg - 1);
+                uint64_t *tbuf = (uint64_t *)mmap(NULL, tbuf_sz, PROT_READ | PROT_WRITE,
+                                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (tbuf != MAP_FAILED) {
+                    uint64_t *ta = tbuf;
+                    uint64_t *tb = tbuf + N;
                     const long magic_x1 = (long)0x8000000011581000LL;
                     for (int run = 0; run < 3; run++) {
                         for (int i = 0; i < N; i++) {
@@ -1793,9 +1963,8 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
                                  target_cpu, shm->r3_med[0], shm->r3_med[1], shm->r3_med[2],
                                  shm->delta_ns[0], shm->delta_ns[1], shm->delta_ns[2]);
                     }
+                    munmap(tbuf, tbuf_sz);
                 }
-                free(ta);
-                free(tb);
             }
             if (cold != MAP_FAILED) munmap(cold, cold_sz);
             if (hot_empty != MAP_FAILED) munmap(hot_empty, pg);
@@ -1862,23 +2031,24 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
  *  - J7: Bionic prop_area serial counters on init.svc.zygote, init.svc.surfaceflinger,
  *        and sys.boot_completed vs untouched core daemons (statsd/tombstoned/adbd).
  * ============================================================================ */
+typedef uint32_t (*fn_d6_prop_serial_t)(const prop_info *);
+static pthread_once_t s_d6_serial_once = PTHREAD_ONCE_INIT;
+static fn_d6_prop_serial_t s_d6_prop_serial = NULL;
+static void d6_resolve_prop_serial_once(void) {
+    s_d6_prop_serial = (fn_d6_prop_serial_t)dlsym(RTLD_DEFAULT, "__system_property_serial");
+}
+
 static int d6_read_prop_meta(const char *name, char *val_out, size_t val_cap,
                              uint32_t *raw_ser_out, uint32_t *cnt_out) {
     if (val_out && val_cap > 0) val_out[0] = '\0';
     if (raw_ser_out) *raw_ser_out = 0;
     if (cnt_out) *cnt_out = 0;
-    typedef uint32_t (*fn_prop_serial_t)(const prop_info *);
-    static fn_prop_serial_t s_prop_serial = NULL;
-    static int s_prop_serial_init = 0;
-    if (!s_prop_serial_init) {
-        s_prop_serial = (fn_prop_serial_t)dlsym(RTLD_DEFAULT, "__system_property_serial");
-        s_prop_serial_init = 1;
-    }
+    pthread_once(&s_d6_serial_once, d6_resolve_prop_serial_once);
     const prop_info *pi = __system_property_find(name);
     if (!pi) return 0;
     uint32_t ser = 0;
-    if (s_prop_serial) {
-        ser = s_prop_serial(pi);
+    if (s_d6_prop_serial) {
+        ser = s_d6_prop_serial(pi);
     } else {
         memcpy(&ser, pi, sizeof(ser)); /* prop_info::serial is at offset 0 on Bionic */
     }
@@ -1987,13 +2157,13 @@ void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
     char ev[350] = "";
     size_t elen = 0;
     if (j6_hit) {
-        elen += (size_t)snprintf(ev + elen, sizeof(ev) - elen,
+        elen = hb_sb_appendf(ev, sizeof(ev), elen,
             "J6 /sys/fs/selinux/enforce mtime=%lld (+%llds vs policy=%lld, +%llds vs boot=%lld); ",
             (long long)enf_m, (long long)delta_vs_policy, (long long)policy_ref,
             (long long)delta_vs_boot, (long long)boot_epoch);
     }
     if (j7_hard || j7_soft) {
-        elen += (size_t)snprintf(ev + elen, sizeof(ev) - elen,
+        elen = hb_sb_appendf(ev, sizeof(ev), elen,
             "J7 soft_reboot prop serials: zygote=%u sf=%u boot_completed=%u (statsd=%u tomb=%u ppid=%d); ",
             zyg_cnt, sf_cnt, bc_cnt, statsd_cnt, tomb_cnt, rep->ppid);
     }
@@ -2025,31 +2195,29 @@ void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
             core_stable ? "true" : "false", rep->ppid, last_pid, start_pid, start_pid_cnt);
     }
 
+    /* J6 (enforce.mtime cliff) stays strict Tier 1 (+70); standalone J7 (without J6) is Tier 2 (+35)
+     * so a rare clean-device SurfaceFlinger/system_server watchdog recovery never FPs as Tier-1 root! */
     uint64_t dur = hb_monotonic_us() - t0;
-    if (j6_hit || j7_hard) {
+    if (j6_hit) {
         char sum[220];
-        if (j6_hit && j7_hard) {
+        if (j7_hard || j7_soft) {
             snprintf(sum, sizeof(sum),
                 "KSU Jailbreak Mode confirmed (J6+J7): enforce.mtime +%llds after policy & emulated-soft-reboot (zygote=%u, sf=%u, bc=%u)",
                 (long long)delta_vs_policy, zyg_cnt, sf_cnt, bc_cnt);
-        } else if (j6_hit) {
+        } else {
             snprintf(sum, sizeof(sum),
                 "KSU late-load detected (J6): /sys/fs/selinux/enforce modified +%llds after SEPolicy load (+%llds after boot)",
                 (long long)delta_vs_policy, (long long)delta_vs_boot);
-        } else {
-            snprintf(sum, sizeof(sum),
-                "KSU emulated-soft-reboot detected (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) + boot_completed(cnt=%u)",
-                zyg_cnt, sf_cnt, bc_cnt);
         }
         hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
                           "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
-    } else if (j7_soft) {
+    } else if (j7_hard || j7_soft) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-            "Suspicious soft-reboot pattern (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) both restarted",
-            zyg_cnt, sf_cnt);
+            "Suspicious soft-reboot pattern (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) boot_completed(cnt=%u)",
+            zyg_cnt, sf_cnt, bc_cnt);
         hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
                           "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
                           2, 35, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,

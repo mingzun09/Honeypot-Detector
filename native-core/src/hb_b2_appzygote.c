@@ -128,16 +128,19 @@ static int try_walk_solist(const hb_proc_snap_t *snap, uintptr_t head, uintptr_t
                    strcmp(v->path, "[anon:.bss]") != 0)) {
             if (steps > 0) return 0;
         }
+        uint8_t node_buf[256];
+        if (hb_safe_copy_from_self((const void *)cur, node_buf, sizeof(node_buf)) != 0) return 0;
         if (steps > 0) {
             if (out->min_node == 0 || c < out->min_node) out->min_node = c;
             if (c > out->max_node) out->max_node = c;
         }
-        uintptr_t bval = *(const uintptr_t *)(c + base_off);
+        uintptr_t bval = 0, nxt = 0;
+        memcpy(&bval, node_buf + base_off, sizeof(bval));
+        memcpy(&nxt, node_buf + next_off, sizeof(nxt));
         if (libc_base != 0 && bval == libc_base) found_libc = 1;
         out->tail_node = c;
         out->node_count++;
         steps++;
-        uintptr_t nxt = *(const uintptr_t *)(c + next_off);
         if (nxt == cur) return 0;
         cur = nxt;
     }
@@ -152,7 +155,8 @@ static void probe_solist_layout(const hb_proc_snap_t *snap, uintptr_t solist_sym
                                 uintptr_t libc_base, solist_walk_t *out) {
     memset(out, 0, sizeof(*out));
     if (!hb_is_range_readable(snap, solist_sym_addr, sizeof(uintptr_t))) return;
-    uintptr_t head = *(const uintptr_t *)solist_sym_addr;
+    uintptr_t head = 0;
+    if (hb_safe_copy_from_self((const void *)solist_sym_addr, &head, sizeof(head)) != 0) return;
     if (!head || !hb_is_range_readable(snap, head, 256)) return;
 
     /* Common AOSP ARM64 LP64 soinfo field offsets:
@@ -174,8 +178,14 @@ static uintptr_t find_soinfo_by_base(const hb_proc_snap_t *snap, const solist_wa
     for (int steps = 0; cur != 0 && steps < 1024; steps++) {
         uintptr_t c = hb_strip_data_ptr(cur);
         if (!hb_is_range_readable(snap, c, 256)) break;
-        if (*(const uintptr_t *)(c + sw->base_off) == target_base) return c;
-        cur = *(const uintptr_t *)(c + sw->next_off);
+        uint8_t node_buf[256];
+        if (hb_safe_copy_from_self((const void *)cur, node_buf, sizeof(node_buf)) != 0) break;
+        uintptr_t bval = 0, nxt = 0;
+        memcpy(&bval, node_buf + sw->base_off, sizeof(bval));
+        memcpy(&nxt, node_buf + sw->next_off, sizeof(nxt));
+        if (bval == target_base) return c;
+        if (nxt == cur) break;
+        cur = nxt;
     }
     return 0;
 }
@@ -220,17 +230,21 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
     /* Check pure UI-less B4 (unregistered anon exec pages when hasGpuOrWebview==0!) */
     int pure_anon_exec = 0, pure_anon_elf = 0;
     char pure_ev[240] = "";
+    size_t b2_pg = ctx.snap.page_size ? ctx.snap.page_size : 4096;
     for (int i = 0; i < ctx.snap.vma_count; i++) {
         const hb_vma_t *v = &ctx.snap.vmas[i];
         if (v->r && (v->end - v->start) >= sizeof(Elf64_Ehdr) &&
             v->start != ctx.snap.auxv.at_sysinfo_ehdr &&
             (v->path[0] == '\0' || (v->x && strncmp(v->path, "/memfd:", 7) == 0))) {
-            const Elf64_Ehdr *eh = (const Elf64_Ehdr *)v->start;
-            if (eh->e_ident[0] == 0x7f && eh->e_ident[1] == 'E' &&
-                eh->e_ident[2] == 'L' && eh->e_ident[3] == 'F' &&
-                eh->e_ident[EI_CLASS] == ELFCLASS64 && eh->e_machine == EM_AARCH64) {
+            unsigned char mc = 0;
+            Elf64_Ehdr eh;
+            if (mincore((void *)v->start, b2_pg, &mc) == 0 && (mc & 1) &&
+                hb_safe_copy_from_self((const void *)v->start, &eh, sizeof(eh)) == 0 &&
+                eh.e_ident[0] == 0x7f && eh.e_ident[1] == 'E' &&
+                eh.e_ident[2] == 'L' && eh.e_ident[3] == 'F' &&
+                eh.e_ident[EI_CLASS] == ELFCLASS64 && eh.e_machine == EM_AARCH64) {
                 pure_anon_elf++;
-                if (!pure_ev[0]) snprintf(pure_ev, sizeof(pure_ev), "UI-less anon \\x7fELF at 0x%lx", (unsigned long)v->start);
+                if (!pure_ev[0]) snprintf(pure_ev, sizeof(pure_ev), "UI-less anon ELF at 0x%lx", (unsigned long)v->start);
             }
         }
         if (!v->x) continue;
@@ -322,8 +336,11 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
         delta_ab = (long long)si_b - (long long)si_a;
         long long abs_d = delta_ab >= 0 ? delta_ab : -delta_ab;
         /* LIFO hole pop: A1 landed strictly inside historical live range (far below previous max_node)
-         * AND A1 & A2 are non-adjacent (> 1 page apart, proving A1 popped a freed historical slot!) */
-        if (si_a > sw_before.min_node && si_a + ctx.snap.page_size < sw_before.max_node &&
+         * AND A1 & A2 live in the SAME linker_alloc VMA yet are > 1 page apart (eliminates ASLR new-slab FP!) */
+        const hb_vma_t *va = hb_find_vma(&ctx.snap, si_a, 0);
+        const hb_vma_t *vb = hb_find_vma(&ctx.snap, si_b, 0);
+        if (va != NULL && va == vb &&
+            si_a > sw_before.min_node && si_a + ctx.snap.page_size < sw_before.max_node &&
             abs_d > (long long)ctx.snap.page_size) {
             lifo_hole_hit = 1;
         }
@@ -332,6 +349,9 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
     int pid = (int)getpid();
     int uid = (int)getuid();
     uint64_t dur = hb_monotonic_us() - t0;
+
+    char esc_pure_ev[512];
+    hb_json_escape_str(pure_ev, esc_pure_ev, sizeof(esc_pure_ev));
 
     char *out = (char *)malloc(4096);
     if (out) {
@@ -360,7 +380,7 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
             (unsigned long)si_a, (unsigned long)si_b, delta_ab,
             la_vmas_before, la_ro_pd_before,
             counter_mismatch, lifo_hole_hit,
-            pure_anon_elf, pure_anon_exec, pure_ev);
+            pure_anon_elf, pure_anon_exec, esc_pure_ev);
     }
 
     hb_snapshot_free(&ctx.snap);
@@ -428,6 +448,8 @@ static void probe_selinux_access_av(
     }
     char req[256];
     int rlen = snprintf(req, sizeof(req), "%s %s %d", sctx, tctx, tclass);
+    if (rlen < 0) rlen = 0;
+    if ((size_t)rlen >= sizeof(req)) rlen = (int)sizeof(req) - 1;
     long w = write((int)fd, req, (size_t)rlen);
     if (w < 0) {
         *out_rc = -1;
@@ -486,6 +508,7 @@ static int probe_light_erofs_and_rename(const char *mibuf, int *out_erofs_anom, 
         int checked = 0;
         for (long pos = 0; pos < nr && checked < 48; ) {
             const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            if (de->d_reclen == 0 || pos + de->d_reclen > nr) break;
             pos += de->d_reclen;
             if (de->d_name[0] == '.') continue;
             hb_statx_t stx;
@@ -721,8 +744,15 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             char *sm = NULL;
             if (hb_raw_read_file("/proc/self/smaps", &sm, NULL, NULL) == 0 && sm) {
                 char hex_start[32];
-                snprintf(hex_start, sizeof(hex_start), "%lx-", (unsigned long)(uintptr_t)p);
-                char *hit = strstr(sm, hex_start);
+                size_t hlen = (size_t)snprintf(hex_start, sizeof(hex_start), "%lx-", (unsigned long)(uintptr_t)p);
+                /* Match ONLY at start-of-line so hex_start never matches mid-line substrings! */
+                char *hit = NULL;
+                char *scan = sm;
+                while (scan && *scan) {
+                    if (strncmp(scan, hex_start, hlen) == 0) { hit = scan; break; }
+                    char *snl = strchr(scan, '\n');
+                    scan = snl ? (snl + 1) : NULL;
+                }
                 if (hit) {
                     char *vf = strstr(hit, "VmFlags:");
                     if (vf) {
@@ -776,9 +806,12 @@ char *hb_run_appzygote_probe_json_alloc(void) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         probe_light_erofs_and_rename(mibuf, &az_erofs_anom, &az_rename_anom);
         free(mibuf);
-    } else {
-        probe_light_erofs_and_rename(NULL, &az_erofs_anom, &az_rename_anom);
     }
+
+    char esc_se_ctx[256], esc_fdlink[320], esc_vmflags[192];
+    hb_json_escape_str(se_ctx, esc_se_ctx, sizeof(esc_se_ctx));
+    hb_json_escape_str(st_fdlink, esc_fdlink, sizeof(esc_fdlink));
+    hb_json_escape_str(st_vmflags, esc_vmflags, sizeof(esc_vmflags));
 
     uint64_t dur = hb_monotonic_us() - t0;
     char *out = (char *)malloc(8192);
@@ -806,7 +839,7 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
             "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
             "}",
-            pid, uid, se_ctx, (unsigned long long)dur,
+            pid, uid, esc_se_ctx, (unsigned long long)dur,
             cls_proc, cls_proc2, cls_cap, cls_file,
             ctx_pos_rc, ctx_neg_rc, ctx_neg_err,
             ctx_unshare_rc, ctx_lspfile_rc, ctx_ksu_rc, ctx_ksufile_rc,
@@ -818,12 +851,12 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             ss_execmem, zyg_execmem, zyg_chroot, zyg_nsfs_or,
             ss_apk_exec, artd_nosuid, inst_nosuid,
             enf_file_err, enf_file_val,
-            st_open_err, st_fstat_mismatch, st_fdlink_mismatch, st_fdlink,
+            st_open_err, st_fstat_mismatch, st_fdlink_mismatch, esc_fdlink,
             st_magic_ok, st_size, st_pread_ok,
             st_rd_ok, rs.sequence, rs.enforcing, rs.policyload,
             st_mm_ok, st_mm_err, ms.sequence, ms.enforcing, ms.policyload,
             st_mm_off_err, st_mm_2pg_err, st_mm_rw_err, st_mprot_err,
-            st_vmflags_ok, st_vmflags,
+            st_vmflags_ok, esc_vmflags,
             mi_lines, ro_lines, ro_hash,
             dbg_cnt, az_erofs_anom, az_rename_anom);
     }
@@ -851,9 +884,10 @@ char *hb_run_isolated_view_json_alloc(void) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         probe_light_erofs_and_rename(mibuf, &erofs_anom, &rename_anom);
         free(mibuf);
-    } else {
-        probe_light_erofs_and_rename(NULL, &erofs_anom, &rename_anom);
     }
+
+    char esc_se_ctx[256];
+    hb_json_escape_str(se_ctx, esc_se_ctx, sizeof(esc_se_ctx));
 
     uint64_t dur = hb_monotonic_us() - t0;
     char *out = (char *)malloc(1024);
@@ -864,7 +898,7 @@ char *hb_run_isolated_view_json_alloc(void) {
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
             "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
             "}",
-            pid, uid, se_ctx, (unsigned long long)dur,
+            pid, uid, esc_se_ctx, (unsigned long long)dur,
             mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom, rename_anom);
     }
     return out;

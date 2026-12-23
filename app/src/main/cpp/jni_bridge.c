@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 #include "hb_probe.h"
 #include "hb_syscall_arm64.h"
@@ -126,4 +127,47 @@ Java_com_scdetector_app_ProbeBridge_nativeGetPriorityUser(JNIEnv *env, jobject t
     (void)env; (void)thiz;
     long r = hb_raw_syscall6(__NR_getpriority, PRIO_USER, (long)uid, 0, 0, 0, 0);
     return (jint)r;
+}
+
+typedef struct {
+    char buf[512];
+    int ok;
+} jni_prop_buf_t;
+
+static void jni_prop_cb(void *cookie, const char *name, const char *value, uint32_t serial) {
+    (void)name; (void)serial;
+    jni_prop_buf_t *pb = (jni_prop_buf_t *)cookie;
+    if (!value) {
+        pb->buf[0] = '\0';
+        pb->ok = 1;
+        return;
+    }
+    /* Copy strictly valid ASCII / printable bytes (replace non-ASCII bytes with '?' to keep Modified UTF-8 safe) */
+    size_t j = 0;
+    for (size_t i = 0; value[i] != '\0' && j + 1 < sizeof(pb->buf); i++) {
+        unsigned char c = (unsigned char)value[i];
+        if (c < 0x80u) {
+            pb->buf[j++] = (char)c;
+        } else {
+            pb->buf[j++] = '?';
+        }
+    }
+    pb->buf[j] = '\0';
+    pb->ok = 1;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeGetSystemProperty(JNIEnv *env, jobject thiz, jstring jKey) {
+    (void)thiz;
+    if (!jKey) return (*env)->NewStringUTF(env, "");
+    const char *key = (*env)->GetStringUTFChars(env, jKey, NULL);
+    if (!key) return (*env)->NewStringUTF(env, "");
+    const prop_info *pi = __system_property_find(key);
+    (*env)->ReleaseStringUTFChars(env, jKey, key);
+    if (!pi) return (*env)->NewStringUTF(env, "");
+    jni_prop_buf_t pb;
+    pb.buf[0] = '\0';
+    pb.ok = 0;
+    __system_property_read_callback(pi, jni_prop_cb, &pb);
+    return (*env)->NewStringUTF(env, pb.buf);
 }

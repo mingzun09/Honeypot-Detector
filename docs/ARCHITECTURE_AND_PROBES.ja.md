@@ -1,4 +1,4 @@
-# Honeypot Detector v2.1 アーキテクチャ設計・ハニーポットプローブ原理・互換性詳解
+# Honeypot Detector v2.2 アーキテクチャ設計・ハニーポットプローブ原理・互換性詳解
 
 [简体中文](ARCHITECTURE_AND_PROBES.md) · [English](ARCHITECTURE_AND_PROBES.en.md) · [繁體中文](ARCHITECTURE_AND_PROBES.zh-TW.md) · **日本語**
 
@@ -14,17 +14,17 @@
 3. 自 UID に対する `setpriority(PRIO_USER, my_uid, +10)` は権限不要で優先度を恒久低下させます（代わりに `-20` を渡すことで `find_user()` 通過後に `-EACCES` を得てゼロ副作用観測を実現）；
 4. 並列 `Signature.initSign()` スロット負荷試験を通常の KeyMint 証明より先に実行すると、セキュアエレメントの LRU 追い出しを引き起こします。
 
-そのため `v2.1.1` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) にて以下のトポロジ順序を厳格適用しています：
+そのため `v2.2.0` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に 5 系統の独立エンジンを並列ファンアウト実行します：
 
 | フェーズ | モード | 実行内容と隔離機構 | 消費プローブ |
 | :--- | :--- | :--- | :--- |
-| **Phase 0a** | 集約 | ARM64 raw `svc #0` のみ使用（ユーザー空間 `libc` Hook を回避）し、最初に `/proc/self/smaps`・`maps`・`auxv`・`mountinfo`/`mounts`/`mountstats`・`/proc/self/fd`・`dl_iterate_phdr`・`/dev/__properties__/property_info` を凍結 | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `C6`, `D3`, `D6` |
-| **Phase 0b** | 集約 | Phase 0a 凍結後にコアシステム ELF を順次 `mmap(PROT_READ)` して `.text` をバイト比較し即座に `munmap` | `B5(.text)` |
-| **Phase 1** | 集約 | `mountinfo` を再利用して RO パーティションを有界走査（`getdents64` + `statx` + `statfs` + `O_PATH readlink` + `lgetxattr`）し Phase 3 用サンプルを収集 | `C1`, `C3`, `C5` |
-| **Phase 2** | 集約 | 標準 KeyMint マトリクス（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）を一括生成し ART / PMS / Settings を読み取り専用監査 | `A1`, `A2`, `A3`, `A7`, `A8`, `B7`, `B8` |
-| **Phase 3** | 分離 | 低〜中副作用プローブ：`A4`（Native `libbinder_ndk`）、`B11`（`@lsp_dex2oat` ソケット）、`C2`（使い捨て `fork()` 子プロセス内 `mmap` + `W_OK`）、`C4`（`renameat2`）、`B6`（`setpriority(-20)` + アンカー UID）、`D2S`（SELinux 強制状態） | `A4`, `B11`, `C2`, `C4`, `B6`, `D2S` |
-| **Phase 4** | 分離 | 高副作用強隔離：KeyMint は `A6 → A5 → A9` の厳格直列実行（`finally` で全ハンドル解放・一時鍵削除）；`D4`（`MIDR_EL1`）・`D1A`（`PROT_NONE` ガードページ + `SIGSYS`）・`D5`（32MB コールドページ + `__NR_truncate`）は独立した使い捨て `fork()` 子プロセスで実行 | `A6`, `A5`, `A9`, `D4`, `D1A`, `D5` |
-| **Phase 5** | 分離 | クロスプロセス隔離：`B2` は短命 UI レス `:probe_b2` で実行；`B9`/`D1`/`D2` は正規 `AppZygote`（`u:r:app_zygote:s0`）と `IsolatedProcess`（`u:r:isolated_app:s0`）で実行 | `B2`, `B9`, `D1`, `D2` |
+| **Phase 0a** | 集約 | ARM64 raw `svc #0` のみ使用し、最初に `smaps`・`maps`・`auxv`・`mountinfo`/`mounts`/`mountstats`・`/proc/self/fd`・`dl_iterate_phdr`・`/dev/__properties__/property_info` を凍結 | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `B10`, `B12`, `C6`, `D3+`, `D6` |
+| **Phase 0b** | 集約 | Phase 0a 凍結後にコア ELF を `mmap(PROT_READ)` して `.text`（上限 32MB・`libart.so` 全体網羅）を比較し即座に `munmap` | `B5+(.text)` |
+| **Phase 1** | 集約 | RO パーティション有界走査（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`） | `C1`, `C3`, `C5`, `C7` |
+| **Phase 2** | 集約 | 標準 KeyMint マトリクス（CRL/VINTF キャッシュ化・不要鍵生成削減）と ART / PMS / Settings 読み取り専用監査 | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
+| **Phase 3** | 分離 | 低〜中副作用プローブ：`A4`、`B11`、`C2`（ゼロ `malloc` `fork()`）、`C4`、`B6`、`D2S` | `A4`, `B11`, `C2`, `C4`, `B6`, `D2S` |
+| **Phase 4** | 分離 | KeyMint は `A6 → A5 → A9+` の厳格直列；`D4`・`D1A`・`D5`（ゼロ `malloc`）は独立使い捨て `fork()` 子プロセス | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5` |
+| **Phase 5** | 分離 | クロスプロセス隔離（非メインスレッド IPC）：`:probe_b2`（`B2`）および `AppZygote` + `IsolatedProcess`（`B9`/`D1`/`D2`） | `B2`, `B9`, `D1`, `D2` |
 
 ---
 
@@ -38,25 +38,21 @@
 - **`A4`（Native `libbinder_ndk` `IKeystoreService` Stable AIDL 監査）**：`getInterfaceVersion (0x00ffffff)` と `getInterfaceHash (0x00fffffe)` によりサービスおよび TEE/StrongBox ハンドルの同源性とシングルトン性を検証。
 - **`A5` / `A6`（KeyMint 境界・StrongBox 制約）**：`A6` で `0/128/129/512/4096B` チャレンジ境界・`setMaxUsageCount(1)`・`RSA-OAEP`/`X25519`/`Ed25519`/`ORIGIN_IMPORTED` を確認し、`A5` で StrongBox 禁止アルゴリズムと 8 並列 LRU スロット追い出しを検証。
 - **`A7`（`RootOfTrust`・同パーティション SPL・時間因果律・永続センチネル `K_sentinel`）**：パーティション内 SPL 整合、証明書 SPL が `max(ro.build.date.utc, ro.vendor.build.date.utc)` より 90 日超先行する時間因果律異常（Tier 2）、OMK `service.sh` 固有の `sys.usb.adb.disabled == " "`（`0x20`、Tier 1）、および永続鍵 `hb_sentinel_v2` の不変性を検証。
-- **`A8`（RKP `ProvisioningInfo` CBOR・Google 公式 CRL・API 36 `MODULE_HASH`・6 状態判別）**：RKP `OID .30` のゼロ依存 CBOR 解析、1,822 件 Google 公式 CRL（`f92009e853b6b045` 期限切れ免除付き）、`vintfRkpTee == false` 下での期限切れ RKP 鎖（静的 `omk-local-rkp`）検出、API 36+ `KeyStoreManager MODULE_HASH` 照合により 6 状態 `NATIVE_GREEN / eGreen / fOrange` を出力。
-- **`A9`（Keystore2 合成ハンドル・例外チェーンハニーポット — `OMK-1`/`OMK-2`/`OMK-4`/`OMK-5`）**：
-  - `OMK-1`（Tier 1）：EC-P256 `IKeystoreOperation` を `abort()` した後に同一ハンドルへ `finish()` を呼び出し、OMK `injector` 合成キャリアが短絡返却する空メッセージ `EX_SERVICE_SPECIFIC(-28)`（`psz <= 24 B`、`getMissRawLen >= 20` ガード付き）を捕捉；
-  - `OMK-2`（Tier 1）：`getKeyEntry`/`deleteKey`・`importWrappedKey(blob=null)` の例外文字列から AOSP Android 12–18 に存在しない `keystore2/src/db.rs` と `alias_present=... blob_present=...` を検出（Android 16/17 純正の `Update failed for AppUid(...)` は OnePlus 15 実測に基づき除外済み）；
-  - `OMK-4`（Tier 2）：15×16B `AES-128-GCM update()` 直接呼び出しで `ta_operation_delay_ms = [9, 21]` の人工遅延フロアを捕捉；
-  - `OMK-5`（Tier 2、Qualcomm SoC 限定）：`Vulkan GPU 0x5143` + `kmVer=100` 下で 17 スロット並列と `TAG_MIN_SECONDS_BETWEEN_OPS` 差分を検証。
+- **`A8+` / `A9+`**：`A8+` で API 36+ `KeyStoreManager` DER `Modules` と `/apex/apex-info-list.xml` のバージョン閉ループを追加；`A9+` では `OMK-1/2/4/5` に加えて `TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 状態機械オラクル・無 TA Binder RTT 正規化・17/35 スロット段階検証を搭載。
 
-### 領域 B：Zygisk Next / LSPosed / Bionic Linker / ART / `system_server`（`B1–B11`）
+### 領域 B：Zygisk Next / LSPosed / Bionic Linker / ART / `system_server`（`B1–B12`）
 
 - **`B1`–`B5`**：コア 6 ELF の `r-xp`/`PT_GNU_RELRO` ゼロダーティ＋ARMv9 BTI＋**ZN-4 シャドウバックアップ VMA**、`:probe_b2` LIFO、`[anon:atexit handlers]` 再圧縮代数、VMA↔Linker 閉ループ＋**ZN-3/ZN-5**＋**LSP-A2 `mlock` トランポリン／4 ページダーティ `---p` 罠 VMA**、`.text` バイト比較・全 256 ELF GOT・密封 `memfd`・`SO_PEERCRED uid==0`。
 - **`B6`–`B8`**：非降格 `setpriority(-20)`＋生存アンカー UID、`Settings↔adbd` スプリットブレインと `InstallSourceInfo`、PMS 単調性・WebView 逆引き・ART `Modifier.isNative`・**LSP-A1 `Resources()` コンストラクタ `PROTECTED` 変異**。
 - **`B9`（`ZN-1` + `LSP-B2`）**：`AppZygote` 動的 `selinuxfs` で `unshare_lock_file`・`lsposed_file`・CTS `neverallow` 違反エッジを検出（AOSP 純正 `zygote:self execmem` は除外）。
 - **`B10`（`ZN-2`）**：`mincore()` で常駐 `[anon:cfi shadow]` ページのみ走査し、自己アンロード後も残存する孤立 `0x0001` 顆粒を検出。
 - **`B11`（`LSP-B1` + `LSP-B3`）**：`@lsp_dex2oat<stat_hex>` 抽象ソケットの `EACCES` vs `ECONNREFUSED` 差を検出（SELinux 制限環境では `UNAVAILABLE` へ安全降格）。
+- **`B12`（シグナルハンドラ帰属 & `sigaltstack` 監査、10 µs）**・**`B5+`/`B8+`/`B8A`**：5 種の致命シグナルハンドラが登録済 `.so` `PF_X` 内にあることを検証（GPU/WebView 非干渉）；`B5+` は 32MB `.text`＋`GLOB_DAT`＋`dladdr` 入口照合；`B8+`/`B8A` はクロスサービス可視性と OEM `PackageManager` 親クラス走査を追加。
 
-### 領域 C / D：VFS メタモジュール・KernelSU 脱獄モード・カーネル基盤（`C1–C6`・`D1–D6`）
+### 領域 C / D：VFS メタモジュール・KernelSU 脱獄モード・カーネル基盤（`C1–C7`・`D1–D6`）
 
-- **`C1`–`C6`**：純 EROFS `statx` 属性マスク `0x14`/`IMMUTABLE`/`!BTIME`/`st_ctim`、子プロセス `mmap+W_OK`、EROFS `getdents64`/`O_PATH`、`renameat2` `-EXDEV`、4 条件 OEM RO Overlay ホワイトリスト、Linux 6.8+ `STATX_MNT_ID_UNIQUE` 後置マウント逆転・グローバル `debugfs`/`tmpfs` 残痕。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 5 次元 `status` ABI・3 プロセスマウントハッシュ閉ループ、`property_info` 差分・`ro.*` `serial`、`AT_ENTRY`・3 部 `[vdso]`・`MIDR_EL1`、ガードページ＋`execveat(281)`、APatch `__NR_truncate(45)`。
+- **`C1`–`C7`**：純 EROFS `statx`/`getdents64`/`O_PATH`、ゼロ `malloc` 子プロセス `mmap+W_OK`、`renameat2` `-EXDEV`、64bit `dev_t`・OEM RO Overlay ホワイトリスト、`STATX_MNT_ID_UNIQUE`、グローバル残痕、新規 **`C7` `O_PATH` `/proc/self/fdinfo/<pfd>` + `statfs` 三方オラクル**。
+- **`D1`–`D5`**：`AppZygote` `selinuxfs` 5 次元 `status` ABI・3 プロセスハッシュ閉ループ、**`D3+` 後発全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性**、`AT_ENTRY`・`[vdso]`・`MIDR_EL1`、ガードページ＋`execveat(281)`、ゼロ `malloc` APatch `__NR_truncate(45)`。
 - **KernelSU 脱獄モード強化（`J1–J7`）**：
   - `J1 (D2S)`：DAC 全読取可 `selinuxfs` の `openat(O_RDONLY)` による Permissive 確定検知；
   - `J2 (D1)`：`avd.seqno == status.policyload`（OPPO `PLN110` 実測 `seq=16 vs rdPl=0` に基づく `avd.seqno >= 4 && status.policyload == 0` サイレント更新乖離を含む）；

@@ -1,4 +1,4 @@
-#include "hb_probe.h"
+#include "hb_internal.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,18 +53,109 @@ static void jb_fmt(jb_t *jb, const char *fmt, ...) {
     va_end(ap2);
 }
 
+/* Strict RFC 8259 + Modified UTF-8 safe JSON string escaping.
+ * All non-ASCII code points (and any invalid/truncated UTF-8 bytes) are encoded as
+ * pure-ASCII \uXXXX escapes (with UTF-16 surrogate pairs for U+10000..U+10FFFF),
+ * guaranteeing valid JSON and preventing ART NewStringUTF SIGABRT on truncated UTF-8. */
+static size_t decode_utf8_cp(const unsigned char *p, uint32_t *out_cp) {
+    unsigned char c0 = p[0];
+    if (c0 < 0x80u) {
+        *out_cp = c0;
+        return 1;
+    }
+    if ((c0 & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(c0 & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+        if (cp >= 0x80u) { *out_cp = cp; return 2; }
+    } else if ((c0 & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(c0 & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
+        if (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) { *out_cp = cp; return 3; }
+    } else if ((c0 & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u &&
+               (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
+        uint32_t cp = ((uint32_t)(c0 & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) |
+                      ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu);
+        if (cp >= 0x10000u && cp <= 0x10FFFFu) { *out_cp = cp; return 4; }
+    }
+    *out_cp = c0;
+    return 1;
+}
+
+void hb_json_escape_str(const char *src, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0) return;
+    size_t j = 0;
+    if (src) {
+        const unsigned char *p = (const unsigned char *)src;
+        while (*p && j + 1 < dst_cap) {
+            uint32_t cp = 0;
+            size_t adv = decode_utf8_cp(p, &cp);
+            if (adv == 1 && cp < 0x80u) {
+                if (cp == '"' || cp == '\\') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = (char)cp;
+                } else if (cp == '\n') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = 'n';
+                } else if (cp == '\r') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = 'r';
+                } else if (cp == '\t') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = 't';
+                } else if (cp == '\b') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = 'b';
+                } else if (cp == '\f') {
+                    if (j + 2 >= dst_cap) break;
+                    dst[j++] = '\\'; dst[j++] = 'f';
+                } else if (cp >= 0x20u && cp < 0x7fu) {
+                    dst[j++] = (char)cp;
+                } else {
+                    if (j + 6 >= dst_cap) break;
+                    snprintf(dst + j, dst_cap - j, "\\u%04x", (unsigned)cp);
+                    j += 6;
+                }
+            } else if (cp <= 0xFFFFu) {
+                if (j + 6 >= dst_cap) break;
+                snprintf(dst + j, dst_cap - j, "\\u%04x", (unsigned)cp);
+                j += 6;
+            } else {
+                if (j + 12 >= dst_cap) break;
+                uint32_t v = cp - 0x10000u;
+                unsigned hi = 0xD800u + (v >> 10);
+                unsigned lo = 0xDC00u + (v & 0x3FFu);
+                snprintf(dst + j, dst_cap - j, "\\u%04x\\u%04x", hi, lo);
+                j += 12;
+            }
+            p += adv;
+        }
+    }
+    dst[j] = '\0';
+}
+
 static void jb_str(jb_t *jb, const char *s) {
     jb_append_raw(jb, "\"", 1);
     if (s) {
-        for (; *s; s++) {
-            unsigned char c = (unsigned char)*s;
-            if (c == '"' || c == '\\') jb_fmt(jb, "\\%c", c);
-            else if (c == '\n') jb_append_raw(jb, "\\n", 2);
-            else if (c == '\r') jb_append_raw(jb, "\\r", 2);
-            else if (c == '\t') jb_append_raw(jb, "\\t", 2);
-            else if (c >= 0x20 && c < 0x7f) jb_append_raw(jb, (const char *)s, 1);
-            else if (c >= 0x80) jb_append_raw(jb, (const char *)s, 1);
-            else jb_fmt(jb, "\\u%04x", (unsigned)c);
+        const unsigned char *p = (const unsigned char *)s;
+        while (*p) {
+            uint32_t cp = 0;
+            size_t adv = decode_utf8_cp(p, &cp);
+            if (adv == 1 && cp < 0x80u) {
+                if (cp == '"' || cp == '\\') jb_fmt(jb, "\\%c", (char)cp);
+                else if (cp == '\n') jb_append_raw(jb, "\\n", 2);
+                else if (cp == '\r') jb_append_raw(jb, "\\r", 2);
+                else if (cp == '\t') jb_append_raw(jb, "\\t", 2);
+                else if (cp == '\b') jb_append_raw(jb, "\\b", 2);
+                else if (cp == '\f') jb_append_raw(jb, "\\f", 2);
+                else if (cp >= 0x20u && cp < 0x7fu) jb_append_raw(jb, (const char *)p, 1);
+                else jb_fmt(jb, "\\u%04x", (unsigned)cp);
+            } else if (cp <= 0xFFFFu) {
+                jb_fmt(jb, "\\u%04x", (unsigned)cp);
+            } else {
+                uint32_t v = cp - 0x10000u;
+                unsigned hi = 0xD800u + (v >> 10);
+                unsigned lo = 0xDC00u + (v & 0x3FFu);
+                jb_fmt(jb, "\\u%04x\\u%04x", hi, lo);
+            }
+            p += adv;
         }
     }
     jb_append_raw(jb, "\"", 1);

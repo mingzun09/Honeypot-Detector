@@ -108,7 +108,7 @@ typedef struct {
 
 /* Frozen Phase 0a VMA entry (unified from /proc/self/smaps) */
 #define HB_MAX_VMAS    32768
-#define HB_MAX_MOUNTS  768
+#define HB_MAX_MOUNTS  1024
 #define HB_MAX_DL_SEGS 4096
 #define HB_MAX_FDS     512
 #define HB_MAX_SAMPLES 16
@@ -147,7 +147,7 @@ typedef struct {
     char opts[192];
     char fs_type[40];
     char source[160];
-    char super_opts[512];
+    char super_opts[1024];
 } hb_mnt_t;
 
 typedef struct {
@@ -264,6 +264,13 @@ typedef struct {
     int c4_tmpfs_skeleton_hits;
     char c4_skel_ev[340];
 
+    /* C7: openat(O_PATH) /proc/self/fdinfo/<pfd> mnt_id/ino <-> statx <-> fstatfs(f_fsid) */
+    int c7_files_checked;
+    int c7_mntid_mismatch_hits;
+    int c7_ino_mismatch_hits;
+    int c7_fsid_mismatch_hits;
+    char c7_first_ev[340];
+
     /* Representative RO files collected for Phase 3B C2 fork() mmap+W_OK check */
     char c2_candidates[HB_MAX_SAMPLES][256];
     uint32_t c2_cand_major[HB_MAX_SAMPLES];
@@ -285,8 +292,12 @@ typedef struct {
     hb_vfs_walk_t vfs;
 } hb_ctx_t;
 
-/* Raw syscall helpers & snapshot builders (hb_snapshot.c) */
+/* Raw syscall helpers & snapshot builders (hb_snapshot.c / hb_json.c) */
 uint64_t hb_monotonic_us(void);
+size_t hb_sb_appendf(char *buf, size_t cap, size_t len, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+void hb_json_escape_str(const char *src, char *dst, size_t dst_cap);
+int hb_safe_copy_from_self(const void *src, void *dst, size_t len);
 int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out_errno);
 long hb_raw_statx(int dirfd, const char *path, int flags, unsigned int mask, hb_statx_t *stx);
 int hb_is_legit_oem_overlay(const hb_mnt_t *m);
@@ -315,10 +326,12 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx);
 void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx);
 void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx);
 void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx);
+void hb_probe_b12_sigaction_audit(hb_ctx_t *ctx);
 
 /* VFS / Metamodules / Kernel Root domain (hb_ksu.c) */
 void hb_probe_c5_mount_matrix(hb_ctx_t *ctx);
 void hb_probe_c6_global_residue(hb_ctx_t *ctx);
+void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx);
 void hb_probe_d3_prop_integrity(hb_ctx_t *ctx);
 void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx);
 void hb_probe_c1_erofs_statx(hb_ctx_t *ctx);

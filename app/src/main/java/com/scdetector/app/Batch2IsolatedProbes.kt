@@ -16,6 +16,7 @@ import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 private const val TX_RUN_PROBE = IBinder.FIRST_CALL_TRANSACTION + 1
@@ -82,6 +83,8 @@ class ProbeIsolatedService : Service() {
  * + clean UI-less anonymous VMA audit), then exits cleanly on unbind so every scan is fresh.
  */
 class ProbeB2Service : Service() {
+    private val activeBinds = AtomicInteger(0)
+
     private val binder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code == TX_RUN_PROBE && reply != null) {
@@ -98,14 +101,26 @@ class ProbeB2Service : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder {
+        activeBinds.incrementAndGet()
+        return binder
+    }
+
+    override fun onRebind(intent: Intent?) {
+        activeBinds.incrementAndGet()
+        super.onRebind(intent)
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        // Terminate short-lived :probe_b2 immediately so next scan gets an unpolluted LinkerBlockAllocator!
-        Thread {
-            runCatching { Thread.sleep(80) }
-            Process.killProcess(Process.myPid())
-        }.start()
+        if (activeBinds.decrementAndGet() <= 0) {
+            // Terminate short-lived :probe_b2 only when no client is bound so next scan gets an unpolluted LinkerBlockAllocator
+            Thread {
+                runCatching { Thread.sleep(150) }
+                if (activeBinds.get() <= 0) {
+                    Process.killProcess(Process.myPid())
+                }
+            }.start()
+        }
         return false
     }
 }
@@ -132,44 +147,62 @@ object Batch2IsolatedRunner {
 
     private fun runB2Probe(context: Context): HoneyBadgerFinding {
         val t0 = System.nanoTime()
-        val rawRef = AtomicReference<String?>(null)
+        val appCtx = context.applicationContext
+        val binderRef = AtomicReference<IBinder?>(null)
         val latch = CountDownLatch(1)
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                val data = Parcel.obtain()
-                val reply = Parcel.obtain()
-                try {
-                    service?.transact(TX_RUN_PROBE, data, reply, 0)
-                    reply.readException()
-                    rawRef.set(reply.readString())
-                } catch (t: Throwable) {
-                    rawRef.set(JSONObject().put("error", t.message ?: t.javaClass.simpleName).toString())
-                } finally {
-                    data.recycle()
-                    reply.recycle()
-                    latch.countDown()
-                }
+                // Never transact on the Main thread! Hand the IBinder off to the caller's background worker.
+                binderRef.set(service)
+                latch.countDown()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 latch.countDown()
             }
+
+            override fun onBindingDied(name: ComponentName?) {
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                latch.countDown()
+            }
         }
 
         val bound = runCatching {
-            context.bindService(
-                Intent(context, ProbeB2Service::class.java),
+            appCtx.bindService(
+                Intent(appCtx, ProbeB2Service::class.java),
                 conn,
                 Context.BIND_AUTO_CREATE,
             )
         }.getOrDefault(false)
 
+        var raw: String? = null
         if (bound) {
-            latch.await(3, TimeUnit.SECONDS)
-            runCatching { context.unbindService(conn) }
+            try {
+                if (latch.await(5, TimeUnit.SECONDS)) {
+                    val service = binderRef.get()
+                    if (service != null) {
+                        val data = Parcel.obtain()
+                        val reply = Parcel.obtain()
+                        try {
+                            service.transact(TX_RUN_PROBE, data, reply, 0)
+                            reply.readException()
+                            raw = reply.readString()
+                        } catch (t: Throwable) {
+                            raw = JSONObject().put("error", t.message ?: t.javaClass.simpleName).toString()
+                        } finally {
+                            data.recycle()
+                            reply.recycle()
+                        }
+                    }
+                }
+            } finally {
+                runCatching { appCtx.unbindService(conn) }
+            }
         }
         val durUs = (System.nanoTime() - t0) / 1000L
-        val raw = rawRef.get()
         if (raw.isNullOrEmpty()) {
             return HoneyBadgerFinding(
                 id = "zygisk_linker_lifo",
@@ -258,6 +291,51 @@ object Batch2IsolatedRunner {
         }
     }
 
+    private fun unavailableIsolatedFindings(reason: String, evidence: String, durUs: Long = 0L): List<HoneyBadgerFinding> = listOf(
+        HoneyBadgerFinding(
+            id = "zn_lsp_sepolicy_oracle",
+            domain = "zygisk_mem",
+            title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+            tier = 1,
+            score = 0,
+            verdict = "UNAVAILABLE",
+            summary = reason,
+            evidence = evidence,
+            code = "B9",
+            phase = 5,
+            isolation = "isolated_svc",
+            durationUs = durUs,
+        ),
+        HoneyBadgerFinding(
+            id = "ksu_appzygote_selinux",
+            domain = "ksu_abi",
+            title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+            tier = 1,
+            score = 0,
+            verdict = "UNAVAILABLE",
+            summary = reason,
+            evidence = evidence,
+            code = "D1",
+            phase = 5,
+            isolation = "isolated_svc",
+            durationUs = durUs,
+        ),
+        HoneyBadgerFinding(
+            id = "ksu_cross_process_diff",
+            domain = "ksu_vfs",
+            title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+            tier = 1,
+            score = 0,
+            verdict = "UNAVAILABLE",
+            summary = reason,
+            evidence = evidence,
+            code = "D2",
+            phase = 5,
+            isolation = "isolated_svc",
+            durationUs = durUs,
+        ),
+    )
+
     private fun runAppZygoteAndIsolatedProbes(
         context: Context,
         mainMountinfoLines: Int,
@@ -265,84 +343,72 @@ object Batch2IsolatedRunner {
         mainRoMountHash: String,
     ): List<HoneyBadgerFinding> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return listOf(
-                HoneyBadgerFinding(
-                    id = "ksu_appzygote_selinux",
-                    domain = "ksu_abi",
-                    title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
-                    tier = 1,
-                    score = 0,
-                    verdict = "UNAVAILABLE",
-                    summary = "API < 29 不支持 AppZygote",
-                    evidence = "SDK_INT=${Build.VERSION.SDK_INT}",
-                    code = "D1",
-                    phase = 5,
-                    isolation = "isolated_svc",
-                ),
-            )
+            return unavailableIsolatedFindings("API < 29 不支持 AppZygote", "SDK_INT=${Build.VERSION.SDK_INT}")
         }
 
         val t0 = System.nanoTime()
-        val azRef = AtomicReference<String?>(null)
-        val isoRef = AtomicReference<String?>(null)
+        val appCtx = context.applicationContext
+        val binderRef = AtomicReference<IBinder?>(null)
         val latch = CountDownLatch(1)
 
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                val data = Parcel.obtain()
-                val reply = Parcel.obtain()
-                try {
-                    service?.transact(TX_RUN_PROBE, data, reply, 0)
-                    reply.readException()
-                    azRef.set(reply.readString())
-                    isoRef.set(reply.readString())
-                } catch (t: Throwable) {
-                    azRef.set(JSONObject().put("error", t.message ?: t.javaClass.simpleName).toString())
-                } finally {
-                    data.recycle()
-                    reply.recycle()
-                    latch.countDown()
-                }
+                // Never transact on the Main thread! Hand the IBinder off to the caller's background worker.
+                binderRef.set(service)
+                latch.countDown()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 latch.countDown()
             }
+
+            override fun onBindingDied(name: ComponentName?) {
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                latch.countDown()
+            }
         }
 
         val bound = runCatching {
-            context.bindService(
-                Intent(context, ProbeIsolatedService::class.java),
+            appCtx.bindService(
+                Intent(appCtx, ProbeIsolatedService::class.java),
                 conn,
                 Context.BIND_AUTO_CREATE,
             )
         }.getOrDefault(false)
 
+        var azRaw: String? = null
+        var isoRaw: String? = null
         if (bound) {
-            latch.await(3, TimeUnit.SECONDS)
-            runCatching { context.unbindService(conn) }
+            try {
+                if (latch.await(5, TimeUnit.SECONDS)) {
+                    val service = binderRef.get()
+                    if (service != null) {
+                        val data = Parcel.obtain()
+                        val reply = Parcel.obtain()
+                        try {
+                            service.transact(TX_RUN_PROBE, data, reply, 0)
+                            reply.readException()
+                            azRaw = reply.readString()
+                            isoRaw = reply.readString()
+                        } catch (t: Throwable) {
+                            azRaw = JSONObject().put("error", t.message ?: t.javaClass.simpleName).toString()
+                        } finally {
+                            data.recycle()
+                            reply.recycle()
+                        }
+                    }
+                }
+            } finally {
+                runCatching { appCtx.unbindService(conn) }
+            }
         }
         val durUs = (System.nanoTime() - t0) / 1000L
 
-        val azRaw = azRef.get()
-        val isoRaw = isoRef.get()
         if (azRaw.isNullOrEmpty() && isoRaw.isNullOrEmpty()) {
-            return listOf(
-                HoneyBadgerFinding(
-                    id = "ksu_appzygote_selinux",
-                    domain = "ksu_abi",
-                    title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
-                    tier = 1,
-                    score = 0,
-                    verdict = "UNAVAILABLE",
-                    summary = "AppZygote 隔离服务绑定超时或不可用",
-                    evidence = "bound=$bound",
-                    code = "D1",
-                    phase = 5,
-                    isolation = "isolated_svc",
-                    durationUs = durUs,
-                ),
-            )
+            return unavailableIsolatedFindings("AppZygote 隔离服务绑定超时或不可用", "bound=$bound", durUs)
         }
 
         val az = runCatching { JSONObject(azRaw ?: "{}") }.getOrElse { JSONObject() }
@@ -500,14 +566,14 @@ object Batch2IsolatedRunner {
                 rawEvidence = azRaw,
             )
 
-            az.has("error") -> HoneyBadgerFinding(
+            az.has("error") || (!ctxCtrlOk && stOpenErr != 0 && (accBase?.optInt("rc", -1) ?: -1) <= 0) -> HoneyBadgerFinding(
                 id = "ksu_appzygote_selinux",
                 domain = "ksu_abi",
                 title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
-                summary = "AppZygote 探针受限: ${az.optString("error")}",
+                summary = if (az.has("error")) "AppZygote 探针受限: ${az.optString("error")}" else "AppZygote 无法访问 selinuxfs (openErr=$stOpenErr)",
                 evidence = d1Ev,
                 code = "D1",
                 phase = 5,
@@ -596,14 +662,14 @@ object Batch2IsolatedRunner {
                 rawEvidence = b9Raw,
             )
 
-            az.has("error") -> HoneyBadgerFinding(
+            az.has("error") || (!ctxCtrlOk && (accBase?.optInt("rc", -1) ?: -1) <= 0) -> HoneyBadgerFinding(
                 id = "zn_lsp_sepolicy_oracle",
                 domain = "zygisk_mem",
                 title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
-                summary = "AppZygote 不可用，跳过全局 SEPolicy 预言机",
+                summary = "AppZygote 无法访问 selinuxfs，跳过全局 SEPolicy 预言机",
                 evidence = b9Ev,
                 code = "B9",
                 phase = 5,
@@ -674,8 +740,8 @@ object Batch2IsolatedRunner {
             "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom) | " +
             "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom)"
 
-        val d2Finding = if (d2Anoms.isNotEmpty()) {
-            HoneyBadgerFinding(
+        val d2Finding = when {
+            d2Anoms.isNotEmpty() -> HoneyBadgerFinding(
                 id = "ksu_cross_process_diff",
                 domain = "ksu_vfs",
                 title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
@@ -690,8 +756,24 @@ object Batch2IsolatedRunner {
                 durationUs = durUs,
                 rawEvidence = combinedD2Raw,
             )
-        } else {
-            HoneyBadgerFinding(
+
+            az.has("error") || iso.has("error") || (azRoHash.isEmpty() && isoRoHash.isEmpty()) -> HoneyBadgerFinding(
+                id = "ksu_cross_process_diff",
+                domain = "ksu_vfs",
+                title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "AppZygote 或 Isolated 视图不可用，跳过三进程视角差分",
+                evidence = d2Ev,
+                code = "D2",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = combinedD2Raw,
+            )
+
+            else -> HoneyBadgerFinding(
                 id = "ksu_cross_process_diff",
                 domain = "ksu_vfs",
                 title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",

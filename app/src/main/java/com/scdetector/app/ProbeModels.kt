@@ -92,12 +92,31 @@ data class UnifiedHoneyBadgerReport(
             timestampUtc: String,
             extraFindings: List<HoneyBadgerFinding> = emptyList(),
         ): UnifiedHoneyBadgerReport {
-            val nat = JSONObject(nativeJson)
+            val nat = runCatching { JSONObject(nativeJson) }.getOrElse {
+                JSONObject().put("error", "Invalid native JSON: ${it.message}")
+            }
+            val natErr = nat.optString("error", "").takeIf { nat.has("error") && !nat.isNull("error") }
             val proc = nat.optJSONObject("process") ?: JSONObject()
             val met = nat.optJSONObject("metrics") ?: JSONObject()
             val natFindingsArr = nat.optJSONArray("findings") ?: JSONArray()
 
             val nativeFindings = buildList {
+                if (!natErr.isNullOrBlank()) {
+                    add(
+                        HoneyBadgerFinding(
+                            id = "native_engine_error",
+                            domain = "ksu_abi",
+                            title = "Native C 探针引擎运行状态",
+                            tier = 1,
+                            score = 0,
+                            verdict = "UNAVAILABLE",
+                            summary = "Native 引擎返回错误: $natErr",
+                            evidence = nativeJson.take(300),
+                            code = "ERR",
+                            phase = 0,
+                        ),
+                    )
+                }
                 for (i in 0 until natFindingsArr.length()) {
                     val f = natFindingsArr.getJSONObject(i)
                     val rawObj = f.optJSONObject("rawEvidence")
@@ -134,7 +153,7 @@ data class UnifiedHoneyBadgerReport(
                 val verdict = when {
                     t1 > 0 || score >= 50 -> "DETECTED"
                     score >= 15 -> "SUSPICIOUS"
-                    list.all { it.verdict == "UNAVAILABLE" } -> "UNAVAILABLE"
+                    list.isEmpty() || list.all { it.verdict == "UNAVAILABLE" } -> "UNAVAILABLE"
                     else -> "CLEAN"
                 }
                 val detNames = list.filter { it.verdict == "DETECTED" }.map { it.id }
@@ -163,9 +182,11 @@ data class UnifiedHoneyBadgerReport(
             val domains = listOf(attDomain, zygDomain, ksuDomain)
             val totalT1 = domains.sumOf { it.tier1Hits }
             val totalScore = domains.sumOf { it.score }.coerceAtMost(100)
+            val allUnavailable = allFindings.isEmpty() || allFindings.all { it.verdict == "UNAVAILABLE" }
             val overallVerdict = when {
                 totalT1 > 0 || totalScore >= 50 -> "DETECTED"
                 totalScore >= 15 -> "SUSPICIOUS"
+                allUnavailable || !natErr.isNullOrBlank() && totalT1 == 0 && totalScore == 0 && nativeFindings.size <= 1 -> "UNAVAILABLE"
                 else -> "CLEAN"
             }
             val overallSummary = when (overallVerdict) {
@@ -173,6 +194,7 @@ data class UnifiedHoneyBadgerReport(
                     "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
                 "SUSPICIOUS" -> "SUSPICIOUS | Score=$totalScore/100 | " +
                     "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
+                "UNAVAILABLE" -> "UNAVAILABLE | Native/probe telemetry incomplete (${natErr ?: "all probes unavailable"})"
                 else -> "CLEAN | All Attestation/TEE, Zygisk/ART & KSU/VFS honeypot probes passed"
             }
 

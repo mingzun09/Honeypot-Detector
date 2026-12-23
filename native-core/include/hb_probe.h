@@ -51,13 +51,15 @@ typedef enum {
 #define HB_P_B10     (1u << 16) /* ZN-2 [anon:cfi shadow] mincore zero-residue audit */
 #define HB_P_B11     (1u << 17) /* LSP-B1/B3 @lsp_dex2oat<stat_hex> socket oracle & dex2oat */
 #define HB_P_D6      (1u << 18) /* J6/J7 KSU Jailbreak Mode enforce.mtime cliff & soft_reboot serials */
+#define HB_P_C7      (1u << 19) /* Phase 1 O_PATH /proc/self/fdinfo mnt_id/ino <-> statx <-> fstatfs oracle */
+#define HB_P_B12     (1u << 20) /* Phase 0 sigaction handler ownership & sigaltstack closed-loop audit */
 
 #define HB_P_ALL_NATIVE ( \
     HB_P_B1 | HB_P_B3 | HB_P_B4 | HB_P_B5 | \
     HB_P_C5 | HB_P_C6 | HB_P_D3 | HB_P_D4 | \
     HB_P_C1 | HB_P_C3 | HB_P_C2 | HB_P_C4 | \
     HB_P_B6 | HB_P_D2S | HB_P_D1A | HB_P_D5 | \
-    HB_P_B10 | HB_P_B11 | HB_P_D6 )
+    HB_P_B10 | HB_P_B11 | HB_P_D6 | HB_P_C7 | HB_P_B12 )
 
 /* Phase mask bits (0 = all phases 0..5) */
 #define HB_PHASE_0 (1u << 0)

@@ -180,6 +180,10 @@ fun ExpressiveScanningCard(modifier: Modifier = Modifier) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
+    val cookie9Shape = MaterialShapes.Cookie9Sided.toShape()
+    val burstShape = MaterialShapes.SoftBurst.toShape()
+    val cloverShape = MaterialShapes.Clover4Leaf.toShape()
+    val cookie7Shape = MaterialShapes.Cookie7Sided.toShape()
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -196,7 +200,7 @@ fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(MaterialShapes.Cookie9Sided.toShape())
+                        .clip(cookie9Shape)
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -223,19 +227,19 @@ fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
 
             IntroPillarRow(
                 icon = Icons.Rounded.Key,
-                shape = MaterialShapes.SoftBurst.toShape(),
+                shape = burstShape,
                 title = stringResource(R.string.intro_pillar_att_title),
                 desc = stringResource(R.string.intro_pillar_att_desc),
             )
             IntroPillarRow(
                 icon = Icons.Rounded.Memory,
-                shape = MaterialShapes.Clover4Leaf.toShape(),
+                shape = cloverShape,
                 title = stringResource(R.string.intro_pillar_zygisk_title),
                 desc = stringResource(R.string.intro_pillar_zygisk_desc),
             )
             IntroPillarRow(
                 icon = Icons.Rounded.Security,
-                shape = MaterialShapes.Cookie7Sided.toShape(),
+                shape = cookie7Shape,
                 title = stringResource(R.string.intro_pillar_ksu_title),
                 desc = stringResource(R.string.intro_pillar_ksu_desc),
             )
@@ -291,36 +295,43 @@ fun ExpressiveHeroVerdictCard(
     val containerColor = when (report.overallVerdict) {
         "CLEAN" -> cs.tertiaryContainer
         "SUSPICIOUS" -> cs.secondaryContainer
+        "UNAVAILABLE" -> cs.surfaceContainerHigh
         else -> cs.errorContainer
     }
     val onContainerColor = when (report.overallVerdict) {
         "CLEAN" -> cs.onTertiaryContainer
         "SUSPICIOUS" -> cs.onSecondaryContainer
+        "UNAVAILABLE" -> cs.onSurfaceVariant
         else -> cs.onErrorContainer
     }
     val badgeBg = when (report.overallVerdict) {
         "CLEAN" -> cs.tertiary
         "SUSPICIOUS" -> cs.secondary
+        "UNAVAILABLE" -> cs.outline
         else -> cs.error
     }
     val badgeFg = when (report.overallVerdict) {
         "CLEAN" -> cs.onTertiary
         "SUSPICIOUS" -> cs.onSecondary
+        "UNAVAILABLE" -> cs.surface
         else -> cs.onError
     }
     val badgeShape = when (report.overallVerdict) {
         "CLEAN" -> MaterialShapes.Cookie9Sided.toShape()
         "SUSPICIOUS" -> MaterialShapes.SoftBurst.toShape()
+        "UNAVAILABLE" -> MaterialShapes.Cookie7Sided.toShape()
         else -> MaterialShapes.Gem.toShape()
     }
     val badgeIcon = when (report.overallVerdict) {
         "CLEAN" -> Icons.Rounded.VerifiedUser
         "SUSPICIOUS" -> Icons.Rounded.GppMaybe
+        "UNAVAILABLE" -> Icons.Rounded.Shield
         else -> Icons.Rounded.GppBad
     }
     val heroTitle = when (report.overallVerdict) {
         "CLEAN" -> stringResource(R.string.hero_clean)
         "SUSPICIOUS" -> stringResource(R.string.hero_suspicious)
+        "UNAVAILABLE" -> stringResource(R.string.hero_unavailable)
         else -> stringResource(R.string.hero_detected_fmt, report.totalTier1Hits)
     }
 
@@ -495,11 +506,25 @@ fun ExpressiveAttestationCard(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
+    val cloverShape = MaterialShapes.Clover4Leaf.toShape()
+    val rawBlock = remember(telemetry, kernelRelease) {
+        buildString {
+            appendLine("BootClass  : ${telemetry.bootStateClass}")
+            appendLine("Root       : ${telemetry.rootClassification}")
+            appendLine("RKP Info   : entity=${telemetry.rkpAttestedEntity.ifBlank { "(none)" }}  vb_state=${telemetry.rkpVbState.ifBlank { "(none)" }}")
+            appendLine("Google CRL : ${telemetry.crlStatus}")
+            appendLine("VBH (TEE)  : ${telemetry.verifiedBootHashHex.ifBlank { "(none)" }}")
+            appendLine("vbmeta     : ${telemetry.propVbmetaDigest.ifBlank { "(none)" }}")
+            appendLine("VBK (TEE)  : ${telemetry.verifiedBootKeyHex.ifBlank { "(none)" }}")
+            appendLine("prop VBK   : ${telemetry.propVbmetaPubKeyDigest.ifBlank { "(none)" }}")
+            appendLine("Patches    : OS=${telemetry.osPatchLevel ?: "-"}  Boot=${telemetry.bootPatchLevel ?: "-"}  Vendor=${telemetry.vendorPatchLevel ?: "-"}")
+            appendLine("ModHash724 : ${telemetry.hasModuleHash}   OSVer=${telemetry.osVersion ?: "-"}   DER=${telemetry.derOrderValid}")
+            append("Kernel     : $kernelRelease")
+        }
+    }
 
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+        modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = cs.surfaceContainerLow,
     ) {
@@ -518,7 +543,7 @@ fun ExpressiveAttestationCard(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(MaterialShapes.Clover4Leaf.toShape())
+                        .clip(cloverShape)
                         .background(cs.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -565,7 +590,11 @@ fun ExpressiveAttestationCard(
                 TelemetryPod(
                     label = stringResource(R.string.att_pod_boot),
                     value = telemetry.verifiedBootState,
-                    sub = stringResource(if (telemetry.deviceLocked == true) R.string.att_locked else R.string.att_unlocked),
+                    sub = when (telemetry.deviceLocked) {
+                        true -> stringResource(R.string.att_locked)
+                        false -> stringResource(R.string.att_unlocked)
+                        null -> "-"
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 TelemetryPod(
@@ -581,19 +610,6 @@ fun ExpressiveAttestationCard(
             }
 
             AnimatedVisibility(visible = expanded) {
-                val rawBlock = buildString {
-                    appendLine("BootClass  : ${telemetry.bootStateClass}")
-                    appendLine("Root       : ${telemetry.rootClassification}")
-                    appendLine("RKP Info   : entity=${telemetry.rkpAttestedEntity.ifBlank { "(none)" }}  vb_state=${telemetry.rkpVbState.ifBlank { "(none)" }}")
-                    appendLine("Google CRL : ${telemetry.crlStatus}")
-                    appendLine("VBH (TEE)  : ${telemetry.verifiedBootHashHex.ifBlank { "(none)" }}")
-                    appendLine("vbmeta     : ${telemetry.propVbmetaDigest.ifBlank { "(none)" }}")
-                    appendLine("VBK (TEE)  : ${telemetry.verifiedBootKeyHex.ifBlank { "(none)" }}")
-                    appendLine("prop VBK   : ${telemetry.propVbmetaPubKeyDigest.ifBlank { "(none)" }}")
-                    appendLine("Patches    : OS=${telemetry.osPatchLevel ?: "-"}  Boot=${telemetry.bootPatchLevel ?: "-"}  Vendor=${telemetry.vendorPatchLevel ?: "-"}")
-                    appendLine("ModHash724 : ${telemetry.hasModuleHash}   OSVer=${telemetry.osVersion ?: "-"}   DER=${telemetry.derOrderValid}")
-                    append("Kernel     : $kernelRelease")
-                }
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = cs.surfaceContainerHigh,
@@ -612,13 +628,12 @@ fun ExpressiveAttestationCard(
                             )
                             IconButton(
                                 onClick = { onCopyTelemetry(rawBlock) },
-                                modifier = Modifier.size(28.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = stringResource(R.string.cd_copy_details),
                                     tint = cs.primary,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
@@ -731,33 +746,35 @@ fun ExpressiveFindingCard(
     val displayTitle = remember(finding.id, finding.title, isZh) { ProbeLocalizer.title(finding, isZh) }
     val displaySummary = remember(finding.id, finding.summary, finding.verdict, isZh) { ProbeLocalizer.summary(finding, isZh) }
 
-    val (cardBg, badgeBg, badgeFg, badgeShape, icon) = when (finding.verdict) {
-        "DETECTED" -> Tuple5(
+    val badgeShape = when (finding.verdict) {
+        "DETECTED" -> MaterialShapes.Gem.toShape()
+        "SUSPICIOUS" -> MaterialShapes.SoftBurst.toShape()
+        "UNAVAILABLE" -> MaterialShapes.Cookie7Sided.toShape()
+        else -> MaterialShapes.Cookie9Sided.toShape()
+    }
+    val (cardBg, badgeBg, badgeFg, icon) = when (finding.verdict) {
+        "DETECTED" -> Tuple4(
             cs.errorContainer.copy(alpha = 0.42f),
             cs.error,
             cs.onError,
-            MaterialShapes.Gem.toShape(),
             Icons.Rounded.GppBad,
         )
-        "SUSPICIOUS" -> Tuple5(
+        "SUSPICIOUS" -> Tuple4(
             cs.secondaryContainer.copy(alpha = 0.50f),
             cs.secondary,
             cs.onSecondary,
-            MaterialShapes.SoftBurst.toShape(),
             Icons.Rounded.WarningAmber,
         )
-        "UNAVAILABLE" -> Tuple5(
+        "UNAVAILABLE" -> Tuple4(
             cs.surfaceContainerLow,
             cs.surfaceContainerHighest,
             cs.onSurfaceVariant,
-            MaterialShapes.Cookie7Sided.toShape(),
             Icons.Rounded.Shield,
         )
-        else -> Tuple5(
+        else -> Tuple4(
             cs.surfaceContainerLow,
             cs.tertiaryContainer,
             cs.onTertiaryContainer,
-            MaterialShapes.Cookie9Sided.toShape(),
             Icons.Rounded.CheckCircle,
         )
     }
@@ -793,7 +810,6 @@ fun ExpressiveFindingCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec())
             .clip(MaterialTheme.shapes.medium)
             .clickable { expanded = !expanded },
         shape = MaterialTheme.shapes.medium,
@@ -901,21 +917,6 @@ fun ExpressiveFindingCard(
             }
 
             AnimatedVisibility(visible = expanded) {
-                val copyBundle = buildString {
-                    appendLine("[${finding.code.ifEmpty { "-" }}] ${finding.id} (${finding.verdict}, T${finding.tier}, +${finding.score})")
-                    appendLine("Title    : $displayTitle")
-                    appendLine("Domain   : ${finding.domain} | Phase: P${finding.phase} | Isolation: ${finding.isolation}${if (durStr.isNotEmpty()) " | Time: $durStr" else ""}")
-                    appendLine("Summary  : $displaySummary")
-                    if (finding.evidence.isNotBlank()) {
-                        appendLine("Evidence : ${finding.evidence}")
-                    }
-                    if (!finding.rawEvidence.isNullOrBlank()) {
-                        val pretty = runCatching { JSONObject(finding.rawEvidence).toString(2) }.getOrDefault(finding.rawEvidence)
-                        appendLine("RawEvidence:")
-                        append(pretty)
-                    }
-                }
-
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -974,14 +975,29 @@ fun ExpressiveFindingCard(
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(
-                                    onClick = { onCopyEvidence(copyBundle) },
-                                    modifier = Modifier.size(28.dp),
+                                    onClick = {
+                                        val copyBundle = buildString {
+                                            appendLine("[${finding.code.ifEmpty { "-" }}] ${finding.id} (${finding.verdict}, T${finding.tier}, +${finding.score})")
+                                            appendLine("Title    : $displayTitle")
+                                            appendLine("Domain   : ${finding.domain} | Phase: P${finding.phase} | Isolation: ${finding.isolation}${if (durStr.isNotEmpty()) " | Time: $durStr" else ""}")
+                                            appendLine("Summary  : $displaySummary")
+                                            if (finding.evidence.isNotBlank()) {
+                                                appendLine("Evidence : ${finding.evidence}")
+                                            }
+                                            if (!finding.rawEvidence.isNullOrBlank()) {
+                                                val pretty = runCatching { JSONObject(finding.rawEvidence).toString(2) }.getOrDefault(finding.rawEvidence)
+                                                appendLine("RawEvidence:")
+                                                append(pretty)
+                                            }
+                                        }
+                                        onCopyEvidence(copyBundle)
+                                    },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
                                         contentDescription = stringResource(R.string.cd_copy_forensics),
                                         tint = cs.primary,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -1095,10 +1111,9 @@ fun ExpressiveFindingCard(
     }
 }
 
-private data class Tuple5<A, B, C, D, E>(
+private data class Tuple4<A, B, C, D>(
     val first: A,
     val second: B,
     val third: C,
     val fourth: D,
-    val fifth: E,
 )

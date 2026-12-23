@@ -1,6 +1,9 @@
 package com.scdetector.app.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
 import androidx.compose.foundation.Image
@@ -20,6 +23,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Code
@@ -52,8 +58,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,9 +92,12 @@ fun SettingsScreen(
     onCopyMarkdown: (UnifiedHoneyBadgerReport) -> Unit,
     onShareMarkdown: (UnifiedHoneyBadgerReport) -> Unit,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val isZh = ProbeLocalizer.isChinese(LocalConfiguration.current)
+    val cookie9Shape = MaterialShapes.Cookie9Sided.toShape()
     val pageSizeKb = remember {
         runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) / 1024L }.getOrDefault(4L)
     }
@@ -100,8 +111,10 @@ fun SettingsScreen(
     val copiedRepoToast = stringResource(R.string.toast_copied_repo)
     val copiedLicenseToast = stringResource(R.string.toast_copied_license)
     val copiedUpdateUrlToast = stringResource(R.string.toast_copied_update_url)
+    val copiedSha256Toast = stringResource(R.string.toast_copied_sha256)
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -125,7 +138,7 @@ fun SettingsScreen(
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(MaterialShapes.Cookie9Sided.toShape())
+                                .clip(cookie9Shape)
                                 .background(cs.primary),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -278,11 +291,28 @@ fun SettingsScreen(
                             )
                         }
                         if (info.sha256.isNotBlank() && info.sha256 != "PENDING_RELEASE_BUILD") {
-                            Text(
-                                text = "SHA-256: ${info.sha256.take(24)}…",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
-                                color = cs.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable { onCopyText("ApkSha256", info.sha256, copiedSha256Toast) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "SHA-256: ${info.sha256.take(24)}…",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
+                                    color = cs.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = stringResource(R.string.cd_copy_details),
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -364,7 +394,11 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(MaterialTheme.shapes.small)
-                            .clickable { onDynamicColorChange(!dynamicColor) }
+                            .toggleable(
+                                value = dynamicColor,
+                                role = Role.Switch,
+                                onValueChange = onDynamicColorChange,
+                            )
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -390,14 +424,32 @@ fun SettingsScreen(
                         }
                         Switch(
                             checked = dynamicColor,
-                            onCheckedChange = onDynamicColorChange,
+                            onCheckedChange = null,
                         )
                     }
                 }
 
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                val canOpenAppLocale = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .then(
+                            if (canOpenAppLocale) {
+                                Modifier.clickable {
+                                    runCatching {
+                                        val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS).apply {
+                                            data = Uri.fromParts("package", context.packageName, null)
+                                        }
+                                        context.startActivity(intent)
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -415,9 +467,19 @@ fun SettingsScreen(
                             color = cs.onSurface,
                         )
                         Text(
-                            text = stringResource(R.string.settings_language_follow_sys),
+                            text = stringResource(
+                                if (canOpenAppLocale) R.string.settings_language_tap_hint else R.string.settings_language_follow_sys,
+                            ),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = cs.onSurfaceVariant,
+                        )
+                    }
+                    if (canOpenAppLocale) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
@@ -487,24 +549,22 @@ fun SettingsScreen(
                         Row {
                             IconButton(
                                 onClick = { onCopyText("RepoURL", REPO_URL, copiedRepoToast) },
-                                modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = stringResource(R.string.cd_copy_link),
                                     tint = cs.primary,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                             IconButton(
                                 onClick = { onOpenUrl(REPO_URL) },
-                                modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                                     contentDescription = stringResource(R.string.cd_open_repo),
                                     tint = cs.primary,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
@@ -518,11 +578,12 @@ fun SettingsScreen(
                     onClick = { onCopyText("License", "MIT License — $REPO_URL", copiedLicenseToast) },
                 )
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                val refDocPath = if (isZh) "docs/REFERENCES_AND_SOURCES.md" else "docs/REFERENCES_AND_SOURCES.en.md"
                 SettingsActionRow(
                     icon = Icons.Rounded.Description,
                     title = stringResource(R.string.settings_sources_title),
                     subtitle = stringResource(R.string.settings_sources_sub),
-                    onClick = { onOpenUrl("$REPO_URL/blob/main/docs/REFERENCES_AND_SOURCES.md") },
+                    onClick = { onOpenUrl("$REPO_URL/blob/main/$refDocPath") },
                 )
             }
         }

@@ -1,26 +1,26 @@
 {
-  "version": "2.1.1",
-  "versionCode": 211,
-  "tag": "v2.1.1",
+  "version": "2.2.0",
+  "versionCode": 220,
+  "tag": "v2.2.0",
   "releaseDate": "2026-12-23",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.1.1-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.1.1/HoneypotDetector-v2.1.1-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.1.1",
-  "sha256": "26dfad70a5c28dd5a359ee866bdcb55b9fcc97063cd6a4ce0cb9a9cd62fbb78d",
+  "apkName": "HoneypotDetector-v2.2.0-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.2.0/HoneypotDetector-v2.2.0-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.2.0",
+  "sha256": "eaec5800d6dbf1246c6a695229aa5f37af13d6643f73351d3c4b8f87005fae94",
   "changelog": {
     "zh": [
-      "新增 [D6] KSU 越狱模式时间断层与软重启代际预言机（J6/J7，Phase 0 零污染 96us）：穿透 KernelSU v3.3.1 selinux_hide（影子备份 policydb + fake_status）与 soft_restart_fix（PID 回绕），总探针数升至 43 项",
-      "J6：raw newfstatat 检测 /sys/fs/selinux/enforce VFS inode mtime 相对 class/booleans/policy 与 boot_epoch 的后置写入时间断层",
-      "J7：Bionic prop_area 审计 init.svc.zygote + init.svc.surfaceflinger + sys.boot_completed 软重启代际写计数（对比未重启的 statsd/tombstoned/adbd）",
-      "新增多语言自述文件（简体中文 README.md / English README.en.md / 繁體中文 README.zh-TW.md / 日本語 README.ja.md）并完成小米 17 Pro Max 实机验证"
+      "全面落地代码审查 P0/P1 安全与稳定性修复：修复 ARM64 PAC XPACLRI 误用、多线程 fork() 子进程 malloc 死锁、64 位 dev_t minor 截断、PACKAGE_SOURCE_STORE 常量错误、CBOR 整数截断与 ASN.1 DER 严格校验、主线程同步 Binder IPC 阻塞及 Activity 连接泄漏、JSON RFC 8259 纯 ASCII 转义与 MTE/TOCTOU 安全读内存",
+      "新增 2 项硬不变量蜜罐探针（总探针数 43 → 45 项）：[C7] O_PATH /proc/self/fdinfo mnt_id/ino 与 statfs 三方预言机、[B12] sigaction 信号处理器归属与 sigaltstack 闭环审计（10us）",
+      "升级 5 项核心探针：[D3+] 全量后枚举 158 个 prop_area 与 bump-allocator 物理偏移单调性审计、[B5+] 解除 libart.so 6MB 截断至 32MB 并新增 DT_RELA R_AARCH64_GLOB_DAT 与 dladdr 入口核验、[A8+] API 36 KeyStoreManager DER Modules 与 APEX 版本闭环、[A9+] TAG_EARLY_BOOT_ONLY createOperation(-73) 语义预言机与无 TA Binder RTT 基线归一化、[B8+/B8A] 跨服务包可见性与 OEM PackageManager 子类遍历",
+      "引入 HoneypotViewModel + StateFlow 解决旋转丢状态并并行调度独立引擎、移除未参与判定的冗余 KeyMint 密钥生成、新增 Android 12+ dataExtractionRules 防哨兵迁移及 HTTPS/GitHub 域名白名单加固"
     ],
     "en": [
-      "Added [D6] KSU Jailbreak Mode Timestamp Cliff & Soft-Reboot Generation Oracle (J6/J7, Phase 0 zero-pollution 96us): pierces KernelSU v3.3.1 selinux_hide (shadow backup policydb + fake_status) and soft_restart_fix (PID wrap); total probes raised to 43",
-      "J6: raw newfstatat detects /sys/fs/selinux/enforce VFS inode mtime late-load cliff against class/booleans/policy and boot_epoch",
-      "J7: Bionic prop_area audits init.svc.zygote + init.svc.surfaceflinger + sys.boot_completed emulated-soft-reboot serial counts against untouched core services (statsd/tombstoned/adbd)",
-      "Added multilingual README translations (Simplified Chinese, English, Traditional Chinese, Japanese) and verified live on Xiaomi 17 Pro Max (Android 17, HyperOS 4, KSU v3.3.1)"
+      "Resolved all P0/P1 code-review stability, security, and OEM FP issues: fixed ARM64 PAC XPACLRI register bug, multi-threaded fork() malloc deadlocks, 64-bit dev_t minor truncation, PACKAGE_SOURCE_STORE constant, CBOR bounds/rollback & strict ASN.1 DER checks, off-main-thread Batch2 Binder IPC, strict RFC 8259 JSON escaping, and Seccomp/MTE-safe pipe memory reads",
+      "Added 2 new Tier-1 honeypot probes (43 -> 45 total): [C7] O_PATH /proc/self/fdinfo mnt_id/ino vs statx vs statfs three-way oracle and [B12] read-only sigaction handler ownership & sigaltstack audit (10us)",
+      "Upgraded 5 core probes: [D3+] full post-enum prop_area audit & bump-allocator offset monotonicity, [B5+] 32MB libart.so .text cap + DT_RELA R_AARCH64_GLOB_DAT + dladdr entry check, [A8+] API 36 DER Modules & APEX version closure, [A9+] TAG_EARLY_BOOT_ONLY createOperation(-73) semantic oracle & null-TA Binder RTT baseline, [B8+/B8A] cross-service visibility & OEM PackageManager superclass traversal",
+      "Introduced HoneypotViewModel + StateFlow with parallel independent engine fan-out, removed dead KeyMint keygens & added process-level CRL/VINTF caches, and hardened Android 12+ D2D dataExtractionRules and UpdateChecker HTTPS/host validation"
     ]
   }
 }

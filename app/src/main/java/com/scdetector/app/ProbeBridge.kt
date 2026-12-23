@@ -25,4 +25,6 @@ object ProbeBridge {
     external fun nativeRunOmkBinderOracle(runQtiSlots: Boolean): String
 
     external fun nativeGetPriorityUser(uid: Int): Int
+
+    external fun nativeGetSystemProperty(key: String): String
 }

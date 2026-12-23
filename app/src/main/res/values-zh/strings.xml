@@ -41,16 +41,17 @@
     <string name="scanning_title">正在执行 6 阶段蜜罐探针流水线</string>
     <string name="scanning_subtitle">依次执行零污染快照、VFS、KeyMint 矩阵、Binder AIDL 与隔离进程探测…</string>
     <string name="intro_title">无 Root 蜜罐系统完整性研究</string>
-    <string name="intro_subtitle">4 大技术域 · 32 组探针 · 43 项检测 · 6 阶段零污染流水线</string>
+    <string name="intro_subtitle">4 大技术域 · 34 组探针 · 45 项检测 · 6 阶段零污染流水线</string>
     <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A9)</string>
-    <string name="intro_pillar_att_desc">AttestKey 双引擎、Google 2016–2026 根与 1,822 条离线 CRL、RKP ProvisioningInfo CBOR、API 36 MODULE_HASH、eGreen/fOrange 判别、libbinder_ndk AIDL 与 OMK 异常链蜜罐。</string>
-    <string name="intro_pillar_zygisk_title">Zygisk Next / LSPosed / Bionic / HMA (B1–B11)</string>
-    <string name="intro_pillar_zygisk_desc">RELRO 影子备份 + ARMv9 BTI、CFI Shadow 零残影、@lsp_dex2oat 抽象 Socket 预言机、Resources 构造器审计、mlock 跳板、AppZygote SEPolicy 与 Settings↔adbd。</string>
-    <string name="intro_pillar_ksu_title">VFS / 元模块与内核底座 (C1–C6 · D1–D6)</string>
-    <string name="intro_pillar_ksu_desc">EROFS statx/getdents64、子进程 mmap+W_OK、renameat2、STATX_MNT_ID_UNIQUE、AppZygote SELinux、越狱时间断层与软重启代际 (J6/J7)、property_info 与 [vdso]。</string>
+    <string name="intro_pillar_att_desc">AttestKey 双引擎、Google 2016–2026 根与 1,822 条离线 CRL、RKP ProvisioningInfo CBOR、API 36 MODULE_HASH/APEX 闭环、eGreen/fOrange 判别、libbinder_ndk AIDL 与 OMK 异常链蜜罐。</string>
+    <string name="intro_pillar_zygisk_title">Zygisk Next / LSPosed / Bionic / HMA (B1–B12)</string>
+    <string name="intro_pillar_zygisk_desc">RELRO 影子备份 + ARMv9 BTI、CFI Shadow 零残影、@lsp_dex2oat 抽象 Socket、信号处理器归属 (B12)、32MB .text/GLOB_DAT、Resources 构造器与 Settings↔adbd。</string>
+    <string name="intro_pillar_ksu_title">VFS / 元模块与内核底座 (C1–C7 · D1–D6)</string>
+    <string name="intro_pillar_ksu_desc">EROFS statx/getdents64、O_PATH fdinfo/fstatfs 三方预言机 (C7)、子进程 mmap+W_OK、renameat2、STATX_MNT_ID_UNIQUE、AppZygote SELinux、越狱时间断层 (J6/J7) 与 prop_area D3+。</string>
 
     <string name="hero_clean">环境纯净 · 全域通过</string>
     <string name="hero_suspicious">发现启发式异常信号</string>
+    <string name="hero_unavailable">本次探测遥测不完整</string>
     <string name="hero_detected_fmt">检出 %1$d 项硬不变量突破</string>
     <string name="hero_meta_fmt">风险 %1$d/100 · UID %2$d · Seccomp %3$d/%4$d</string>
     <string name="pill_probes_fmt">探针: %1$d</string>
@@ -64,8 +65,8 @@
     <string name="att_pod_sec_level">安全级别</string>
     <string name="att_pod_boot">启动校验</string>
     <string name="att_pod_matrix">密钥矩阵</string>
-    <string name="att_locked">Locked</string>
-    <string name="att_unlocked">Unlocked</string>
+    <string name="att_locked">已回锁</string>
+    <string name="att_unlocked">已解锁</string>
     <string name="att_chain_der_fmt">%1$d级 · DER %2$s</string>
     <string name="att_expanded_title">完整 RootOfTrust 与内核指纹明细</string>
     <string name="cd_copy_details">复制明细</string>
@@ -97,6 +98,7 @@
     <string name="settings_dynamic_color_sub">跟随系统壁纸生成莫奈配色</string>
     <string name="settings_language_label">显示语言</string>
     <string name="settings_language_follow_sys">跟随系统自动切换（简体中文 / English）</string>
+    <string name="settings_language_tap_hint">跟随系统 · 点击打开应用专属语言设置</string>
     <string name="settings_disclaimer_title">生成声明与免责说明</string>
     <string name="settings_disclaimer_body">本项目代码、架构与文档由 Gemini Neon 生成，仅供 Android 安全机制、系统完整性校验原理与兼容性工程研究学习参考，不代表任何正式、商业或生产级检测能力，亦不构成对任何设备的安全背书。</string>
     <string name="settings_section_intro">软件简介与架构</string>
@@ -120,6 +122,7 @@
     <string name="update_error_private_fmt">拉取失败（%1$s）：仓库若为私有或网络受限，可点下方直接访问 Releases 页面。</string>
     <string name="update_error_network_fmt">检查更新失败：%1$s</string>
     <string name="toast_copied_update_url">已复制 update.json 链接</string>
+    <string name="toast_copied_sha256">已复制完整 64 位 SHA-256</string>
     <string name="settings_section_repo">项目地址与开源信息</string>
     <string name="settings_repo_title">GitHub 仓库</string>
     <string name="cd_copy_link">复制链接</string>

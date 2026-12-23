@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,13 +71,18 @@ static int collect_core_elFs_cb(struct dl_phdr_info *info, size_t size, void *da
             }
             if (ph->p_flags & PF_X) it->exec_load_segs++;
         } else if (ph->p_type == PT_GNU_RELRO && ph->p_memsz > 0) {
-            /* Bionic protects [PAGE_START(vaddr), PAGE_START(vaddr + memsz)) as r--p */
+            /* Bionic protects ONLY full pages [PAGE_START(vaddr), PAGE_START(vaddr + memsz)) as r--p.
+             * Never round relro_end UP into the trailing writable .data page! */
             uintptr_t s = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
             uintptr_t e = s + (uintptr_t)ph->p_memsz;
-            it->relro_start = s & ~(pg - 1);
-            it->relro_end   = e & ~(pg - 1);
-            if (it->relro_end <= it->relro_start) {
-                it->relro_end = (e + pg - 1) & ~(pg - 1);
+            uintptr_t rs = s & ~(pg - 1);
+            uintptr_t re = e & ~(pg - 1);
+            if (re > rs) {
+                it->relro_start = rs;
+                it->relro_end   = re;
+            } else {
+                it->relro_start = 0;
+                it->relro_end   = 0;
             }
         }
     }
@@ -94,8 +100,10 @@ typedef struct {
 } relro_lib_t;
 
 typedef struct {
-    relro_lib_t libs[256];
+    relro_lib_t libs[512];
     int count;
+    char low_align_names[128][192];
+    int low_align_count;
     size_t page_size;
 } relro_lib_list_t;
 
@@ -103,7 +111,6 @@ static int collect_all_relro_libs_cb(struct dl_phdr_info *info, size_t size, voi
     (void)size;
     relro_lib_list_t *rl = (relro_lib_list_t *)data;
     if (!info->dlpi_name || info->dlpi_name[0] != '/') return 0;
-    if (rl->count >= 256) return 0;
 
     uintptr_t min_a = (uintptr_t)-1, max_a = 0;
     uintptr_t rs = 0, re = 0;
@@ -125,14 +132,25 @@ static int collect_all_relro_libs_cb(struct dl_phdr_info *info, size_t size, voi
             re = e & ~(pg - 1);
         }
     }
-    if (re > rs && max_a > min_a && min_al >= pg) {
+    if (min_al < pg && rl->low_align_count < 128) {
+        snprintf(rl->low_align_names[rl->low_align_count++], 192, "%s", info->dlpi_name);
+    }
+    if (max_a > min_a && rl->count < 512) {
         relro_lib_t *it = &rl->libs[rl->count++];
         it->min_addr = min_a;
         it->max_addr = max_a;
-        it->relro_start = rs;
-        it->relro_end = re;
+        it->relro_start = (re > rs && min_al >= pg) ? rs : 0;
+        it->relro_end   = (re > rs && min_al >= pg) ? re : 0;
         it->min_load_align = min_al;
         snprintf(it->name, sizeof(it->name), "%s", info->dlpi_name);
+    }
+    return 0;
+}
+
+static int is_low_align_compat_lib(const relro_lib_list_t *rl, const char *path) {
+    if (!rl || !path) return 0;
+    for (int i = 0; i < rl->low_align_count; i++) {
+        if (strcmp(rl->low_align_names[i], path) == 0) return 1;
     }
     return 0;
 }
@@ -166,6 +184,12 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
     cores.page_size = snap->page_size;
     dl_iterate_phdr(collect_core_elFs_cb, &cores);
 
+    relro_lib_list_t *all_relro = (relro_lib_list_t *)calloc(1, sizeof(relro_lib_list_t));
+    if (all_relro) {
+        all_relro->page_size = snap->page_size;
+        dl_iterate_phdr(collect_all_relro_libs_cb, all_relro);
+    }
+
     /* RELRO CoW Private_Dirty invariant only applies to Zygote-forked processes
      * (where linker64 relocated core libs in zygote64 BEFORE fork, so child pages are Shared_Dirty).
      * Standalone execve() CLI binaries relocate libc freshly in-process (Private_Dirty > 0 is normal). */
@@ -194,8 +218,9 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
             if (ev[0] == '\0') snprintf(ev, sizeof(ev), "deleted .so mapped: %s", v->path);
         }
 
-        /* 2. Any file-backed .so r-xp with Private_Dirty > 0 */
-        if (v->x && v->path[0] == '/' && strstr(v->path, ".so") && v->private_dirty_kb > 0) {
+        /* 2. Any file-backed .so r-xp with Private_Dirty > 0 (exempt 16KB compat low-alignment .so!) */
+        if (v->x && v->path[0] == '/' && strstr(v->path, ".so") && v->private_dirty_kb > 0 &&
+            !is_low_align_compat_lib(all_relro, v->path)) {
             rx_dirty++;
             if (ev[0] == '\0') {
                 snprintf(ev, sizeof(ev), "r-xp Private_Dirty=%ldkB on %s", v->private_dirty_kb, v->path);
@@ -257,12 +282,10 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
 
     /* ZN-4: PT_GNU_RELRO anonymization + orphan PROT_NONE (---p) same-inode shadow backup VMA (ZN 0x8a360) */
     int relro_anon = 0, relro_shadow = 0;
-    relro_lib_list_t *all_relro = (relro_lib_list_t *)calloc(1, sizeof(relro_lib_list_t));
     if (all_relro) {
-        all_relro->page_size = snap->page_size;
-        dl_iterate_phdr(collect_all_relro_libs_cb, all_relro);
         for (int k = 0; k < all_relro->count; k++) {
             const relro_lib_t *rl = &all_relro->libs[k];
+            if (rl->relro_end <= rl->relro_start) continue;
             /* Find this library's backing (dev, inode) from its executable segment */
             unsigned int l_maj = 0, l_min = 0;
             uint64_t l_ino = 0;
@@ -288,13 +311,22 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
                     }
                 }
             }
-            /* Check B: Orphan ---p (PROT_NONE) VMA with identical file inode OUTSIDE [min_addr, max_addr) */
+            /* Check B: Orphan ---p (PROT_NONE) VMA with identical file inode OUTSIDE ALL loaded libs' envelopes
+             * (prevents multi-namespace same-inode .so inter-segment PROT_NONE gap FP!) */
             if (l_ino != 0) {
                 for (int vi = 0; vi < snap->vma_count; vi++) {
                     const hb_vma_t *v = &snap->vmas[vi];
                     if (!v->r && !v->w && !v->x &&
                         v->dev_major == l_maj && v->dev_minor == l_min && v->inode == l_ino &&
                         (v->end <= rl->min_addr || v->start >= rl->max_addr)) {
+                        int in_any_lib = 0;
+                        for (int m = 0; m < all_relro->count; m++) {
+                            if (v->start >= all_relro->libs[m].min_addr && v->end <= all_relro->libs[m].max_addr) {
+                                in_any_lib = 1;
+                                break;
+                            }
+                        }
+                        if (in_any_lib) continue;
                         relro_shadow++;
                         if (ev[0] == '\0') {
                             snprintf(ev, sizeof(ev), "ZN-4 orphan ---p shadow backup of %s at 0x%lx (ino=%llu)",
@@ -507,44 +539,54 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
 
         size_t len = (size_t)(v->end - v->start);
         if (len > 2 * 1024 * 1024) len = 2 * 1024 * 1024;
-        size_t n_slots = len / sizeof(hb_atexit_entry_t);
-        const hb_atexit_entry_t *arr = (const hb_atexit_entry_t *)v->start;
-
-        for (size_t s = 0; s < n_slots; s++) {
-            uintptr_t raw_fn = arr[s].fn;
-            if (raw_fn == 0) continue;
-            entries_checked++;
-
-            uintptr_t fn = hb_strip_code_ptr(raw_fn);
-            const hb_vma_t *fv = hb_find_vma(snap, fn, 1);
-            int fn_ok = (fv && fv->x && fv->path[0] == '/' &&
-                         strncmp(fv->path, "/memfd:", 7) != 0 &&
-                         strstr(fv->path, "(deleted)") == NULL &&
-                         is_in_dl_exec_segs(snap, fn));
-            if (!fn_ok) {
-                bad_fn++;
-                if (ev[0] == '\0') {
-                    snprintf(ev, sizeof(ev), "atexit[%zu].fn=0x%lx -> %s (not in registered file-backed .so)",
-                             s, (unsigned long)fn, (fv && fv->path[0]) ? fv->path : "<anon/unmapped>");
-                }
+        /* Read [anon:atexit handlers] in safe chunks so concurrent Bionic mremap growth never SIGSEGVs */
+        hb_atexit_entry_t chunk_arr[170]; /* ~4080 bytes */
+        size_t off_b = 0;
+        size_t s_global = 0;
+        while (off_b + sizeof(hb_atexit_entry_t) <= len) {
+            size_t want_slots = (len - off_b) / sizeof(hb_atexit_entry_t);
+            if (want_slots > 170) want_slots = 170;
+            size_t want_bytes = want_slots * sizeof(hb_atexit_entry_t);
+            if (hb_safe_copy_from_self((const void *)(v->start + off_b), chunk_arr, want_bytes) != 0) {
+                break;
             }
+            for (size_t s = 0; s < want_slots; s++, s_global++) {
+                uintptr_t raw_fn = chunk_arr[s].fn;
+                if (raw_fn == 0) continue;
+                entries_checked++;
 
-            if (arr[s].dso != 0) {
-                uintptr_t dso = hb_strip_data_ptr(arr[s].dso);
-                const hb_vma_t *dv = hb_find_vma(snap, dso, 0);
-                /* __dso_handle legally resides in a registered ELF's PT_LOAD data or [anon:.bss] segment! */
-                int dso_ok = (dv && dv->r &&
-                              strncmp(dv->path, "/memfd:", 7) != 0 &&
-                              strstr(dv->path, "(deleted)") == NULL &&
-                              is_in_dl_load_ranges(&all_loads, dso));
-                if (!dso_ok) {
-                    bad_dso++;
+                uintptr_t fn = hb_strip_code_ptr(raw_fn);
+                const hb_vma_t *fv = hb_find_vma(snap, fn, 1);
+                int fn_ok = (fv && fv->x && fv->path[0] == '/' &&
+                             strncmp(fv->path, "/memfd:", 7) != 0 &&
+                             strstr(fv->path, "(deleted)") == NULL &&
+                             is_in_dl_exec_segs(snap, fn));
+                if (!fn_ok) {
+                    bad_fn++;
                     if (ev[0] == '\0') {
-                        snprintf(ev, sizeof(ev), "atexit[%zu].dso=0x%lx -> %s (outside registered PT_LOAD)",
-                                 s, (unsigned long)dso, (dv && dv->path[0]) ? dv->path : "<anon/unmapped>");
+                        snprintf(ev, sizeof(ev), "atexit[%zu].fn=0x%lx -> %s (not in registered file-backed .so)",
+                                 s_global, (unsigned long)fn, (fv && fv->path[0]) ? fv->path : "<anon/unmapped>");
+                    }
+                }
+
+                if (chunk_arr[s].dso != 0) {
+                    uintptr_t dso = hb_strip_data_ptr(chunk_arr[s].dso);
+                    const hb_vma_t *dv = hb_find_vma(snap, dso, 0);
+                    /* __dso_handle legally resides in a registered ELF's PT_LOAD data or [anon:.bss] segment! */
+                    int dso_ok = (dv && dv->r &&
+                                  strncmp(dv->path, "/memfd:", 7) != 0 &&
+                                  strstr(dv->path, "(deleted)") == NULL &&
+                                  is_in_dl_load_ranges(&all_loads, dso));
+                    if (!dso_ok) {
+                        bad_dso++;
+                        if (ev[0] == '\0') {
+                            snprintf(ev, sizeof(ev), "atexit[%zu].dso=0x%lx -> %s (outside registered PT_LOAD)",
+                                     s_global, (unsigned long)dso, (dv && dv->path[0]) ? dv->path : "<anon/unmapped>");
+                        }
                     }
                 }
             }
+            off_b += want_bytes;
         }
     }
 
@@ -560,15 +602,14 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
             uint64_t q[5] = {0};
             int q_ready = 0;
             if (gsyms.found_mono && hb_is_range_readable(snap, gsyms.mono_addr, 5 * sizeof(uint64_t))) {
-                memcpy(q, (const void *)gsyms.mono_addr, sizeof(q));
-                q_ready = 1;
+                if (hb_safe_copy_from_self((const void *)gsyms.mono_addr, q, sizeof(q)) == 0) q_ready = 1;
             } else if (gsyms.found_split_mask == 0x1f) {
                 int all_rd = 1;
                 for (int k = 0; k < 5; k++) {
-                    if (!hb_is_range_readable(snap, gsyms.split_addr[k], sizeof(uint64_t))) {
+                    if (!hb_is_range_readable(snap, gsyms.split_addr[k], sizeof(uint64_t)) ||
+                        hb_safe_copy_from_self((const void *)gsyms.split_addr[k], &q[k], sizeof(uint64_t)) != 0) {
                         all_rd = 0; break;
                     }
-                    q[k] = *(const uint64_t *)gsyms.split_addr[k];
                 }
                 q_ready = all_rd;
             }
@@ -596,8 +637,11 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
                     }
                 }
                 if (garray_verified) {
+                    /* Guard against legitimate dlclose() compaction: recompact() only runs when
+                     * expanding capacity; if ga_tot <= ga_cap, compaction could never have run legitimately. */
                     uint64_t slots_per_page = snap->page_size / sizeof(hb_atexit_entry_t);
-                    if (ga_tot > ga_size && ga_ext == 0 && (ga_tot - ga_size) < slots_per_page) {
+                    if (ga_tot > ga_size && ga_tot <= ga_cap && ga_ext == 0 &&
+                        (ga_tot - ga_size) < slots_per_page) {
                         garray_algebra_hit = 1;
                         if (ev[0] == '\0') {
                             snprintf(ev, sizeof(ev),
@@ -707,38 +751,44 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
             }
         }
 
-        /* ZN-3b: Unnamed rw-p ZNAllocator page with "LMA\x01" (0x01414d4c) structural invariant */
+        /* ZN-3b: Unnamed rw-p ZNAllocator page with "LMA\x01" (0x01414d4c) structural invariant (TOCTOU/MTE safe) */
         if (v->path[0] == '\0' && v->r && v->w && !v->x && !v->s &&
             vlen >= pg && vlen <= 256 * 1024 && (vlen % pg) == 0) {
             unsigned char mc = 0;
-            if (mincore((void *)v->start, pg, &mc) == 0 && (mc & 1)) {
-                uint32_t magic = *(const uint32_t *)v->start;
+            uint8_t hdr24[24];
+            if (mincore((void *)v->start, pg, &mc) == 0 && (mc & 1) &&
+                hb_safe_copy_from_self((const void *)v->start, hdr24, sizeof(hdr24)) == 0) {
+                uint32_t magic = 0, w1 = 0;
+                memcpy(&magic, hdr24, 4);
+                memcpy(&w1, hdr24 + 4, 4);
                 if (magic == 0x01414d4cU) {
                     int matched_zn = 0;
-                    uint32_t w1 = *(const uint32_t *)(v->start + 4);
                     if (vlen == pg) {
                         /* Small object page: power-of-2 block size in [16..pg/2] + valid next pointer */
                         if (w1 >= 16u && w1 <= (uint32_t)(pg / 2) && (w1 & (w1 - 1u)) == 0) {
-                            uintptr_t nxt = *(const uintptr_t *)(v->start + 16);
+                            uintptr_t nxt = 0;
+                            memcpy(&nxt, hdr24 + 16, sizeof(nxt));
                             if (nxt == 0) {
                                 matched_zn = 1;
                             } else {
                                 const hb_vma_t *nv = hb_find_vma(snap, nxt, 0);
+                                uint32_t nmagic = 0;
                                 if (nv && nv->path[0] == '\0' && nv->r && nv->w && !nv->x &&
-                                    hb_is_range_readable(snap, nxt, 8) &&
-                                    *(const uint32_t *)hb_strip_data_ptr(nxt) == 0x01414d4cU) {
+                                    hb_safe_copy_from_self((const void *)nxt, &nmagic, sizeof(nmagic)) == 0 &&
+                                    nmagic == 0x01414d4cU) {
                                     matched_zn = 1;
                                 }
                             }
                         }
                     } else if (w1 == 0x0000006fU) { /* LOB page: "LMA\x01o\0\0\0" + exact VMA length */
-                        uint64_t lob_sz = *(const uint64_t *)(v->start + 8);
+                        uint64_t lob_sz = 0;
+                        memcpy(&lob_sz, hdr24 + 8, sizeof(lob_sz));
                         if (lob_sz == (uint64_t)vlen) matched_zn = 1;
                     }
                     if (matched_zn) {
                         zn_alloc_hits++;
                         if (ev[0] == '\0') {
-                            snprintf(ev, sizeof(ev), "ZN-3 unnamed LMA\\x01 ZNAllocator page at 0x%lx (%zu B)",
+                            snprintf(ev, sizeof(ev), "ZN-3 unnamed LMA_01 ZNAllocator page at 0x%lx (%zu B)",
                                      (unsigned long)v->start, vlen);
                         }
                     }
@@ -756,20 +806,23 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
             }
         }
 
-        /* 1. Hidden in-memory ARM64 \x7fELF header scan (immune to neutral memfd names) */
+        /* 1. Hidden in-memory ARM64 ELF header scan (mincore + safe copy: zero RSS bloat, zero TOCTOU/MTE SIGSEGV) */
         if (v->r && vlen >= sizeof(Elf64_Ehdr)) {
             int is_unnamed = (v->path[0] == '\0');
             int is_anon_x  = (v->x && (strncmp(v->path, "[anon:", 6) == 0 ||
                                        strncmp(v->path, "[anon_shmem:", 12) == 0 ||
                                        strncmp(v->path, "/memfd:", 7) == 0));
             if ((is_unnamed || is_anon_x) && v->start != snap->auxv.at_sysinfo_ehdr) {
-                const Elf64_Ehdr *eh = (const Elf64_Ehdr *)v->start;
-                if (eh->e_ident[0] == 0x7f && eh->e_ident[1] == 'E' &&
-                    eh->e_ident[2] == 'L' && eh->e_ident[3] == 'F' &&
-                    eh->e_ident[EI_CLASS] == ELFCLASS64 && eh->e_machine == EM_AARCH64) {
+                unsigned char mc = 0;
+                Elf64_Ehdr eh;
+                if (mincore((void *)v->start, pg, &mc) == 0 && (mc & 1) &&
+                    hb_safe_copy_from_self((const void *)v->start, &eh, sizeof(eh)) == 0 &&
+                    eh.e_ident[0] == 0x7f && eh.e_ident[1] == 'E' &&
+                    eh.e_ident[2] == 'L' && eh.e_ident[3] == 'F' &&
+                    eh.e_ident[EI_CLASS] == ELFCLASS64 && eh.e_machine == EM_AARCH64) {
                     anon_elf_hits++;
                     if (ev[0] == '\0') {
-                        snprintf(ev, sizeof(ev), "ARM64 \\x7fELF in anon VMA 0x%lx (%ldkB %c%c%c%c) %s",
+                        snprintf(ev, sizeof(ev), "ARM64 ELF in anon VMA 0x%lx (%ldkB %c%c%c%c) %s",
                                  (unsigned long)v->start, v->size_kb,
                                  v->r ? 'r' : '-', v->w ? 'w' : '-', v->x ? 'x' : '-', v->s ? 's' : 'p',
                                  v->path[0] ? v->path : "<unnamed>");
@@ -953,6 +1006,69 @@ static int is_legit_got_target(const hb_proc_snap_t *snap, uintptr_t raw_target)
     return 1;
 }
 
+static int b5_is_critical_sym(const char *sym_name) {
+    if (!sym_name) return 0;
+    static const char *const k_crit[] = {
+        "openat", "statx", "faccessat", "newfstatat", "dlopen", "prctl",
+        "fork", "AIBinder_transact", "__system_property_read_callback"
+    };
+    for (size_t i = 0; i < sizeof(k_crit) / sizeof(k_crit[0]); i++) {
+        if (strcmp(sym_name, k_crit[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static void b5_check_rel_slot(const struct dl_phdr_info *info, b5_elf_ctx_t *ctx,
+                              const Elf64_Rela *rel, const Elf64_Sym *syms,
+                              uintptr_t symtab, const char *strs, size_t strsz,
+                              const char *kind) {
+    uintptr_t slot_addr = (uintptr_t)info->dlpi_addr + (uintptr_t)rel->r_offset;
+    if (!hb_is_range_readable(ctx->snap, slot_addr, sizeof(uintptr_t))) return;
+
+    uintptr_t target = 0;
+    if (hb_safe_copy_from_self((const void *)slot_addr, &target, sizeof(target)) != 0 || target == 0) return;
+
+    const char *sym_name = "?";
+    uint32_t sidx = ELF64_R_SYM(rel->r_info);
+    if (syms && strs && hb_is_range_readable(ctx->snap, symtab + (size_t)sidx * sizeof(Elf64_Sym), sizeof(Elf64_Sym))) {
+        uint32_t noff = syms[sidx].st_name;
+        if (noff < strsz) sym_name = strs + noff;
+    }
+
+    uintptr_t clean_t = hb_strip_code_ptr(target);
+    if (!is_legit_got_target(ctx->snap, target)) {
+        Dl_info dli;
+        const hb_vma_t *tv = hb_find_vma(ctx->snap, clean_t, 1);
+        if (dladdr((void *)clean_t, &dli) != 0 && dli.dli_fname &&
+            dli.dli_fname[0] == '/' && tv && tv->x && tv->path[0] == '/' &&
+            strstr(tv->path, "(deleted)") == NULL && strstr(tv->path, "/data/adb") == NULL) {
+            return;
+        }
+        ctx->got_hook_hits++;
+        if (ctx->got_ev[0] == '\0') {
+            const char *base = strrchr(info->dlpi_name, '/');
+            snprintf(ctx->got_ev, sizeof(ctx->got_ev), "%s!%s[%s] -> 0x%lx (%s)",
+                     base ? base + 1 : info->dlpi_name, kind, sym_name,
+                     (unsigned long)clean_t, (tv && tv->path[0]) ? tv->path : "<anon/unregistered>");
+        }
+    } else if (b5_is_critical_sym(sym_name)) {
+        /* B5+: Block mid-function gadget redirection inside legitimate .so on critical wrappers */
+        Dl_info dli;
+        if (dladdr((void *)clean_t, &dli) != 0 && dli.dli_saddr != NULL &&
+            hb_strip_code_ptr((uintptr_t)dli.dli_saddr) != clean_t) {
+            ctx->got_hook_hits++;
+            if (ctx->got_ev[0] == '\0') {
+                const char *base = strrchr(info->dlpi_name, '/');
+                snprintf(ctx->got_ev, sizeof(ctx->got_ev),
+                         "%s!%s[%s] -> mid-func gadget 0x%lx != %s(0x%lx)",
+                         base ? base + 1 : info->dlpi_name, kind, sym_name,
+                         (unsigned long)clean_t, dli.dli_sname ? dli.dli_sname : "?",
+                         (unsigned long)hb_strip_code_ptr((uintptr_t)dli.dli_saddr));
+            }
+        }
+    }
+}
+
 static void b5_audit_got(const struct dl_phdr_info *info, b5_elf_ctx_t *ctx) {
     const Elf64_Dyn *dyn = NULL;
     for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -966,8 +1082,8 @@ static void b5_audit_got(const struct dl_phdr_info *info, b5_elf_ctx_t *ctx) {
     }
     if (!dyn) return;
 
-    uintptr_t jmprel = 0, symtab = 0, strtab = 0;
-    size_t pltrelsz = 0, strsz = 0;
+    uintptr_t jmprel = 0, rela = 0, symtab = 0, strtab = 0;
+    size_t pltrelsz = 0, relasz = 0, strsz = 0;
     int pltrel_type = 0;
 
     for (const Elf64_Dyn *d = dyn; d->d_tag != DT_NULL; d++) {
@@ -975,57 +1091,48 @@ static void b5_audit_got(const struct dl_phdr_info *info, b5_elf_ctx_t *ctx) {
             case DT_JMPREL:   jmprel = (uintptr_t)d->d_un.d_ptr; break;
             case DT_PLTRELSZ: pltrelsz = (size_t)d->d_un.d_val; break;
             case DT_PLTREL:   pltrel_type = (int)d->d_un.d_val; break;
+            case DT_RELA:     rela = (uintptr_t)d->d_un.d_ptr; break;
+            case DT_RELASZ:   relasz = (size_t)d->d_un.d_val; break;
             case DT_SYMTAB:   symtab = (uintptr_t)d->d_un.d_ptr; break;
             case DT_STRTAB:   strtab = (uintptr_t)d->d_un.d_ptr; break;
             case DT_STRSZ:    strsz = (size_t)d->d_un.d_val; break;
             default: break;
         }
     }
-    if (jmprel == 0 || pltrelsz == 0 || pltrel_type != DT_RELA) return;
-    if (jmprel < (uintptr_t)info->dlpi_addr) jmprel += (uintptr_t)info->dlpi_addr;
+    if (jmprel && jmprel < (uintptr_t)info->dlpi_addr) jmprel += (uintptr_t)info->dlpi_addr;
+    if (rela && rela < (uintptr_t)info->dlpi_addr) rela += (uintptr_t)info->dlpi_addr;
     if (symtab && symtab < (uintptr_t)info->dlpi_addr) symtab += (uintptr_t)info->dlpi_addr;
     if (strtab && strtab < (uintptr_t)info->dlpi_addr) strtab += (uintptr_t)info->dlpi_addr;
-    if (!hb_is_range_readable(ctx->snap, jmprel, pltrelsz)) return;
 
-    size_t n_rel = pltrelsz / sizeof(Elf64_Rela);
-    if (n_rel > 4096) n_rel = 4096;
-    const Elf64_Rela *relas = (const Elf64_Rela *)jmprel;
     const Elf64_Sym *syms = (symtab && hb_is_range_readable(ctx->snap, symtab, sizeof(Elf64_Sym)))
                                 ? (const Elf64_Sym *)symtab : NULL;
     const char *strs = (strtab && strsz > 0 && hb_is_range_readable(ctx->snap, strtab, strsz))
                            ? (const char *)strtab : NULL;
 
-    for (size_t i = 0; i < n_rel; i++) {
-        if (ELF64_R_TYPE(relas[i].r_info) != R_AARCH64_JUMP_SLOT) continue;
-        uintptr_t slot_addr = (uintptr_t)info->dlpi_addr + (uintptr_t)relas[i].r_offset;
-        if (!hb_is_range_readable(ctx->snap, slot_addr, sizeof(uintptr_t))) continue;
+    /* 1. DT_JMPREL (R_AARCH64_JUMP_SLOT) */
+    if (jmprel != 0 && pltrelsz != 0 && pltrel_type == DT_RELA &&
+        hb_is_range_readable(ctx->snap, jmprel, pltrelsz)) {
+        size_t n_rel = pltrelsz / sizeof(Elf64_Rela);
+        if (n_rel > 65536) n_rel = 65536;
+        const Elf64_Rela *relas = (const Elf64_Rela *)jmprel;
+        for (size_t i = 0; i < n_rel; i++) {
+            if (ELF64_R_TYPE(relas[i].r_info) != R_AARCH64_JUMP_SLOT) continue;
+            b5_check_rel_slot(info, ctx, &relas[i], syms, symtab, strs, strsz, "GOT");
+        }
+    }
 
-        uintptr_t target = *(const uintptr_t *)slot_addr;
-        if (target == 0) continue;
-
-        if (!is_legit_got_target(ctx->snap, target)) {
-            /* Double-check with dladdr() to exclude any lazy-resolved legitimate vdso/linker stub */
-            Dl_info dli;
-            uintptr_t clean_t = hb_strip_code_ptr(target);
-            const hb_vma_t *tv = hb_find_vma(ctx->snap, clean_t, 1);
-            if (dladdr((void *)clean_t, &dli) != 0 && dli.dli_fname &&
-                dli.dli_fname[0] == '/' && tv && tv->x && tv->path[0] == '/' &&
-                strstr(tv->path, "(deleted)") == NULL && strstr(tv->path, "/data/adb") == NULL) {
-                continue;
-            }
-            ctx->got_hook_hits++;
-            if (ctx->got_ev[0] == '\0') {
-                const char *sym_name = "?";
-                uint32_t sidx = ELF64_R_SYM(relas[i].r_info);
-                if (syms && strs && hb_is_range_readable(ctx->snap, symtab + (size_t)sidx * sizeof(Elf64_Sym), sizeof(Elf64_Sym))) {
-                    uint32_t noff = syms[sidx].st_name;
-                    if (noff < strsz) sym_name = strs + noff;
-                }
-                const char *base = strrchr(info->dlpi_name, '/');
-                snprintf(ctx->got_ev, sizeof(ctx->got_ev), "%s!GOT[%s] -> 0x%lx (%s)",
-                         base ? base + 1 : info->dlpi_name, sym_name,
-                         (unsigned long)clean_t, (tv && tv->path[0]) ? tv->path : "<anon/unregistered>");
-            }
+    /* 2. B5+: DT_RELA (R_AARCH64_GLOB_DAT on STT_FUNC symbols — catches -fno-plt!) */
+    if (rela != 0 && relasz != 0 && syms != NULL &&
+        hb_is_range_readable(ctx->snap, rela, relasz)) {
+        size_t n_rel = relasz / sizeof(Elf64_Rela);
+        if (n_rel > 65536) n_rel = 65536;
+        const Elf64_Rela *relas = (const Elf64_Rela *)rela;
+        for (size_t i = 0; i < n_rel; i++) {
+            if (ELF64_R_TYPE(relas[i].r_info) != R_AARCH64_GLOB_DAT) continue;
+            uint32_t sidx = ELF64_R_SYM(relas[i].r_info);
+            if (!hb_is_range_readable(ctx->snap, symtab + (size_t)sidx * sizeof(Elf64_Sym), sizeof(Elf64_Sym))) continue;
+            if (ELF64_ST_TYPE(syms[sidx].st_info) != STT_FUNC) continue;
+            b5_check_rel_slot(info, ctx, &relas[i], syms, symtab, strs, strsz, "GLOB_DAT");
         }
     }
 }
@@ -1053,7 +1160,8 @@ static void b5_audit_text(const struct dl_phdr_info *info, b5_elf_ctx_t *ctx) {
 
         uintptr_t mem_addr = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
         size_t cmp_len = (size_t)ph->p_filesz;
-        if (cmp_len > 6 * 1024 * 1024) cmp_len = 6 * 1024 * 1024;
+        /* B5+: Raise cap to 32MB so full libart.so .text is compared byte-for-byte */
+        if (cmp_len > 32 * 1024 * 1024) cmp_len = 32 * 1024 * 1024;
         if (!hb_is_range_readable(ctx->snap, mem_addr, cmp_len)) continue;
 
         const uint8_t *mem = (const uint8_t *)mem_addr;
@@ -1269,31 +1377,37 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
     rep->suspicious_fd_hits = fd_hits + sealed_memfd + root_sock_hits;
     rep->suspicious_thread_hits = thr_hits;
 
-    char raw_env[320] = "";
+    char esc_nb[192];
+    hb_json_escape_str(nb[0] ? nb : "0", esc_nb, sizeof(esc_nb));
+
+    char raw_env[384] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw_env, sizeof(raw_env),
                  "{\"fdsScanned\":%d,\"fdHits\":%d,\"sealedMemfd\":%d,\"rootSockHits\":%d,"
                  "\"smallRosMemfd\":%d,\"threadHits\":%d,\"tracerPid\":%d,\"nativeBridge\":\"%s\"}",
                  snap->fd_count, fd_hits, sealed_memfd, root_sock_hits,
-                 small_ros_memfd, thr_hits, rep->tracer_pid, nb[0] ? nb : "0");
+                 small_ros_memfd, thr_hits, rep->tracer_pid, esc_nb);
     }
 
+    /* Keep explicit root/injection FD, thread, & TracerPid as Tier 1;
+     * treat unwhitelisted sealed memfd & non-/dev/socket root sockets as Tier 2 heuristic
+     * so Android 15-18 OEM shared-memory / vendor daemon sockets never FP as Tier-1 root! */
     uint64_t dur_env = hb_monotonic_us() - t1;
-    if (fd_hits > 0 || sealed_memfd > 0 || root_sock_hits > 0 || thr_hits > 0 || rep->tracer_pid > 0) {
+    if (fd_hits > 0 || thr_hits > 0 || rep->tracer_pid > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Process injection artifacts: fd=%d sealed_memfd=%d root_sock=%d thr=%d tracer=%d",
-                 fd_hits, sealed_memfd, root_sock_hits, thr_hits, rep->tracer_pid);
+                 "Process injection artifacts: fd=%d thr=%d tracer=%d (sealed=%d root_sock=%d)",
+                 fd_hits, thr_hits, rep->tracer_pid, sealed_memfd, root_sock_hits);
         hb_add_finding_ex(rep, "B5", "zygisk_env", "zygisk_mem",
                           "进程 FD / 密封 memfd / SO_PEERCRED / 线程审计",
                           1, 60, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_DETECTED,
                           sum, env_ev[0] ? env_ev : "TracerPid != 0",
                           raw_env[0] ? raw_env : NULL);
-    } else if (nb_susp || small_ros_memfd > 0) {
+    } else if (sealed_memfd > 0 || root_sock_hits > 0 || nb_susp || small_ros_memfd > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Heuristic env signal: nativeBridge=%s small_ros_memfd=%d",
-                 nb[0] ? nb : "0", small_ros_memfd);
+                 "Heuristic env signal: sealed_memfd=%d root_sock=%d small_ros=%d nativeBridge=%s",
+                 sealed_memfd, root_sock_hits, small_ros_memfd, nb[0] ? nb : "0");
         hb_add_finding_ex(rep, "B5", "zygisk_env", "zygisk_mem",
                           "进程 FD / 密封 memfd / SO_PEERCRED / 线程审计",
                           2, 25, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_SUSPICIOUS,
@@ -1320,7 +1434,7 @@ typedef struct {
 } dl_env_t;
 
 typedef struct {
-    dl_env_t items[512];
+    dl_env_t items[2048];
     int count;
     size_t page_size;
 } dl_env_list_t;
@@ -1328,7 +1442,7 @@ typedef struct {
 static int collect_dl_envelopes_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
     dl_env_list_t *el = (dl_env_list_t *)data;
-    if (el->count >= 510) return 0;
+    if (el->count >= 2046) return 0;
     size_t pg = el->page_size ? el->page_size : 4096;
     uintptr_t min_a = (uintptr_t)-1, max_a = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -1382,7 +1496,7 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
     if (!envs) return;
     envs->page_size = pg;
     dl_iterate_phdr(collect_dl_envelopes_cb, envs);
-    if (snap->auxv.at_sysinfo_ehdr != 0 && envs->count < 512) {
+    if (snap->auxv.at_sysinfo_ehdr != 0 && envs->count < 2048) {
         envs->items[envs->count].start = snap->auxv.at_sysinfo_ehdr;
         envs->items[envs->count].end   = snap->auxv.at_sysinfo_ehdr + pg * 4;
         envs->count++;
@@ -1390,6 +1504,12 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
 
     /* Scan resident pages ONLY inside readable [anon:cfi shadow] slices -> 0 B RSS growth & exact slot index! */
     unsigned char vec[1024];
+    uint16_t *page_copy = (uint16_t *)malloc(pg);
+    if (!page_copy) {
+        free(envs);
+        return;
+    }
+    int dl_refreshed = 0;
     size_t resident_pages = 0;
     int unchecked_granules = 0;
     int orphan_unmapped = 0;
@@ -1409,7 +1529,8 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
                 for (size_t p = 0; p < chunk_pages; p++) {
                     if (!(vec[p] & 1u)) continue;
                     resident_pages++;
-                    const uint16_t *slots = (const uint16_t *)(cur + p * pg);
+                    if (hb_safe_copy_from_self((const void *)(cur + p * pg), page_copy, pg) != 0) continue;
+                    const uint16_t *slots = page_copy;
                     size_t n_slots = pg / sizeof(uint16_t);
                     size_t base_slot_idx = (size_t)((cur + p * pg - true_shadow_base) / sizeof(uint16_t));
                     for (size_t si = 0; si < n_slots; si++) {
@@ -1423,6 +1544,23 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
                             if (g_start < envs->items[k].end && g_end > envs->items[k].start) {
                                 intersects_dl = 1;
                                 break;
+                            }
+                        }
+                        /* Re-check dl_iterate_phdr once on apparent miss to eliminate concurrent dlopen() race! */
+                        if (!intersects_dl && !dl_refreshed) {
+                            dl_refreshed = 1;
+                            envs->count = 0;
+                            dl_iterate_phdr(collect_dl_envelopes_cb, envs);
+                            if (snap->auxv.at_sysinfo_ehdr != 0 && envs->count < 2048) {
+                                envs->items[envs->count].start = snap->auxv.at_sysinfo_ehdr;
+                                envs->items[envs->count].end   = snap->auxv.at_sysinfo_ehdr + pg * 4;
+                                envs->count++;
+                            }
+                            for (int k = 0; k < envs->count; k++) {
+                                if (g_start < envs->items[k].end && g_end > envs->items[k].start) {
+                                    intersects_dl = 1;
+                                    break;
+                                }
                             }
                         }
                         if (!intersects_dl) {
@@ -1450,6 +1588,7 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
         }
     }
 
+    free(page_copy);
     free(envs);
 
     size_t shadow_mb = (size_t)((true_shadow_end - true_shadow_base) / (1024ULL * 1024ULL));
@@ -1606,14 +1745,17 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
         snprintf(hit_ev, sizeof(hit_ev), "LSP-B3 dalvik.vm.dex2oat-flags='%s' (global no-inline resetprop!)", dflags);
     }
 
-    char raw[512] = "";
+    char esc_dflags[192];
+    hb_json_escape_str(dflags, esc_dflags, sizeof(esc_dflags));
+
+    char raw[576] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"ctrlErr\":%d,\"ctrlValid\":%s,\"targetsProbed\":%d,\"firstStatErr\":%d,"
                  "\"firstSock\":\"@%s\",\"firstErr\":%d,\"sockHits\":%d,\"bindMountHits\":%d,"
                  "\"dex2oatFlags\":\"%s\",\"propNoInline\":%d}",
                  ctrl_err, ctrl_valid ? "true" : "false", probed_cnt, first_stat_err,
-                 first_sock, first_err, sock_hits, bind_mount_hits, dflags, prop_noinline);
+                 first_sock, first_err, sock_hits, bind_mount_hits, esc_dflags, prop_noinline);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
@@ -1650,5 +1792,119 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           "No @lsp_dex2oat abstract socket or dex2oat wrapper detected",
                           cev, raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [B12] Read-Only sigaction() Handler Ownership & sigaltstack() Closed-Loop Audit
+ * Detects LSPlant Trap Hook / Frida / anonymous SIGSEGV/SIGTRAP signal hijack (<5 us).
+ * ============================================================================ */
+void hb_probe_b12_sigaction_audit(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+
+    static const int k_sigs[5] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT };
+    static const char *const k_names[5] = { "SIGSEGV", "SIGBUS", "SIGILL", "SIGTRAP", "SIGABRT" };
+
+    int handlers_active = 0;
+    int bad_handlers = 0;
+    int altstack_bad = 0;
+    char ev[350] = "";
+    char desc[256] = "";
+    size_t dlen = 0;
+
+    for (int i = 0; i < 5; i++) {
+        struct sigaction old;
+        memset(&old, 0, sizeof(old));
+        if (sigaction(k_sigs[i], NULL, &old) != 0) continue;
+
+        uintptr_t raw_h = (old.sa_flags & SA_SIGINFO)
+                              ? (uintptr_t)old.sa_sigaction
+                              : (uintptr_t)old.sa_handler;
+        if (raw_h == (uintptr_t)SIG_DFL || raw_h == (uintptr_t)SIG_IGN || raw_h == 0) {
+            dlen = hb_sb_appendf(desc, sizeof(desc), dlen, "%s=DFL ", k_names[i]);
+            continue;
+        }
+        handlers_active++;
+        uintptr_t hptr = hb_strip_code_ptr(raw_h);
+        const hb_vma_t *hv = hb_find_vma(snap, hptr, 1);
+        int ok = (hv && hv->x && hv->path[0] == '/' &&
+                  strncmp(hv->path, "/memfd:", 7) != 0 &&
+                  strstr(hv->path, "(deleted)") == NULL &&
+                  strstr(hv->path, "/data/adb") == NULL &&
+                  is_in_dl_exec_segs(snap, hptr));
+        if (!ok) {
+            Dl_info dli;
+            if (dladdr((void *)hptr, &dli) != 0 && dli.dli_fname && dli.dli_fname[0] == '/' &&
+                hv && hv->x && hv->path[0] == '/' &&
+                strncmp(hv->path, "/memfd:", 7) != 0 &&
+                strstr(hv->path, "(deleted)") == NULL &&
+                strstr(hv->path, "/data/adb") == NULL) {
+                ok = 1;
+            }
+        }
+        const char *bn = (hv && hv->path[0]) ? strrchr(hv->path, '/') : NULL;
+        const char *sname = bn ? (bn + 1) : ((hv && hv->path[0]) ? hv->path : "<anon>");
+        dlen = hb_sb_appendf(desc, sizeof(desc), dlen, "%s=%s ", k_names[i], sname);
+
+        if (!ok) {
+            bad_handlers++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev),
+                         "%s handler=0x%lx -> %s (outside registered file-backed .so!)",
+                         k_names[i], (unsigned long)hptr,
+                         (hv && hv->path[0]) ? hv->path : "<anon/unmapped>");
+            }
+        }
+    }
+
+    stack_t oss;
+    memset(&oss, 0, sizeof(oss));
+    int alt_active = 0;
+    if (sigaltstack(NULL, &oss) == 0 && oss.ss_sp != NULL && !(oss.ss_flags & SS_DISABLE)) {
+        alt_active = 1;
+        uintptr_t sp = hb_strip_data_ptr((uintptr_t)oss.ss_sp);
+        const hb_vma_t *sv = hb_find_vma(snap, sp, 0);
+        if (sv && (sv->x || strstr(sv->path, "(deleted)") != NULL ||
+                   strncmp(sv->path, "/memfd:", 7) == 0)) {
+            altstack_bad = 1;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "sigaltstack ss_sp=0x%lx in exec/deleted VMA (%s)",
+                         (unsigned long)sp, sv->path[0] ? sv->path : "<unnamed>");
+            }
+        }
+    }
+
+    char esc_desc[384];
+    hb_json_escape_str(desc, esc_desc, sizeof(esc_desc));
+    char raw[576] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"handlersActive\":%d,\"badHandlers\":%d,\"altStackActive\":%d,"
+                 "\"altStackBad\":%d,\"handlers\":\"%s\"}",
+                 handlers_active, bad_handlers, alt_active, altstack_bad, esc_desc);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (bad_handlers > 0 || altstack_bad > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Signal handler ownership break: bad_handlers=%d altstack_bad=%d (active=%d)",
+                 bad_handlers, altstack_bad, handlers_active);
+        hb_add_finding_ex(rep, "B12", "zygisk_sigaction", "zygisk_mem",
+                          "信号处理器归属与 sigaltstack 闭环审计",
+                          1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d active signal handlers & sigaltstack resolve inside registered file-backed .so",
+                 handlers_active);
+        hb_add_finding_ex(rep, "B12", "zygisk_sigaction", "zygisk_mem",
+                          "信号处理器归属与 sigaltstack 闭环审计",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          sum, desc[0] ? desc : "all 5 fatal signals default",
+                          raw[0] ? raw : NULL);
     }
 }

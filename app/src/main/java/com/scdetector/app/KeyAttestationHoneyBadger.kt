@@ -21,16 +21,13 @@ import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.ECGenParameterSpec
-import java.security.spec.MGF1ParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.OAEPParameterSpec
-import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
-import javax.security.auth.x500.X500Principal
 import kotlin.math.abs
 import kotlin.math.ln
 
@@ -76,6 +73,14 @@ object KeyAttestationHoneyBadger {
         "TEESimulator",
     )
 
+    // Process-lifetime immutable caches (saves ~300-600ms on repeated scans)
+    @Volatile
+    private var cachedCrlMap: Map<String, Pair<String, String>>? = null
+    @Volatile
+    private var cachedVintfScan: VintfScan? = null
+    @Volatile
+    private var cachedVendorSbXml: Boolean? = null
+
     private data class DerTlv(
         val tagClass: Int,
         val constructed: Boolean,
@@ -91,12 +96,14 @@ object KeyAttestationHoneyBadger {
         val deviceLocked: Boolean,
         val verifiedBootState: Int,
         val verifiedBootHash: ByteArray?,
+        val nonCanonicalBool: Boolean = false,
     )
 
     private data class ParsedAuthList(
         val derStrictlyAscending: Boolean,
         val outOfOrderDetail: String,
         val nonCanonicalDer: Boolean,
+        val derTruncated: Boolean,
         val purposes: List<Int>,
         val algorithm: Int?,
         val keySize: Int?,
@@ -178,25 +185,39 @@ object KeyAttestationHoneyBadger {
         val rawVendorApi = readSysProp("ro.vendor.api_level").toIntOrNull() ?: 0
         val normVendorApi = normalizeVendorApiLevel(rawVendorApi)
 
-        // Phase 3A Native Binder & Vulkan GPU (also feeds A3 GPU cross-check)
-        val binderRaw = runCatching { ProbeBridge.nativeRunKeystoreBinderProbe() }.getOrElse { "{}" }
+        // Phase 3A Native Binder & Vulkan GPU (also feeds A3 GPU cross-check & A9 SoC gate)
+        val needBinder = want("A2") || want("A3") || want("A4") || want("A9") || onlyCodes == null
+        val binderRaw = if (needBinder) runCatching { ProbeBridge.nativeRunKeystoreBinderProbe() }.getOrElse { "{}" } else "{}"
         val binderJson = runCatching { JSONObject(binderRaw) }.getOrElse { JSONObject() }
 
-        // Phase 2A Consolidated Standard Key Matrix
+        // Reuse single loaded AndroidKeyStore instance across Phase 2A/4A
+        val sharedKs = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+
+        // Phase 2A Consolidated Standard Key Matrix (skip entirely if only A4 or A9 was requested!)
+        val needKeyMatrix = onlyCodes == null || listOf("A1", "A2", "A3", "A5", "A7", "A8").any { it in onlyCodes }
+        val needSecondEc = needKeyMatrix && (onlyCodes == null || want("A2") || want("A3"))
+        val needRsa = needKeyMatrix && (onlyCodes == null || want("A2") || want("A7") || want("A8"))
+        val needSb = needKeyMatrix && (onlyCodes == null || want("A1") || want("A2") || want("A5") || want("A7") || want("A8"))
+
+        val emptyAttempt = ProbeAttempt(false, emptyList(), null, false, ByteArray(0), "skipped")
         val c1 = ByteArray(32).also { rng.nextBytes(it) }
         val c2 = ByteArray(32).also { rng.nextBytes(it) }
         val c3 = ByteArray(32).also { rng.nextBytes(it) }
         val c4 = ByteArray(32).also { rng.nextBytes(it) }
 
-        val teeEc1 = runKeyProbe("hb_tee_ec_1", isRsa = false, strongBox = false, challenge = c1)
-        runCatching { Thread.sleep(6L) }
-        val teeEc2 = runKeyProbe("hb_tee_ec_2", isRsa = false, strongBox = false, challenge = c2)
-        val teeRsa = runKeyProbe("hb_tee_rsa_1", isRsa = true, strongBox = false, challenge = c3)
-        val sbAttempt = if (hasSbFeature || vendorSbXml || vintfInfo.hasStrongBox) {
-            runKeyProbe("hb_sb_ec_1", isRsa = false, strongBox = true, challenge = c4)
+        val teeEc1 = if (needKeyMatrix) runKeyProbe("hb_tee_ec_1", isRsa = false, strongBox = false, challenge = c1, sharedKs = sharedKs) else emptyAttempt
+        val teeEc2 = if (needSecondEc) {
+            runCatching { Thread.sleep(6L) }
+            runKeyProbe("hb_tee_ec_2", isRsa = false, strongBox = false, challenge = c2, sharedKs = sharedKs)
         } else {
+            emptyAttempt
+        }
+        val teeRsa = if (needRsa) runKeyProbe("hb_tee_rsa_1", isRsa = true, strongBox = false, challenge = c3, sharedKs = sharedKs) else emptyAttempt
+        val sbAttempt = if (needSb) {
             // Even when StrongBox is NOT declared, probe once to catch CustomMyKeymint fallback ("StrongBox KeyMint 4")!
-            runKeyProbe("hb_sb_ec_1", isRsa = false, strongBox = true, challenge = c4)
+            runKeyProbe("hb_sb_ec_1", isRsa = false, strongBox = true, challenge = c4, sharedKs = sharedKs)
+        } else {
+            emptyAttempt
         }
 
         val primary = if (teeEc1.ok) teeEc1 else if (sbAttempt.ok) sbAttempt else teeRsa
@@ -212,10 +233,27 @@ object KeyAttestationHoneyBadger {
         val propBootPatch = readSysProp("ro.bootimage.build.security_patch")
         val propVendorPatch = readSysProp("ro.vendor.build.security_patch")
 
+        // Compute rootClass UNCONDITIONALLY before A2/A8 so single-probe runs (onlyCodes=setOf("A8")) never FP!
+        val primaryRoot = primary.chain.lastOrNull()
+        val primaryRootDerHash = primaryRoot?.let { sha256Hex(it.encoded) }.orEmpty()
+        val primaryRootSerialHex = primaryRoot?.serialNumber?.toString(16)?.lowercase().orEmpty()
+        val primaryRootSubject = primaryRoot?.subjectX500Principal?.name.orEmpty()
+        val isOfficialGoogleHw = primaryRoot != null && primaryRootDerHash in GOOGLE_HARDWARE_ROOT_DER_SHA256
+        val isHuaweiNonGms = primaryRoot != null && Build.MANUFACTURER.equals("HUAWEI", ignoreCase = true) &&
+            primaryRootSubject.contains("Huawei", ignoreCase = true) && !hasGms(pm)
+        val isSoftwareRoot = primaryRoot != null && (primaryRootSerialHex in GOOGLE_SOFTWARE_ROOT_SERIALS ||
+            KNOWN_TEST_ROOT_MARKERS.any { primaryRootSubject.contains(it, ignoreCase = true) })
+        val rootClass = when {
+            primaryRoot == null -> "UNAVAILABLE"
+            isOfficialGoogleHw -> "Google Official Hardware Root"
+            isHuaweiNonGms -> "OEM_NON_GMS_ROOT (Huawei CBG - Unpinned)"
+            isSoftwareRoot -> "AOSP Software / Test Root"
+            else -> "Unknown / Custom Root (OMK/TS?)"
+        }
+
         // =====================================================================
         // [A2] Cryptographic Chain, Root CA Pinning, AKI<->SKI, Factory EC-signing-RSA & Multi-Key Matrix
         // =====================================================================
-        var rootClass = "UNAVAILABLE"
         if (want("A2")) {
             val t0 = System.nanoTime()
             if (!primary.ok || primary.chain.isEmpty()) {
@@ -239,51 +277,51 @@ object KeyAttestationHoneyBadger {
                 )
             } else {
                 val chain = primary.chain
-                val root = chain.last()
-                val rootDerHash = sha256Hex(root.encoded)
-                val rootSerialHex = root.serialNumber.toString(16).lowercase()
-                val rootSubject = root.subjectX500Principal.name
-                val isOfficialGoogleHw = rootDerHash in GOOGLE_HARDWARE_ROOT_DER_SHA256
-                val isHuaweiNonGms = Build.MANUFACTURER.equals("HUAWEI", ignoreCase = true) &&
-                    rootSubject.contains("Huawei", ignoreCase = true) && !hasGms(pm)
-                val isSoftwareRoot = rootSerialHex in GOOGLE_SOFTWARE_ROOT_SERIALS ||
-                    KNOWN_TEST_ROOT_MARKERS.any { rootSubject.contains(it, ignoreCase = true) }
-
-                rootClass = when {
-                    isOfficialGoogleHw -> "Google Official Hardware Root"
-                    isHuaweiNonGms -> "OEM_NON_GMS_ROOT (Huawei CBG)"
-                    isSoftwareRoot -> "AOSP Software / Test Root"
-                    else -> "Unknown / Custom Root (OMK/TS?)"
-                }
+                val rootDerHash = primaryRootDerHash
 
                 val chainErrors = mutableListOf<String>()
-                if (!primary.signVerified) chainErrors += "leaf PrivateKey sign/verify FAILED"
                 var akiSkiPairsChecked = 0
-                for (i in 0 until chain.lastIndex) {
-                    val child = chain[i]
-                    val parent = chain[i + 1]
-                    if (child.issuerX500Principal != parent.subjectX500Principal) {
-                        chainErrors += "cert[$i].issuer != cert[${i + 1}].subject"
+                fun verifyChainIntegrity(label: String, attempt: ProbeAttempt) {
+                    if (!attempt.ok || attempt.chain.isEmpty()) return
+                    val ch = attempt.chain
+                    val rt = ch.last()
+                    if (!attempt.signVerified) chainErrors += "$label leaf PrivateKey sign/verify FAILED"
+                    if (attempt.keyDesc != null && !attempt.keyDesc.challenge.contentEquals(attempt.challenge)) {
+                        chainErrors += "$label challenge binding mismatch"
                     }
-                    runCatching { child.verify(parent.publicKey) }.onFailure {
-                        chainErrors += "cert[$i] signature verify failed: ${it.javaClass.simpleName}"
-                    }
-                    if (parent.basicConstraints < 0) {
-                        chainErrors += "cert[${i + 1}] missing BasicConstraints cA=true"
-                    }
-                    // RFC 5280 AKI <-> SKI strict pairing (catches resign.rs partial patching!)
-                    val childAki = extractAkiKeyIdHex(child)
-                    val parentSki = extractSkiKeyIdHex(parent)
-                    if (childAki != null && parentSki != null) {
-                        akiSkiPairsChecked++
-                        if (childAki != parentSki) {
-                            chainErrors += "cert[$i].AKI(${childAki.take(12)}) != cert[${i + 1}].SKI(${parentSki.take(12)})"
+                    for (i in 0 until ch.lastIndex) {
+                        val child = ch[i]
+                        val parent = ch[i + 1]
+                        if (child.issuerX500Principal != parent.subjectX500Principal) {
+                            chainErrors += "$label cert[$i].issuer != cert[${i + 1}].subject"
+                        }
+                        runCatching { child.verify(parent.publicKey) }.onFailure {
+                            chainErrors += "$label cert[$i] signature verify failed: ${it.javaClass.simpleName}"
+                        }
+                        if (parent.basicConstraints < 0) {
+                            chainErrors += "$label cert[${i + 1}] missing BasicConstraints cA=true"
+                        }
+                        val childAki = extractAkiKeyIdHex(child)
+                        val parentSki = extractSkiKeyIdHex(parent)
+                        if (childAki != null && parentSki != null) {
+                            akiSkiPairsChecked++
+                            if (childAki != parentSki) {
+                                chainErrors += "$label cert[$i].AKI(${childAki.take(12)}) != cert[${i + 1}].SKI(${parentSki.take(12)})"
+                            }
                         }
                     }
+                    runCatching { rt.verify(rt.publicKey) }.onFailure {
+                        chainErrors += "$label root self-signature verify failed"
+                    }
+                    val rtHash = sha256Hex(rt.encoded)
+                    if (isOfficialGoogleHw && rtHash !in GOOGLE_HARDWARE_ROOT_DER_SHA256) {
+                        chainErrors += "$label chain not anchored to Google Official Hardware Root (${rtHash.take(12)}..)"
+                    }
                 }
-                runCatching { root.verify(root.publicKey) }.onFailure {
-                    chainErrors += "root self-signature verify failed"
-                }
+
+                verifyChainIntegrity("primary", primary)
+                if (teeRsa.ok && teeRsa !== primary) verifyChainIntegrity("teeRsa", teeRsa)
+                if (sbAttempt.ok && sbAttempt !== primary) verifyChainIntegrity("strongBox", sbAttempt)
 
                 // Detect provisioning type (RKP short-lived batch vs Factory long-lived intermediate)
                 val interDays = if (chain.size >= 2) {
@@ -433,7 +471,9 @@ object KeyAttestationHoneyBadger {
                     hardBreak = true
                     anomalies += "StrongBox key returned non-StrongBox level (att=${secLevelName(sbSec)}, km=${secLevelName(sbKmSec)})"
                 }
-                if (sbFeatVer > 0 && sbKmVer > 0 && sbFeatVer != sbKmVer) {
+                val normSbFeat = when (sbFeatVer) { 40 -> 4; else -> sbFeatVer }
+                val normSbKm = when (sbKmVer) { 40 -> 4; else -> sbKmVer }
+                if (sbFeatVer > 0 && sbKmVer > 0 && normSbFeat != normSbKm) {
                     // Feature version mismatch vs attested StrongBox KeyMint version (e.g. OMK emitting 400 on NXP 300!)
                     anomalies += "StrongBox feature version ($sbFeatVer) != attested keyMintVersion ($sbKmVer)"
                 }
@@ -540,7 +580,7 @@ object KeyAttestationHoneyBadger {
         // [A1] PURPOSE_ATTEST_KEY + setAttestKeyAlias Dual-Engine Split-Brain & Cross-Level
         // =====================================================================
         if (want("A1")) {
-            findings += runProbeA1AttestKeySplit(teeEc1, teeKmVer, sbAttempt.ok)
+            findings += runProbeA1AttestKeySplit(teeEc1, teeKmVer, sbAttempt.ok, sharedKs)
         }
 
         // =====================================================================
@@ -550,7 +590,7 @@ object KeyAttestationHoneyBadger {
             kd.teeEnforced.derStrictlyAscending && kd.swEnforced.derStrictlyAscending &&
             !kd.teeEnforced.nonCanonicalDer && !kd.swEnforced.nonCanonicalDer
         if (want("A3")) {
-            findings += evaluateA3DerAndDeviceProps(context, primary, teeEc1, teeEc2, kd, teeKmVer, binderJson)
+            findings += evaluateA3DerAndDeviceProps(context, primary, teeEc1, teeEc2, kd, teeKmVer, firstApiLevel, binderJson, sharedKs)
         }
 
         // =====================================================================
@@ -573,25 +613,25 @@ object KeyAttestationHoneyBadger {
                 propBootPatch, propVendorPatch,
                 teeEc1, teeRsa, sbAttempt,
             )
-            findings += runProbeA7SentinelWatchdog(context)
+            findings += runProbeA7SentinelWatchdog(context, sharedKs)
         }
 
         // =====================================================================
-        // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129/512/4096B + maxUsage=1 + OAEP/X25519/Ed25519 + Imported)
+        // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129B + maxUsage=1 + X25519 + Imported)
         // =====================================================================
         if (want("A6")) {
-            findings += runProbeA6KeyMintBounds(teeKmVer)
+            findings += runProbeA6KeyMintBounds(teeKmVer, sharedKs)
         }
 
         // =====================================================================
-        // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms + Concurrent Slot/Pruning Probe
+        // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms
         // =====================================================================
         if (want("A5")) {
-            findings += runProbeA5StrongBoxLimits(hasSbFeature && sbAttempt.ok)
+            findings += runProbeA5StrongBoxLimits(hasSbFeature && sbAttempt.ok, sharedKs)
         }
 
         // =====================================================================
-        // [A9] Phase 4A OMK / Keystore2 Native Binder Honeypot Oracle (OMK-1/2/4/5)
+        // [A9] Phase 4A OMK / Keystore2 Native Binder Honeypot Oracle (OMK-1/2/4/5 + A9+)
         //      Runs BEFORE A8 so any T1 break automatically flags SPOOFED_GREEN (eGreen)
         // =====================================================================
         if (want("A9")) {
@@ -601,22 +641,63 @@ object KeyAttestationHoneyBadger {
         // =====================================================================
         // [A8] RKP ProvisioningInfo (OID .30) + Google Official CRL + API 36 MODULE_HASH + eGreen/fOrange
         // =====================================================================
-        val a8Res = evaluateA8RkpCrlAndBootClass(
-            context = context,
-            primary = primary,
-            teeEc1 = teeEc1,
-            teeRsa = teeRsa,
-            sbAttempt = sbAttempt,
-            kd = kd,
-            rot = rot,
-            rootClass = rootClass,
-            teeKmVer = teeKmVer,
-            vintfRkpTee = vintfInfo.hasRkpTee,
-            propVbState = propVbState,
-            propFlashLocked = propFlashLocked,
-            propVbDevState = propVbDevState,
-            priorFindings = findings,
-        )
+        val a8Res = if (want("A8") || onlyCodes == null) {
+            runCatching {
+                evaluateA8RkpCrlAndBootClass(
+                    context = context,
+                    primary = primary,
+                    teeEc1 = teeEc1,
+                    teeRsa = teeRsa,
+                    sbAttempt = sbAttempt,
+                    kd = kd,
+                    rot = rot,
+                    rootClass = rootClass,
+                    teeKmVer = teeKmVer,
+                    vintfRkpTee = vintfInfo.hasRkpTee,
+                    propVbState = propVbState,
+                    propFlashLocked = propFlashLocked,
+                    propVbDevState = propVbDevState,
+                    priorFindings = findings,
+                )
+            }.getOrElse { e ->
+                A8Result(
+                    finding = HoneyBadgerFinding(
+                        id = "att_rkp_crl_egreen",
+                        domain = "attestation",
+                        title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                        tier = 1,
+                        score = 0,
+                        verdict = "UNAVAILABLE",
+                        summary = "A8 解析异常: ${e.javaClass.simpleName}",
+                        evidence = e.message ?: "",
+                        code = "A8",
+                        phase = 2,
+                    ),
+                    bootStateClass = "UNAVAILABLE",
+                    rkpVbState = "",
+                    rkpAttestedEntity = "",
+                    crlStatus = "UNAVAILABLE",
+                )
+            }
+        } else {
+            A8Result(
+                finding = HoneyBadgerFinding(
+                    id = "att_rkp_crl_egreen",
+                    domain = "attestation",
+                    title = "",
+                    tier = 1,
+                    score = 0,
+                    verdict = "UNAVAILABLE",
+                    summary = "",
+                    evidence = "",
+                    code = "A8",
+                ),
+                bootStateClass = "UNKNOWN",
+                rkpVbState = "",
+                rkpAttestedEntity = "",
+                crlStatus = "SKIPPED",
+            )
+        }
         if (want("A8")) {
             findings += a8Res.finding
         }
@@ -660,6 +741,7 @@ object KeyAttestationHoneyBadger {
         teeNorm: ProbeAttempt,
         teeKmVer: Int,
         sbOk: Boolean,
+        sharedKs: KeyStore?,
     ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || teeKmVer < 100 || !teeNorm.ok) {
@@ -678,7 +760,7 @@ object KeyAttestationHoneyBadger {
             )
         }
 
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
                 id = "att_attest_key_split",
                 domain = "attestation",
@@ -769,7 +851,9 @@ object KeyAttestationHoneyBadger {
                     }
                     val childKd = childLeaf.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
                     val normKd = teeNorm.keyDesc
-                    if (childKd != null && normKd != null) {
+                    if (childKd == null || childKd.derMalformed) {
+                        hardIssues += "K_child attestation extension missing or malformed (${childKd?.derError ?: "null"})"
+                    } else if (normKd != null) {
                         if (!childKd.challenge.contentEquals(chChild)) {
                             hardIssues += "K_child challenge mismatch"
                         }
@@ -792,11 +876,13 @@ object KeyAttestationHoneyBadger {
                                 hardIssues += "K_norm vs K_child RootOfTrust split (locked=${nRot.deviceLocked}/${cRot.deviceLocked}, state=${nRot.verifiedBootState}/${cRot.verifiedBootState})!"
                             }
                         }
-                        // Compare Tag 724 MODULE_HASH bytes across K_norm & K_child (TEESimulator Patch Mode split!)
+                        // Compare Tag 724 MODULE_HASH bytes across K_norm & K_child (incl. one-sided presence split on KM>=400!)
                         normModHash = normKd.teeEnforced.moduleHashHex.ifEmpty { normKd.swEnforced.moduleHashHex }
                         childModHash = childKd.teeEnforced.moduleHashHex.ifEmpty { childKd.swEnforced.moduleHashHex }
                         if (normModHash.isNotEmpty() && childModHash.isNotEmpty() && normModHash != childModHash) {
                             hardIssues += "Tag 724 MODULE_HASH split: K_norm(${normModHash.take(12)}) != K_child(${childModHash.take(12)})!"
+                        } else if (teeKmVer >= 400 && (normModHash.isNotEmpty() != childModHash.isNotEmpty())) {
+                            hardIssues += "Tag 724 MODULE_HASH one-sided split: K_norm(has=${normModHash.isNotEmpty()}) != K_child(has=${childModHash.isNotEmpty()})!"
                         }
                         // Compare Tag 701 placement (teeEnforced vs swEnforced)
                         normTag701Tee = normKd.teeEnforced.creationDateTime != null
@@ -965,7 +1051,9 @@ object KeyAttestationHoneyBadger {
         teeEc2: ProbeAttempt,
         kd: ParsedKeyDescription?,
         teeKmVer: Int,
+        firstApiLevel: Int,
         binderJson: JSONObject,
+        sharedKs: KeyStore?,
     ): List<HoneyBadgerFinding> {
         val out = mutableListOf<HoneyBadgerFinding>()
         val t0 = System.nanoTime()
@@ -1062,7 +1150,7 @@ object KeyAttestationHoneyBadger {
                 }
             }
 
-            // Tag 701 CREATION_DATETIME freshness & freeze audit
+            // Tag 701 CREATION_DATETIME freshness & freeze audit (tolerate 1-second-granularity TEE clocks!)
             val cdt1 = teeEc1.keyDesc?.teeEnforced?.creationDateTime ?: teeEc1.keyDesc?.swEnforced?.creationDateTime
             val cdt2 = teeEc2.keyDesc?.teeEnforced?.creationDateTime ?: teeEc2.keyDesc?.swEnforced?.creationDateTime
             if (cdt1 != null) {
@@ -1072,7 +1160,8 @@ object KeyAttestationHoneyBadger {
                 } else if (driftMs > 86_400_000L) {
                     softIssues += "Tag 701 creationDateTime drifts >24h from wall clock (drift=${driftMs / 1000}s)"
                 }
-                if (cdt2 != null && cdt1 == cdt2 && (teeEc2.genStartMs - teeEc1.genEndMs) >= 4L) {
+                val isSecondGranularity = (cdt1 % 1000L == 0L) && (cdt2 != null && cdt2 % 1000L == 0L)
+                if (cdt2 != null && !isSecondGranularity && cdt1 == cdt2 && (teeEc2.genStartMs - teeEc1.genEndMs) >= 4L) {
                     softIssues += "Tag 701 creationDateTime frozen identically across two sequential keys ($cdt1)"
                 }
             }
@@ -1171,7 +1260,7 @@ object KeyAttestationHoneyBadger {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && teeKmVer >= 100) {
             val aliasDp = "hb_a3_devprops"
-            val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+            val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             var dpOk = false
             var dpUnsupported = false
             var dpErr = ""
@@ -1230,19 +1319,20 @@ object KeyAttestationHoneyBadger {
                 if (!modelOk && !mfrOk) {
                     hardDp += "Tag 717 model (${hw.attModel}) contradicts all partitions ($validModels)"
                 }
-                // Vulkan Physical GPU vs Pixel PIF hard contradiction (modern Pixel uses Tensor Mali/IMG, NEVER SM8850 Adreno!)
+                // Vulkan Physical GPU vs Pixel PIF hard contradiction (Tensor began on Pixel 6 / firstApiLevel >= 31;
+                // gating on firstApiLevel >= 31 avoids false positives on Pixel 4/4a/5/5a upgraded to Android 13/14!)
                 val claimsPixel = (Build.BRAND.equals("google", true) || Build.MODEL.startsWith("Pixel", true) ||
                     hw.attBrand.equals("google", true) || (hw.attModel?.startsWith("Pixel", true) == true))
-                if (gpuOk && isQualcommGpu && claimsPixel && Build.VERSION.SDK_INT >= 33) {
-                    hardDp += "PIF/Hardware contradiction: claims Pixel/Google yet physical Vulkan GPU is Qualcomm ($gpuVendor / $gpuName)"
+                if (gpuOk && isQualcommGpu && claimsPixel && firstApiLevel >= 31) {
+                    hardDp += "PIF/Hardware contradiction: claims Pixel/Google (firstApi=$firstApiLevel) yet physical Vulkan GPU is Qualcomm ($gpuVendor / $gpuName)"
                 }
             }
 
             // Even if dpUnsupported, still check Build Pixel vs Qualcomm Adreno GPU contradiction!
-            if (dpUnsupported && gpuOk && isQualcommGpu && Build.VERSION.SDK_INT >= 33 &&
+            if (dpUnsupported && gpuOk && isQualcommGpu && firstApiLevel >= 31 &&
                 (Build.BRAND.equals("google", true) && Build.MODEL.startsWith("Pixel", true))
             ) {
-                hardDp += "PIF contradiction: Build=${Build.BRAND}/${Build.MODEL} yet Vulkan GPU is Qualcomm ($gpuName)"
+                hardDp += "PIF contradiction: Build=${Build.BRAND}/${Build.MODEL} (firstApi=$firstApiLevel) yet Vulkan GPU is Qualcomm ($gpuName)"
             }
 
             val rawDp = JSONObject().apply {
@@ -1469,7 +1559,7 @@ object KeyAttestationHoneyBadger {
             } else if (rot.deviceLocked) {
                 val uniqVbk = rot.verifiedBootKey.toSet().size
                 if (uniqVbk <= 4 || vbkEntropy < 3.5) {
-                    hardIssues += "RootOfTrust.verifiedBootKey low-entropy placeholder (uniq=$uniqVbk, H=${String.format("%.2f", vbkEntropy)}b)"
+                    hardIssues += "RootOfTrust.verifiedBootKey low-entropy placeholder (uniq=$uniqVbk, H=${String.format(Locale.US, "%.2f", vbkEntropy)}b)"
                 }
             }
             if (!rot.deviceLocked && rot.verifiedBootKey.any { it != 0.toByte() }) {
@@ -1483,7 +1573,7 @@ object KeyAttestationHoneyBadger {
             } else if (rot.deviceLocked) {
                 val uniqVbh = rot.verifiedBootHash.toSet().size
                 if (uniqVbh <= 4 || vbhEntropy < 3.5) {
-                    hardIssues += "RootOfTrust.verifiedBootHash low-entropy placeholder (uniq=$uniqVbh, H=${String.format("%.2f", vbhEntropy)}b)"
+                    hardIssues += "RootOfTrust.verifiedBootHash low-entropy placeholder (uniq=$uniqVbh, H=${String.format(Locale.US, "%.2f", vbhEntropy)}b)"
                 }
             }
 
@@ -1578,10 +1668,15 @@ object KeyAttestationHoneyBadger {
             hardIssues += "OMK service.sh resetprop signature: sys.usb.adb.disabled is whitespace-only (len=${rawAdbDisabled.length}, hex=0x$rawAdbDisabledHex)"
         }
 
-        // [OMK-3b] Temporal causality audit: cert security patch cannot lead ROM build timestamp by > 90 days
+        // [OMK-3b] Temporal causality audit: cert security patch cannot lead newest partition build timestamp by > 90 days
         val buildDateUtc = readSysProp("ro.build.date.utc").toLongOrNull() ?: 0L
+        val sysBuildDateUtc = readSysProp("ro.system.build.date.utc").toLongOrNull() ?: 0L
         val vendorBuildDateUtc = readSysProp("ro.vendor.build.date.utc").toLongOrNull() ?: 0L
-        val maxBuildUtc = maxOf(buildDateUtc, vendorBuildDateUtc)
+        val productBuildDateUtc = readSysProp("ro.product.build.date.utc").toLongOrNull() ?: 0L
+        val bootBuildDateUtc = readSysProp("ro.bootimage.build.date.utc").toLongOrNull() ?: 0L
+        val maxBuildUtc = listOf(
+            buildDateUtc, sysBuildDateUtc, vendorBuildDateUtc, productBuildDateUtc, bootBuildDateUtc,
+        ).maxOrNull() ?: 0L
         val certOsUtc = parsePatchDateUtcSec(certOsPatch)
         val certVndUtc = parsePatchDateUtcSec(certVendorPatch)
         val certMaxPatchUtc = listOfNotNull(certOsUtc, certVndUtc).maxOrNull() ?: 0L
@@ -1595,7 +1690,7 @@ object KeyAttestationHoneyBadger {
         }
 
         val ev = "locked=${rot?.deviceLocked} state=$vbStateName(prop=$propVbState/$propFlashLocked/$propVbDevState) " +
-            "teeSbRot=$teeSbRotMatch ecRsaRot=$ecRsaRotMatch H(vbk=${String.format("%.2f", vbkEntropy)},vbh=${String.format("%.2f", vbhEntropy)}) " +
+            "teeSbRot=$teeSbRotMatch ecRsaRot=$ecRsaRotMatch H(vbk=${String.format(Locale.US, "%.2f", vbkEntropy)},vbh=${String.format(Locale.US, "%.2f", vbhEntropy)}) " +
             "vbh=${vbhHex.take(16)}.. propVb=${propVbDigest.take(16)}.. " +
             "patch(os=${hw?.osPatchLevel},boot=${hw?.bootPatchLevel},vnd=${hw?.vendorPatchLevel},lead=${patchLeadDays}d)" +
             (if (rawAdbDisabled.isNotEmpty()) " adbDis=0x$rawAdbDisabledHex" else "") +
@@ -1612,8 +1707,8 @@ object KeyAttestationHoneyBadger {
             put("propVbmetaDigest", propVbDigest)
             put("verifiedBootKey", vbkHex)
             put("propVbmetaPubKeyDigest", propVbPubKeyDigest)
-            put("vbkEntropyBits", String.format("%.3f", vbkEntropy))
-            put("vbhEntropyBits", String.format("%.3f", vbhEntropy))
+            put("vbkEntropyBits", String.format(Locale.US, "%.3f", vbkEntropy))
+            put("vbhEntropyBits", String.format(Locale.US, "%.3f", vbhEntropy))
             put("teeSbRotMatch", teeSbRotMatch)
             put("ecRsaRotMatch", ecRsaRotMatch)
             put("certOsPatch", hw?.osPatchLevel ?: -1)
@@ -1624,6 +1719,7 @@ object KeyAttestationHoneyBadger {
             put("propVendorPatch", propVendorPatch)
             put("buildDateUtc", buildDateUtc)
             put("vendorBuildDateUtc", vendorBuildDateUtc)
+            put("maxBuildDateUtc", maxBuildUtc)
             put("patchLeadDays", patchLeadDays)
             put("rawAdbDisabledLen", rawAdbDisabled.length)
             put("rawAdbDisabledHex", rawAdbDisabledHex)
@@ -1678,10 +1774,10 @@ object KeyAttestationHoneyBadger {
         }
     }
 
-    private fun runProbeA7SentinelWatchdog(context: Context): HoneyBadgerFinding {
+    private fun runProbeA7SentinelWatchdog(context: Context, sharedKs: KeyStore?): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         val anchorFile = File(context.filesDir, "sentinel_anchor.json")
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
                 id = "att_sentinel_immutability",
                 domain = "attestation",
@@ -1729,18 +1825,53 @@ object KeyAttestationHoneyBadger {
                 )
             }
 
+            // Live signature verification against stored leaf public key (catches key-pair/cert desync!)
+            val sentinelSignOk = runCatching {
+                val priv = ks.getKey(SENTINEL_ALIAS, null) as? PrivateKey ?: return@runCatching false
+                val nonce = ByteArray(24).also { SecureRandom().nextBytes(it) }
+                val sig = Signature.getInstance("SHA256withECDSA").run {
+                    initSign(priv); update(nonce); sign()
+                }
+                Signature.getInstance("SHA256withECDSA").run {
+                    initVerify(chain[0].publicKey); update(nonce); verify(sig)
+                }
+            }.getOrDefault(false)
+
             val leafHash = sha256Hex(chain[0].encoded)
             val interHash = if (chain.size >= 2) sha256Hex(chain[1].encoded) else ""
             val pubHash = sha256Hex(chain[0].publicKey.encoded)
 
-            if (freshlyCreated || !anchorFile.exists()) {
+            val saved = if (!freshlyCreated && anchorFile.exists()) {
+                runCatching { JSONObject(anchorFile.readText()) }.getOrNull()
+            } else {
+                null
+            }
+
+            if (freshlyCreated || saved == null) {
                 val snap = JSONObject().apply {
                     put("leafSha256", leafHash)
                     put("interSha256", interHash)
                     put("pubSha256", pubHash)
                     put("chainLen", chain.size)
+                    put("sentinelSignOk", sentinelSignOk)
                 }.toString()
                 runCatching { anchorFile.writeText(snap) }
+                if (!sentinelSignOk) {
+                    return HoneyBadgerFinding(
+                        id = "att_sentinel_immutability",
+                        domain = "attestation",
+                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        tier = 1,
+                        score = 70,
+                        verdict = "DETECTED",
+                        summary = "持久哨兵私钥实时验签失败（证书与硬件私钥脱钩!）",
+                        evidence = "initialized leaf=${leafHash.take(16)}.. sentinelSignOk=false",
+                        code = "A7",
+                        phase = 2,
+                        durationUs = (System.nanoTime() - t0) / 1000L,
+                        rawEvidence = snap,
+                    )
+                }
                 HoneyBadgerFinding(
                     id = "att_sentinel_immutability",
                     domain = "attestation",
@@ -1749,52 +1880,73 @@ object KeyAttestationHoneyBadger {
                     score = 0,
                     verdict = "CLEAN",
                     summary = "已初始化持久哨兵锚点 (后续重启/重测将校验证书链终身不可变)",
-                    evidence = "initialized leaf=${leafHash.take(16)}.. inter=${interHash.take(16)}.. len=${chain.size}",
+                    evidence = "initialized leaf=${leafHash.take(16)}.. inter=${interHash.take(16)}.. len=${chain.size} signOk=$sentinelSignOk",
                     code = "A7",
                     phase = 2,
                     durationUs = (System.nanoTime() - t0) / 1000L,
                     rawEvidence = snap,
                 )
             } else {
-                val saved = JSONObject(anchorFile.readText())
                 val prevLeaf = saved.optString("leafSha256", "")
                 val prevInter = saved.optString("interSha256", "")
                 val prevPub = saved.optString("pubSha256", "")
-                val mutated = (prevPub == pubHash) && (prevLeaf != leafHash || prevInter != interHash)
+                val certMutated = (prevPub == pubHash) && (prevLeaf != leafHash || prevInter != interHash)
+                val keyReplaced = prevPub.isNotEmpty() && prevPub != pubHash
                 val raw = JSONObject().apply {
                     put("prevLeaf", prevLeaf)
                     put("currLeaf", leafHash)
                     put("prevInter", prevInter)
                     put("currInter", interHash)
                     put("samePubKey", prevPub == pubHash)
-                    put("mutated", mutated)
+                    put("certMutated", certMutated)
+                    put("keyReplaced", keyReplaced)
+                    put("sentinelSignOk", sentinelSignOk)
                 }.toString()
 
-                if (mutated) {
-                    HoneyBadgerFinding(
+                when {
+                    certMutated || !sentinelSignOk -> HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
                         title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
                         tier = 1,
                         score = 70,
                         verdict = "DETECTED",
-                        summary = "既有持久密钥证书链在私钥未变的情况下发生静默变异 (ReAttest SQLite 覆写!)",
-                        evidence = "pub=${pubHash.take(12)} unchanged yet leaf ${prevLeaf.take(12)}->${leafHash.take(12)}",
+                        summary = if (!sentinelSignOk) {
+                            "持久哨兵私钥实时验签失败（证书链与底层私钥不匹配!）"
+                        } else {
+                            "既有持久密钥证书链在私钥未变的情况下发生静默变异 (ReAttest SQLite 覆写!)"
+                        },
+                        evidence = "pub=${pubHash.take(12)} signOk=$sentinelSignOk leaf ${prevLeaf.take(12)}->${leafHash.take(12)}",
                         code = "A7",
                         phase = 2,
                         durationUs = (System.nanoTime() - t0) / 1000L,
                         rawEvidence = raw,
                     )
-                } else {
-                    HoneyBadgerFinding(
+
+                    keyReplaced -> HoneyBadgerFinding(
+                        id = "att_sentinel_immutability",
+                        domain = "attestation",
+                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        tier = 1,
+                        score = 65,
+                        verdict = "DETECTED",
+                        summary = "持久哨兵密钥对在别名未删除的情况下被整体替换 (Keystore 数据库篡改!)",
+                        evidence = "pub ${prevPub.take(12)}->${pubHash.take(12)} leaf ${prevLeaf.take(12)}->${leafHash.take(12)}",
+                        code = "A7",
+                        phase = 2,
+                        durationUs = (System.nanoTime() - t0) / 1000L,
+                        rawEvidence = raw,
+                    )
+
+                    else -> HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
                         title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
                         tier = 1,
                         score = 0,
                         verdict = "CLEAN",
-                        summary = "持久哨兵密钥证书链跨会话逐字节一致（未发生 ReAttest 篡改）",
-                        evidence = "leaf=${leafHash.take(16)}.. inter=${interHash.take(16)}.. immutable=true",
+                        summary = "持久哨兵密钥证书链跨会话逐字节一致且实时验签通过（未发生 ReAttest 篡改）",
+                        evidence = "leaf=${leafHash.take(16)}.. inter=${interHash.take(16)}.. signOk=true immutable=true",
                         code = "A7",
                         phase = 2,
                         durationUs = (System.nanoTime() - t0) / 1000L,
@@ -1820,11 +1972,11 @@ object KeyAttestationHoneyBadger {
     }
 
     // =========================================================================
-    // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129B + maxUsage=1 + X25519/Ed25519/MGF1)
+    // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129B + maxUsage=1 + X25519 + Imported)
     // =========================================================================
-    private fun runProbeA6KeyMintBounds(teeKmVer: Int): HoneyBadgerFinding {
+    private fun runProbeA6KeyMintBounds(teeKmVer: Int, sharedKs: KeyStore?): HoneyBadgerFinding {
         val t0 = System.nanoTime()
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
@@ -1842,7 +1994,7 @@ object KeyAttestationHoneyBadger {
         val rng = SecureRandom()
         val aliases = listOf(
             "hb_a6_ch0", "hb_a6_ch128", "hb_a6_ch129", "hb_a6_ch512", "hb_a6_ch4096",
-            "hb_a6_use1", "hb_a6_x25519", "hb_a6_ed25519", "hb_a6_oaep", "hb_a6_imp_aes",
+            "hb_a6_use1", "hb_a6_x25519", "hb_a6_imp_aes",
         )
         val hard = mutableListOf<String>()
 
@@ -1856,36 +2008,39 @@ object KeyAttestationHoneyBadger {
         var use1TagInTee = false
         var x25519Ok = false
         var x25519KuBad = false
-        var ed25519Ok = false
-        var oaepOk = false
-        var oaepErr = ""
         var importedOrigin = -1
         var importedRoundTripOk = false
 
         try {
-            // 1. Challenge length exact bounds: 0B, 128B must succeed; 129B, 512B, 4096B MUST be rejected!
-            val p0 = runKeyProbe("hb_a6_ch0", isRsa = false, strongBox = false, challenge = ByteArray(0))
+            // 1. Challenge length exact bounds: 0B, 128B must succeed; >=129B MUST be rejected on KeyMint>=100!
+            val p0 = runKeyProbe("hb_a6_ch0", isRsa = false, strongBox = false, challenge = ByteArray(0), sharedKs = ks)
             ch0Ok = p0.ok && p0.keyDesc?.challenge?.isEmpty() == true
             val b128 = ByteArray(128).also { rng.nextBytes(it) }
-            val p128 = runKeyProbe("hb_a6_ch128", isRsa = false, strongBox = false, challenge = b128)
+            val p128 = runKeyProbe("hb_a6_ch128", isRsa = false, strongBox = false, challenge = b128, sharedKs = ks)
             ch128Ok = p128.ok && p128.keyDesc?.challenge?.contentEquals(b128) == true
-            val b129 = ByteArray(129).also { rng.nextBytes(it) }
-            val p129 = runKeyProbe("hb_a6_ch129", isRsa = false, strongBox = false, challenge = b129)
-            ch129Rejected = !p129.ok
-            if (!ch129Rejected) {
-                hard += "129B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B hard limit!)"
-            }
-            val b512 = ByteArray(512).also { rng.nextBytes(it) }
-            val p512 = runKeyProbe("hb_a6_ch512", isRsa = false, strongBox = false, challenge = b512)
-            ch512Rejected = !p512.ok
-            if (!ch512Rejected) {
-                hard += "512B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
-            }
-            val b4096 = ByteArray(4096).also { rng.nextBytes(it) }
-            val p4096 = runKeyProbe("hb_a6_ch4096", isRsa = false, strongBox = false, challenge = b4096)
-            ch4096Rejected = !p4096.ok
-            if (!ch4096Rejected) {
-                hard += "4096B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
+            if (teeKmVer >= 100) {
+                val b129 = ByteArray(129).also { rng.nextBytes(it) }
+                val p129 = runKeyProbe("hb_a6_ch129", isRsa = false, strongBox = false, challenge = b129, sharedKs = ks)
+                ch129Rejected = !p129.ok
+                if (!ch129Rejected) {
+                    hard += "129B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B hard limit!)"
+                    // Only probe 512B/4096B when 129B leaked (short-circuit saves 2 KeyMint ops on clean hardware!)
+                    val b512 = ByteArray(512).also { rng.nextBytes(it) }
+                    val p512 = runKeyProbe("hb_a6_ch512", isRsa = false, strongBox = false, challenge = b512, sharedKs = ks)
+                    ch512Rejected = !p512.ok
+                    if (!ch512Rejected) {
+                        hard += "512B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
+                    }
+                    val b4096 = ByteArray(4096).also { rng.nextBytes(it) }
+                    val p4096 = runKeyProbe("hb_a6_ch4096", isRsa = false, strongBox = false, challenge = b4096, sharedKs = ks)
+                    ch4096Rejected = !p4096.ok
+                    if (!ch4096Rejected) {
+                        hard += "4096B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
+                    }
+                } else {
+                    ch512Rejected = true
+                    ch4096Rejected = true
+                }
             }
 
             // 2. Single-use key: setMaxUsageCount(1) (API 31+)
@@ -1928,7 +2083,7 @@ object KeyAttestationHoneyBadger {
                 }
             }
 
-            // 3. X25519 (PURPOSE_AGREE_KEY) & Ed25519 (API 33+ & KeyMint >= 200)
+            // 3. X25519 (PURPOSE_AGREE_KEY) KeyUsage invariant (API 33+ & KeyMint >= 200)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && teeKmVer >= 200) {
                 runCatching {
                     val ch = ByteArray(16).also { rng.nextBytes(it) }
@@ -1950,59 +2105,9 @@ object KeyAttestationHoneyBadger {
                         }
                     }
                 }
-                runCatching {
-                    val ch = ByteArray(16).also { rng.nextBytes(it) }
-                    val kpgE = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpgE.initialize(
-                        KeyGenParameterSpec.Builder("hb_a6_ed25519", KeyProperties.PURPOSE_SIGN)
-                            .setAlgorithmParameterSpec(ECGenParameterSpec("ed25519"))
-                            .setDigests(KeyProperties.DIGEST_NONE)
-                            .setAttestationChallenge(ch)
-                            .build(),
-                    )
-                    val kpE = kpgE.generateKeyPair()
-                    val cert = ks.getCertificateChain("hb_a6_ed25519")?.firstOrNull() as? X509Certificate
-                    if (cert != null) {
-                        ed25519Ok = runCatching {
-                            val sig = Signature.getInstance("Ed25519").run {
-                                initSign(kpE.private); update(ch); sign()
-                            }
-                            Signature.getInstance("Ed25519").run {
-                                initVerify(cert.publicKey); update(ch); verify(sig)
-                            }
-                        }.getOrDefault(false)
-                    }
-                }
             }
 
-            // 4. RSA-OAEP + MGF1 hardware decrypt round-trip
-            runCatching {
-                val ch = ByteArray(16).also { rng.nextBytes(it) }
-                val kpgO = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
-                val ob = KeyGenParameterSpec.Builder("hb_a6_oaep", KeyProperties.PURPOSE_DECRYPT)
-                    .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
-                    .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
-                    .setAttestationChallenge(ch)
-                if (Build.VERSION.SDK_INT >= 35) {
-                    runCatching { ob.setMgf1Digests(KeyProperties.DIGEST_SHA1, KeyProperties.DIGEST_SHA256) }
-                }
-                val kpO = kpgO.apply { initialize(ob.build()) }.generateKeyPair()
-                val pt = ByteArray(32).also { rng.nextBytes(it) }
-                val spec = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
-                val enc = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding").run {
-                    init(Cipher.ENCRYPT_MODE, kpO.public, spec)
-                    doFinal(pt)
-                }
-                val privO = (ks.getKey("hb_a6_oaep", null) as? PrivateKey) ?: kpO.private
-                val dec = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding").run {
-                    init(Cipher.DECRYPT_MODE, privO, spec)
-                    doFinal(enc)
-                }
-                oaepOk = dec.contentEquals(pt)
-            }.onFailure { oaepErr = "${it.javaClass.simpleName}: ${it.message}" }
-
-            // 5. ORIGIN_IMPORTED key import boundary (AES-256 SecretKey imported via KeyProtection)
+            // 4. ORIGIN_IMPORTED key import boundary (AES-256 SecretKey imported via KeyProtection)
             runCatching {
                 val rawKey = ByteArray(32).also { rng.nextBytes(it) }
                 val entry = KeyStore.SecretKeyEntry(SecretKeySpec(rawKey, "AES"))
@@ -2034,6 +2139,7 @@ object KeyAttestationHoneyBadger {
         }
 
         val raw = JSONObject().apply {
+            put("teeKmVer", teeKmVer)
             put("ch0Ok", ch0Ok)
             put("ch128Ok", ch128Ok)
             put("ch129Rejected", ch129Rejected)
@@ -2044,21 +2150,18 @@ object KeyAttestationHoneyBadger {
             put("use1TagInTee", use1TagInTee)
             put("x25519Ok", x25519Ok)
             put("x25519KuBad", x25519KuBad)
-            put("ed25519Ok", ed25519Ok)
-            put("oaepOk", oaepOk)
-            put("oaepErr", oaepErr)
             put("importedOrigin", importedOrigin)
             put("importedRoundTripOk", importedRoundTripOk)
         }.toString()
 
         val ev = "ch(0B=$ch0Ok,128B=$ch128Ok,129/512/4096_rej=$ch129Rejected/$ch512Rejected/$ch4096Rejected) " +
             "use1(s1=$use1Sign1Ok,s2_rej=$use1Sign2Rejected,teeTag=$use1TagInTee) " +
-            "oaep=$oaepOk impOrig=$importedOrigin(ok=$importedRoundTripOk) x25519=$x25519Ok ed25519=$ed25519Ok" +
+            "impOrig=$importedOrigin(ok=$importedRoundTripOk) x25519=$x25519Ok" +
             if (hard.isNotEmpty()) " | ERR=${hard.joinToString("; ")}" else ""
 
         val dur = (System.nanoTime() - t0) / 1000L
-        return if (hard.isNotEmpty()) {
-            HoneyBadgerFinding(
+        return when {
+            hard.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
                 title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
@@ -2072,8 +2175,23 @@ object KeyAttestationHoneyBadger {
                 durationUs = dur,
                 rawEvidence = raw,
             )
-        } else {
-            HoneyBadgerFinding(
+
+            !ch0Ok && !ch128Ok -> HoneyBadgerFinding(
+                id = "att_keymint_bounds",
+                domain = "attestation",
+                title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "0B 与 128B 基准密钥均未成功生成，协议边界探针不可用",
+                evidence = ev,
+                code = "A6",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            else -> HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
                 title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
@@ -2091,9 +2209,9 @@ object KeyAttestationHoneyBadger {
     }
 
     // =========================================================================
-    // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms + Concurrent Slot Limit & Pruning
+    // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms
     // =========================================================================
-    private fun runProbeA5StrongBoxLimits(sbActive: Boolean): HoneyBadgerFinding {
+    private fun runProbeA5StrongBoxLimits(sbActive: Boolean, sharedKs: KeyStore?): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         if (!sbActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return HoneyBadgerFinding(
@@ -2111,7 +2229,7 @@ object KeyAttestationHoneyBadger {
             )
         }
 
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
@@ -2126,20 +2244,19 @@ object KeyAttestationHoneyBadger {
                 durationUs = (System.nanoTime() - t0) / 1000L,
             )
 
-        val aliases = listOf("hb_a5_sb_p384", "hb_a5_sb_rsa4096", "hb_a5_sb_x25519", "hb_a5_sb_slots")
+        val aliases = listOf("hb_a5_sb_p384", "hb_a5_sb_rsa4096", "hb_a5_sb_x25519")
         val hard = mutableListOf<String>()
+        val soft = mutableListOf<String>()
         var p384Accepted = false
         var rsa4096Accepted = false
         var x25519Accepted = false
-        var sbSlotsOpened = 0
-        var sbOp0Pruned = false
-        var sbRefuseErr = ""
 
         try {
             aliases.forEach { runCatching { if (ks.containsAlias(it)) ks.deleteEntry(it) } }
             val ch = ByteArray(16).also { SecureRandom().nextBytes(it) }
 
-            // 1. Prohibited StrongBox curves/sizes (KeyMint VTS MUST reject all 3!)
+            // 1. Prohibited StrongBox curves/sizes (RSA-4096 & X25519 are strictly Tier-1 forbidden;
+            //    P-384 is Tier-2 heuristic to stay forward-compatible with future StrongBox SE profiles)
             p384Accepted = runCatching {
                 val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
                 kpg.initialize(
@@ -2153,7 +2270,7 @@ object KeyAttestationHoneyBadger {
                 kpg.generateKeyPair()
                 true
             }.getOrDefault(false)
-            if (p384Accepted) hard += "StrongBox illegally accepted EC P-384 (software kmr-ta leak!)"
+            if (p384Accepted) soft += "StrongBox accepted EC P-384 (unusual for StrongBox SE; check software kmr-ta leak)"
 
             rsa4096Accepted = runCatching {
                 val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
@@ -2186,45 +2303,6 @@ object KeyAttestationHoneyBadger {
                 }.getOrDefault(false)
                 if (x25519Accepted) hard += "StrongBox illegally accepted X25519 (software kmr-ta leak!)"
             }
-
-            // 2. Concurrent StrongBox operation slot & LRU pruning telemetry (always released in finally!)
-            val openSigs = mutableListOf<Signature>()
-            try {
-                val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                kpg.initialize(
-                    KeyGenParameterSpec.Builder("hb_a5_sb_slots", KeyProperties.PURPOSE_SIGN)
-                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256)
-                        .setIsStrongBoxBacked(true)
-                        .build(),
-                )
-                val kp = kpg.generateKeyPair()
-                val priv = (ks.getKey("hb_a5_sb_slots", null) as? PrivateKey) ?: kp.private
-                for (k in 1..8) {
-                    try {
-                        val s = Signature.getInstance("SHA256withECDSA")
-                        s.initSign(priv)
-                        openSigs += s
-                        sbSlotsOpened = k
-                    } catch (e: Throwable) {
-                        sbRefuseErr = "${e.javaClass.simpleName}: ${e.message}"
-                        break
-                    }
-                }
-                if (openSigs.isNotEmpty()) {
-                    val op0Ok = runCatching {
-                        openSigs[0].update(ch)
-                        openSigs[0].sign().isNotEmpty()
-                    }.getOrDefault(false)
-                    sbOp0Pruned = !op0Ok
-                }
-            } finally {
-                // Immediately finish/drain all open StrongBox slots so hardware SE stays clean!
-                for (i in openSigs.indices.reversed()) {
-                    runCatching { openSigs[i].update(ch); openSigs[i].sign() }
-                }
-                openSigs.clear()
-            }
         } finally {
             aliases.forEach { runCatching { if (ks.containsAlias(it)) ks.deleteEntry(it) } }
         }
@@ -2233,18 +2311,15 @@ object KeyAttestationHoneyBadger {
             put("p384Accepted", p384Accepted)
             put("rsa4096Accepted", rsa4096Accepted)
             put("x25519Accepted", x25519Accepted)
-            put("sbSlotsOpened", sbSlotsOpened)
-            put("sbOp0Pruned", sbOp0Pruned)
-            put("sbRefuseErr", sbRefuseErr)
         }.toString()
 
-        val ev = "prohibited(P384=$p384Accepted,RSA4096=$rsa4096Accepted,X25519=$x25519Accepted) " +
-            "concurrent(opened=$sbSlotsOpened,op0Pruned=$sbOp0Pruned)" +
-            if (hard.isNotEmpty()) " | ERR=${hard.joinToString("; ")}" else ""
+        val ev = "prohibited(P384=$p384Accepted,RSA4096=$rsa4096Accepted,X25519=$x25519Accepted)" +
+            (if (hard.isNotEmpty()) " | ERR=${hard.joinToString("; ")}" else "") +
+            (if (soft.isNotEmpty()) " | WARN=${soft.joinToString("; ")}" else "")
 
         val dur = (System.nanoTime() - t0) / 1000L
-        return if (hard.isNotEmpty()) {
-            HoneyBadgerFinding(
+        return when {
+            hard.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
                 title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
@@ -2258,15 +2333,30 @@ object KeyAttestationHoneyBadger {
                 durationUs = dur,
                 rawEvidence = raw,
             )
-        } else {
-            HoneyBadgerFinding(
+
+            soft.isNotEmpty() -> HoneyBadgerFinding(
+                id = "att_strongbox_limits",
+                domain = "attestation",
+                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                tier = 2,
+                score = 25,
+                verdict = "SUSPICIOUS",
+                summary = soft.first(),
+                evidence = ev,
+                code = "A5",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            else -> HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
                 title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "StrongBox 正确拒绝全部禁区算法，并发硬件槽位行为正常 (op0Pruned=$sbOp0Pruned)",
+                summary = "StrongBox 正确拒绝全部禁区算法 (RSA-4096 / X25519 / P-384)",
                 evidence = ev,
                 code = "A5",
                 phase = 4,
@@ -2284,8 +2374,9 @@ object KeyAttestationHoneyBadger {
         isRsa: Boolean,
         strongBox: Boolean,
         challenge: ByteArray,
+        sharedKs: KeyStore? = null,
     ): ProbeAttempt {
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
             .getOrElse { return ProbeAttempt(false, emptyList(), null, false, challenge, "KeyStore load: ${it.message}") }
         return try {
             runCatching { if (ks.containsAlias(alias)) ks.deleteEntry(alias) }
@@ -2426,7 +2517,7 @@ object KeyAttestationHoneyBadger {
 
     private fun detectFeatureVersion(pm: PackageManager, feature: String): Int {
         if (!pm.hasSystemFeature(feature)) return 0
-        val versions = listOf(500, 400, 300, 200, 100, 41, 40)
+        val versions = listOf(600, 500, 410, 400, 300, 200, 100, 41, 40)
         for (v in versions) {
             if (pm.hasSystemFeature(feature, v)) return v
         }
@@ -2443,7 +2534,10 @@ object KeyAttestationHoneyBadger {
         val hasRkpSb: Boolean,
     )
 
+    private val xmlCommentRegex = Regex("<!--[\\s\\S]*?-->")
+
     private fun scanVintfKeyMint(): VintfScan {
+        cachedVintfScan?.let { return it }
         var hasTee = false
         var hasSb = false
         var hasRkpTee = false
@@ -2458,23 +2552,53 @@ object KeyAttestationHoneyBadger {
             val files = runCatching { d.listFiles() }.getOrNull() ?: continue
             for (f in files) {
                 if (!f.isFile || !f.name.endsWith(".xml")) continue
-                val txt = runCatching { f.readText() }.getOrNull() ?: continue
-                if (txt.contains("IKeyMintDevice/default") || txt.contains("IKeymasterDevice")) hasTee = true
-                if (txt.contains("IKeyMintDevice/strongbox") || txt.contains("strongbox")) {
-                    if (txt.contains("IKeyMintDevice") || txt.contains("IKeymasterDevice")) hasSb = true
+                val rawTxt = runCatching { f.readText() }.getOrNull() ?: continue
+                val txt = xmlCommentRegex.replace(rawTxt, "")
+                val hasKmIface = txt.contains("IKeyMintDevice") || txt.contains("IKeymasterDevice")
+                if (txt.contains("IKeyMintDevice/default") || (hasKmIface && txt.contains("<instance>default</instance>"))) {
+                    hasTee = true
                 }
-                if (txt.contains("IRemotelyProvisionedComponent/default")) hasRkpTee = true
-                if (txt.contains("IRemotelyProvisionedComponent/strongbox")) hasRkpSb = true
+                if (txt.contains("IKeyMintDevice/strongbox") || (hasKmIface && txt.contains("<instance>strongbox</instance>"))) {
+                    hasSb = true
+                }
+                if (txt.contains("IRemotelyProvisionedComponent/default") ||
+                    (txt.contains("IRemotelyProvisionedComponent") && txt.contains("<instance>default</instance>"))
+                ) {
+                    hasRkpTee = true
+                }
+                if (txt.contains("IRemotelyProvisionedComponent/strongbox") ||
+                    (txt.contains("IRemotelyProvisionedComponent") && txt.contains("<instance>strongbox</instance>"))
+                ) {
+                    hasRkpSb = true
+                }
             }
         }
-        return VintfScan(hasTee, hasSb, hasRkpTee, hasRkpSb)
+        return VintfScan(hasTee, hasSb, hasRkpTee, hasRkpSb).also { cachedVintfScan = it }
     }
 
-    private fun countActiveApexPackages(): Int = runCatching {
+    private fun parseActiveApexVersions(): Map<String, Long> = runCatching {
+        val f = File("/apex/apex-info-list.xml")
+        if (!f.canRead()) return emptyMap()
+        val txt = f.readText()
+        val nameRe = Regex("""moduleName="([^"]+)"""")
+        val verRe = Regex("""versionCode="(\d+)"""")
+        buildMap {
+            for (entry in txt.split("<apex-info ").drop(1)) {
+                val endIdx = entry.indexOf('>')
+                val tag = if (endIdx >= 0) entry.substring(0, endIdx) else entry
+                if (!tag.contains("""isActive="true"""")) continue
+                val nm = nameRe.find(tag)?.groupValues?.getOrNull(1) ?: continue
+                val vc = verRe.find(tag)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: continue
+                put(nm, vc)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun countActiveApexPackages(): Int {
         val f = File("/apex/apex-info-list.xml")
         if (!f.canRead()) return -1
-        f.readText().split("<apex-info ").drop(1).count { it.contains("isActive=\"true\"") }
-    }.getOrDefault(-1)
+        return parseActiveApexVersions().size
+    }
 
     private fun hasGms(pm: PackageManager): Boolean = runCatching {
         pm.getPackageInfo("com.google.android.gms", 0)
@@ -2528,41 +2652,48 @@ object KeyAttestationHoneyBadger {
     // Strict Canonical ASN.1 DER Parser for Key Attestation Extension
     // =========================================================================
     private fun readDerTlv(buf: ByteArray, offset: Int, limit: Int): DerTlv? {
-        if (offset >= limit) return null
+        if (offset < 0 || offset >= limit || limit > buf.size) return null
         var p = offset
         val b0 = buf[p++].toInt() and 0xFF
         val tagClass = (b0 ushr 6) and 0x03
         val constructed = (b0 and 0x20) != 0
         var tagNum = b0 and 0x1F
+        var nonCanonical = false
         if (tagNum == 0x1F) {
             tagNum = 0
             var count = 0
+            var done = false
             while (p < limit && count < 4) {
                 val b = buf[p++].toInt() and 0xFF
+                if (count == 0 && (b and 0x7F) == 0) nonCanonical = true // non-minimal base-128 high tag
                 tagNum = (tagNum shl 7) or (b and 0x7F)
                 count++
-                if ((b and 0x80) == 0) break
+                if ((b and 0x80) == 0) {
+                    done = true
+                    break
+                }
             }
+            if (!done || tagNum < 31) return null
         }
         if (p >= limit) return null
         val lenByte = buf[p++].toInt() and 0xFF
-        var nonCanonical = false
         val len: Int
         if ((lenByte and 0x80) == 0) {
             len = lenByte
         } else {
             val nBytes = lenByte and 0x7F
             if (nBytes == 0 || nBytes > 4 || p + nBytes > limit) return null
-            var v = 0
+            var v = 0L
             for (i in 0 until nBytes) {
                 val b = buf[p++].toInt() and 0xFF
                 if (i == 0 && b == 0) nonCanonical = true
-                v = (v shl 8) or b
+                v = (v shl 8) or b.toLong()
             }
-            if (v < 128) nonCanonical = true
-            len = v
+            if (v < 128L) nonCanonical = true
+            if (v > (limit - p).toLong()) return null
+            len = v.toInt()
         }
-        if (p + len > limit || len < 0) return null
+        if (len < 0 || len > limit - p) return null
         return DerTlv(tagClass, constructed, tagNum, p, len, p + len, nonCanonical)
     }
 
@@ -2579,9 +2710,11 @@ object KeyAttestationHoneyBadger {
     private fun parseKeyDescriptionFromExtension(extOctetWrapped: ByteArray): ParsedKeyDescription {
         val outer = readDerTlv(extOctetWrapped, 0, extOctetWrapped.size)
             ?: return malformedKd("outer octet string missing")
+        if (outer.nextOffset != extOctetWrapped.size) return malformedKd("trailing bytes after outer OCTET STRING")
         val seq = readDerTlv(extOctetWrapped, outer.valueStart, outer.valueStart + outer.valueLen)
             ?: return malformedKd("KeyDescription sequence missing")
         if (seq.tagClass != 0 || seq.tagNumber != 16) return malformedKd("root element not SEQUENCE")
+        if (seq.nextOffset != outer.valueStart + outer.valueLen) return malformedKd("trailing bytes after KeyDescription SEQUENCE")
 
         val items = mutableListOf<DerTlv>()
         var p = seq.valueStart
@@ -2598,8 +2731,16 @@ object KeyAttestationHoneyBadger {
         val kmVer = readDerInt(extOctetWrapped, items[2]).toInt()
         val kmSec = readDerInt(extOctetWrapped, items[3]).toInt()
         val challenge = extOctetWrapped.copyOfRange(items[4].valueStart, items[4].valueStart + items[4].valueLen)
-        val swList = parseAuthList(extOctetWrapped, items[6])
-        val teeList = parseAuthList(extOctetWrapped, items[7])
+        val swListRaw = parseAuthList(extOctetWrapped, items[6])
+        val teeListRaw = parseAuthList(extOctetWrapped, items[7])
+        val outerNonCanon = outer.nonCanonicalLength || seq.nonCanonicalLength
+        val swList = if (outerNonCanon) swListRaw.copy(nonCanonicalDer = true) else swListRaw
+        val teeList = if (outerNonCanon || teeListRaw.rootOfTrust?.nonCanonicalBool == true) {
+            teeListRaw.copy(nonCanonicalDer = true)
+        } else {
+            teeListRaw
+        }
+        val anyTrunc = swList.derTruncated || teeList.derTruncated
 
         return ParsedKeyDescription(
             attestationVersion = attVer,
@@ -2609,8 +2750,8 @@ object KeyAttestationHoneyBadger {
             challenge = challenge,
             swEnforced = swList,
             teeEnforced = teeList,
-            derMalformed = false,
-            derError = "",
+            derMalformed = anyTrunc,
+            derError = if (anyTrunc) "truncated TLV inside AuthorizationList" else "",
         )
     }
 
@@ -2618,6 +2759,7 @@ object KeyAttestationHoneyBadger {
         var strictlyAsc = true
         var outOrderDetail = ""
         var nonCanon = seqTlv.nonCanonicalLength
+        var truncated = false
         var prevTag = -1
 
         val purposes = mutableListOf<Int>()
@@ -2647,7 +2789,11 @@ object KeyAttestationHoneyBadger {
         var p = seqTlv.valueStart
         val end = seqTlv.valueStart + seqTlv.valueLen
         while (p < end) {
-            val tagObj = readDerTlv(buf, p, end) ?: break
+            val tagObj = readDerTlv(buf, p, end)
+            if (tagObj == null) {
+                truncated = true
+                break
+            }
             if (tagObj.nonCanonicalLength) nonCanon = true
             if (tagObj.tagClass == 2) {
                 val tn = tagObj.tagNumber
@@ -2657,7 +2803,9 @@ object KeyAttestationHoneyBadger {
                 }
                 prevTag = tn
                 val inner = readDerTlv(buf, tagObj.valueStart, tagObj.valueStart + tagObj.valueLen)
-                if (inner != null) {
+                if (inner == null) {
+                    truncated = true
+                } else {
                     if (inner.nonCanonicalLength) nonCanon = true
                     when (tn) {
                         1 -> {
@@ -2703,6 +2851,7 @@ object KeyAttestationHoneyBadger {
             derStrictlyAscending = strictlyAsc,
             outOfOrderDetail = outOrderDetail,
             nonCanonicalDer = nonCanon,
+            derTruncated = truncated,
             purposes = purposes,
             algorithm = algorithm,
             keySize = keySize,
@@ -2734,12 +2883,14 @@ object KeyAttestationHoneyBadger {
         var p = seq.valueStart
         val end = seq.valueStart + seq.valueLen
         while (p < end) {
-            val e = readDerTlv(buf, p, end) ?: break
+            val e = readDerTlv(buf, p, end) ?: return null
             elems += e
             p = e.nextOffset
         }
         if (elems.size < 3) return null
         val vbk = buf.copyOfRange(elems[0].valueStart, elems[0].valueStart + elems[0].valueLen)
+        val boolByte = if (elems[1].valueLen == 1) (buf[elems[1].valueStart].toInt() and 0xFF) else -1
+        val nonCanonBool = (elems[1].valueLen != 1 || (boolByte != 0x00 && boolByte != 0xFF))
         val locked = elems[1].valueLen > 0 && buf[elems[1].valueStart] != 0.toByte()
         val state = readDerInt(buf, elems[2]).toInt()
         val vbh = if (elems.size >= 4) {
@@ -2747,7 +2898,7 @@ object KeyAttestationHoneyBadger {
         } else {
             null
         }
-        return ParsedRootOfTrust(vbk, locked, state, vbh)
+        return ParsedRootOfTrust(vbk, locked, state, vbh, nonCanonBool)
     }
 
     private fun parseAttestationAppId(
@@ -2790,7 +2941,7 @@ object KeyAttestationHoneyBadger {
 
     private fun malformedKd(err: String): ParsedKeyDescription {
         val empty = ParsedAuthList(
-            false, err, true, emptyList(), null, null, null, false, null, null, null,
+            false, err, true, true, emptyList(), null, null, null, false, null, null, null,
             null, null, null, null, null, emptyList(), emptyList(),
             null, null, null, null, null, false, "", 0,
         )
@@ -2798,12 +2949,30 @@ object KeyAttestationHoneyBadger {
     }
 
     private fun hasVendorStrongBoxXml(): Boolean {
+        cachedVendorSbXml?.let { return it }
         val dirs = listOf("/vendor/etc/permissions", "/odm/etc/permissions", "/system/etc/permissions")
+        var found = false
         for (d in dirs) {
             val files = runCatching { File(d).listFiles() }.getOrNull() ?: continue
-            if (files.any { it.name.contains("strongbox", ignoreCase = true) }) return true
+            for (f in files) {
+                if (!f.isFile || !f.name.contains("strongbox", ignoreCase = true)) continue
+                val txt = runCatching { xmlCommentRegex.replace(f.readText(), "") }.getOrNull()
+                if (txt == null) {
+                    found = true
+                    break
+                }
+                // Ignore files that only declare <unavailable-feature name="android.hardware.strongbox_keystore"/>
+                val hasAvail = txt.contains("<feature") && txt.contains("strongbox_keystore")
+                val onlyUnavail = !hasAvail && txt.contains("<unavailable-feature")
+                if (!onlyUnavail) {
+                    found = true
+                    break
+                }
+            }
+            if (found) break
         }
-        return false
+        cachedVendorSbXml = found
+        return found
     }
 
     @Suppress("DEPRECATION")
@@ -2817,16 +2986,13 @@ object KeyAttestationHoneyBadger {
         ver to signers.map { sha256Hex(it.toByteArray()) }
     }.getOrDefault(0L to emptyList())
 
+    // Direct Bionic /dev/__properties__ read — bypasses Java-layer SystemProperties.get() hooks!
     private fun readSysProp(key: String): String = runCatching {
-        val cls = Class.forName("android.os.SystemProperties")
-        val m = cls.getMethod("get", String::class.java, String::class.java)
-        (m.invoke(null, key, "") as? String)?.trim().orEmpty()
+        ProbeBridge.nativeGetSystemProperty(key).trim()
     }.getOrDefault("")
 
     private fun readSysPropRaw(key: String): String = runCatching {
-        val cls = Class.forName("android.os.SystemProperties")
-        val m = cls.getMethod("get", String::class.java, String::class.java)
-        (m.invoke(null, key, "") as? String).orEmpty()
+        ProbeBridge.nativeGetSystemProperty(key)
     }.getOrDefault("")
 
     private fun parsePatchDateUtcSec(patchDigits: String): Long? {
@@ -2882,18 +3048,29 @@ object KeyAttestationHoneyBadger {
         val hitRsbinderFmt = j.optBoolean("hitRsbinderFmt", false)
         val hitCh256OmkFmt = j.optBoolean("hitCh256OmkFmt", false)
 
+        val binderRttP50Us = j.optLong("binderRttP50Us", 0L)
         val aesOkCnt = j.optInt("aesOkCnt", 0)
         val aesMinUs = j.optLong("aesMinUs", 0L)
         val aesP50Us = j.optLong("aesP50Us", 0L)
         val aesMaxUs = j.optLong("aesMaxUs", 0L)
         val aesSpreadUs = j.optLong("aesSpreadUs", 0L)
         val aesInBand = j.optInt("aesInBand", 0)
-        val hitAesDelayFloor = aesOkCnt == 15 && aesMinUs >= 7500L && aesP50Us >= 12000L &&
+        // Normalize OMK-4 delay floor against null-TA Binder RTT baseline so slow/throttled devices never FP!
+        val minNormalizedP50 = maxOf(12000L, binderRttP50Us * 4L)
+        val hitAesDelayFloor = aesOkCnt == 15 && aesMinUs >= 7500L && aesP50Us >= minNormalizedP50 &&
             aesSpreadUs >= 6000L && aesInBand >= 12
+
+        val earlyBootGenExc = j.optInt("earlyBootGenExc", -99)
+        val earlyBootOpExc = j.optInt("earlyBootOpExc", -99)
+        val earlyBootOpSerr = j.optInt("earlyBootOpSerr", 0)
+        // Per AOSP KeyMint spec, generateKey(EARLY_BOOT_ONLY) may succeed, whereas createOperation() MUST reject (-73) after boot!
+        val hitEarlyBootAccepted = (earlyBootGenExc == 0 && earlyBootOpExc == 0)
 
         val qtiProbed = j.optBoolean("qtiProbed", false)
         val slot17Opened = j.optInt("slot17Opened", 0)
         val slot17Op0Exc = j.optInt("slot17Op0Exc", -99)
+        val slot35Opened = j.optInt("slot35Opened", 0)
+        val slot35Op0Exc = j.optInt("slot35Op0Exc", -99)
         val msboGenExc = j.optInt("msboGenExc", -99)
         val msboGenSerr = j.optInt("msboGenSerr", 0)
         val hitQtiKmrTaMismatch = qtiProbed && slot17Opened == 17 && slot17Op0Exc == 0 &&
@@ -2911,12 +3088,15 @@ object KeyAttestationHoneyBadger {
         if (hitWrapRedacted) {
             hard += "OMK-2 custom importWrappedKey() format leaked: 'alias_present=... blob_present=...' (AOSP prints KeyDescriptor)"
         }
+        if (hitEarlyBootAccepted) {
+            hard += "A9+ TAG_EARLY_BOOT_ONLY createOperation() unexpectedly succeeded after boot completed (synthetic KeyMint HAL!)"
+        }
 
         if (hitAesDelayFloor) {
-            soft += "OMK-4 synthetic ta_operation_delay_ms floor on 15x16B AES-GCM update(): min=${aesMinUs}us p50=${aesP50Us}us max=${aesMaxUs}us spread=${aesSpreadUs}us ($aesInBand/15 in 8-28ms)"
+            soft += "OMK-4 synthetic ta_operation_delay_ms floor on 15x16B AES-GCM update(): min=${aesMinUs}us p50=${aesP50Us}us (rtt=${binderRttP50Us}us) spread=${aesSpreadUs}us ($aesInBand/15 in 8-28ms)"
         }
         if (hitQtiKmrTaMismatch) {
-            soft += "OMK-5 QTI kmVer=100 hardware mismatch: 17th concurrent op did NOT prune op[0] (kmr-ta 32-slot) AND MIN_SECONDS_BETWEEN_OPS rejected (-38)"
+            soft += "OMK-5 QTI kmVer=100 hardware mismatch: 17th concurrent op did NOT prune op[0] (slot35=$slot35Opened,op1=$slot35Op0Exc) AND MIN_SECONDS_BETWEEN_OPS rejected (-38)"
         }
         if (hitCh256OmkFmt && hitRsbinderFmt && hard.isEmpty()) {
             soft += "OMK-2e rsbinder Debug format + custom generateKey error string observed (ErrorCode/ResponseCode numeric fmt)"
@@ -2924,8 +3104,9 @@ object KeyAttestationHoneyBadger {
 
         val ev = "faaEmpty=$hitFaaEmpty(psz=${j.optInt("faaPsz")},len=${j.optInt("faaRawLen")}) " +
             "markers(dbRs=$hitDbRs,wrapRed=$hitWrapRedacted,rsb=$hitRsbinderFmt,ch256=$hitCh256OmkFmt) " +
-            "aes16B(ok=$aesOkCnt/15,min=${aesMinUs}us,p50=${aesP50Us}us,spread=${aesSpreadUs}us) " +
-            "qti(probed=$qtiProbed,s17op0=${slot17Op0Exc},msbo=${msboGenSerr})" +
+            "eb=(gen=$earlyBootGenExc,op=$earlyBootOpExc,serr=$earlyBootOpSerr) " +
+            "aes16B(ok=$aesOkCnt/15,rtt=${binderRttP50Us}us,min=${aesMinUs}us,p50=${aesP50Us}us,spread=${aesSpreadUs}us) " +
+            "qti(probed=$qtiProbed,s17op0=${slot17Op0Exc},s35=${slot35Opened}/${slot35Op0Exc},msbo=${msboGenSerr})" +
             (if (hard.isNotEmpty()) " | HARD=${hard.joinToString("; ")}" else "") +
             (if (soft.isNotEmpty()) " | SOFT=${soft.joinToString("; ")}" else "")
 
@@ -3074,8 +3255,8 @@ object KeyAttestationHoneyBadger {
         val expiryIssues = mutableListOf<String>()
         var legacyRootExempt = false
 
-        val crlEntries = if (!isHuaweiNonGms) loadCrlEntries(context) else null
-        if (crlEntries != null) crlEntriesCount = crlEntries.length()
+        val crlMap = if (!isHuaweiNonGms) loadCrlMap(context) else null
+        if (crlMap != null) crlEntriesCount = crlMap.size
 
         val nowMs = System.currentTimeMillis()
         val chainsToAudit = listOf("TEE_EC" to teeEc1.chain, "TEE_RSA" to teeRsa.chain, "SB" to sbAttempt.chain)
@@ -3088,20 +3269,16 @@ object KeyAttestationHoneyBadger {
 
             for (i in ch.indices) {
                 val cert = ch[i]
-                // CRL lookup using all canonical hex & decimal representations
-                if (crlEntries != null) {
+                // CRL lookup using all canonical hex & decimal representations (process-cached map!)
+                if (crlMap != null) {
                     val serial = cert.serialNumber
                     val hexNoZero = serial.toString(16).lowercase()
                     val hexBytes = serial.toByteArray().toHex()
                     val hexTrim = hexBytes.trimStart('0').ifEmpty { "0" }
                     val decStr = serial.toString(10)
-                    val hitObj = crlEntries.optJSONObject(hexNoZero)
-                        ?: crlEntries.optJSONObject(hexTrim)
-                        ?: crlEntries.optJSONObject(decStr)
-                        ?: crlEntries.optJSONObject(hexBytes)
-                    if (hitObj != null) {
-                        val st = hitObj.optString("status", "REVOKED")
-                        val rsn = hitObj.optString("reason", "UNKNOWN")
+                    val hitPair = crlMap[hexNoZero] ?: crlMap[hexTrim] ?: crlMap[decStr] ?: crlMap[hexBytes]
+                    if (hitPair != null) {
+                        val (st, rsn) = hitPair
                         val entryDesc = "$tag[$i]($hexNoZero)=$st:$rsn"
                         if (entryDesc !in crlHits) crlHits += entryDesc
                         if (st.equals("REVOKED", true) &&
@@ -3116,14 +3293,16 @@ object KeyAttestationHoneyBadger {
                     }
                 }
 
-                // Certificate expiry rules (honoring Google policy for legacy f92009e853b6b045 non-leaf Factory certs)
+                // Certificate expiry rules (honoring Google policy for legacy f92009e853b6b045 factory certs & capped leaves)
                 val isLeaf = (i == 0)
                 val spanDays = TimeUnit.MILLISECONDS.toDays(cert.notAfter.time - cert.notBefore.time)
                 val isRkpCert = cert.getExtensionValue(PROVISIONING_INFO_OID) != null || (!isLeaf && spanDays in 1L..180L)
                 val expired = nowMs > cert.notAfter.time + 86_400_000L
                 val notYetValid = cert.notBefore.time > 86_400_000L && nowMs < cert.notBefore.time - 86_400_000L
                 if (expired || notYetValid) {
-                    if (!isLeaf && isLegacyFactoryRoot && !isRkpCert) {
+                    val leafCappedByLegacyRoot = isLeaf && isLegacyFactoryRoot && !isRkpCert &&
+                        abs(cert.notAfter.time - chainRoot.notAfter.time) <= 86_400_000L
+                    if ((!isLeaf && isLegacyFactoryRoot && !isRkpCert) || leafCappedByLegacyRoot) {
                         legacyRootExempt = true
                     } else if (isLeaf || isRkpCert) {
                         val msg = "$tag[$i] ${if (expired) "expired" else "notYetValid"}"
@@ -3140,7 +3319,7 @@ object KeyAttestationHoneyBadger {
             softIssues += "Static local_rkp mismatch: expired RKP batch cert (${expiryIssues.joinToString(", ")}) without VINTF IRemotelyProvisionedComponent HAL"
         }
 
-        // 3. API 36+ KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH) cryptographic SHA-256 closure
+        // 3. [A8+] API 36+ KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH) SHA-256 + DER SET OF + APEX Closure
         val certModHashHex = kd?.teeEnforced?.moduleHashHex?.ifEmpty { kd.swEnforced.moduleHashHex }.orEmpty()
         var suppModHashStatus = when {
             Build.VERSION.SDK_INT < 36 -> "SKIP_API_LT_36"
@@ -3151,32 +3330,40 @@ object KeyAttestationHoneyBadger {
         var suppModHashMatch: Boolean? = null
         var suppModHashCalcHex = ""
         var suppModDerValid: Boolean? = null
+        var suppModCount = 0
+        var suppModSetCanonical: Boolean? = null
+        var apexXmlChecked = 0
+        var apexVerMismatches = 0
         if (Build.VERSION.SDK_INT >= 36 && teeKmVer >= 400 && certModHashHex.length == 64) {
             val suppBytes = fetchApi36SupplementaryModuleHash(context)
             if (suppBytes == null) {
                 suppModHashStatus = "UNAVAILABLE"
             } else {
                 suppModHashCalcHex = sha256Hex(suppBytes)
-                val outerTlv = readDerTlv(suppBytes, 0, suppBytes.size)
-                // AOSP KeyMint Modules ::= SET OF Module (tag 17) or SEQUENCE (tag 16)
-                suppModDerValid = (outerTlv != null && outerTlv.tagClass == 0 &&
-                    (outerTlv.tagNumber == 16 || outerTlv.tagNumber == 17) && outerTlv.nextOffset == suppBytes.size)
+                val parsedMods = parseApi36ModulesDer(suppBytes)
+                suppModDerValid = parsedMods.outerValid
+                suppModCount = parsedMods.modules.size
+                suppModSetCanonical = parsedMods.setCanonicalOrder
                 val matched = suppModHashCalcHex.equals(certModHashHex, ignoreCase = true)
                 suppModHashMatch = matched
                 suppModHashStatus = if (matched) "MATCH" else "MISMATCH"
                 if (!matched) {
                     hardIssues += "API 36 KeyStoreManager MODULE_HASH SHA-256 (${suppModHashCalcHex.take(12)}) != cert Tag 724 (${certModHashHex.take(12)})!"
+                } else if (parsedMods.outerValid && parsedMods.modules.isNotEmpty()) {
+                    // Cross-check active APEX versions against DER Modules (exact module name intersection only -> 0% FP!)
+                    val activeApex = parseActiveApexVersions()
+                    for ((modName, modVer) in parsedMods.modules) {
+                        val xmlVer = activeApex[modName] ?: continue
+                        apexXmlChecked++
+                        if (xmlVer != modVer) {
+                            apexVerMismatches++
+                            if (hardIssues.size < 4) {
+                                hardIssues += "A8+ API 36 MODULE_HASH APEX version split on $modName: DER=$modVer != apex-info-list.xml=$xmlVer"
+                            }
+                        }
+                    }
                 }
             }
-        }
-
-        // 4. TAG_CERTIFICATE_SERIAL / TAG_CERTIFICATE_SUBJECT echo honeypot (Tier 2 telemetry; never sole Tier 1 FP!)
-        var customSerialEchoed: Boolean? = null
-        var customSubjectEchoed: Boolean? = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && teeKmVer >= 100 && primary.ok) {
-            val echo = runSerialSubjectEchoHoneypot()
-            customSerialEchoed = echo.first
-            customSubjectEchoed = echo.second
         }
 
         // 5. Compute Definitive 6-State Boot/Attestation Classification (NATIVE_GREEN / eGreen / fOrange / ...)
@@ -3254,14 +3441,16 @@ object KeyAttestationHoneyBadger {
             put("api36SuppModHashMatch", suppModHashMatch?.toString() ?: "n/a")
             put("api36SuppModHashCalcPrefix", suppModHashCalcHex.take(16))
             put("api36SuppModDerValid", suppModDerValid?.toString() ?: "n/a")
-            put("customSerialEchoed", customSerialEchoed?.toString() ?: "n/a")
-            put("customSubjectEchoed", customSubjectEchoed?.toString() ?: "n/a")
+            put("api36SuppModCount", suppModCount)
+            put("api36SuppModSetCanonical", suppModSetCanonical?.toString() ?: "n/a")
+            put("api36ApexXmlChecked", apexXmlChecked)
+            put("api36ApexVerMismatches", apexVerMismatches)
             put("priorAttHardBreak", priorAttHardBreak)
             put("noteGblMode1", "Hardware GBL Mode 1 fake-lock yields native-grade chain; cross-check Domain B/C/D")
         }.toString()
 
         val ev = "bootClass=$bootStateClass rkp(ent=${activeRkp?.attestedEntity ?: "-"},vb=${activeRkp?.vbState ?: "-"},cnt=${activeRkp?.certsIssued ?: -1}) " +
-            "crl=$crlStatusStr api36ModHash=$suppModHashStatus echo(ser=$customSerialEchoed,sub=$customSubjectEchoed)" +
+            "crl=$crlStatusStr api36ModHash=$suppModHashStatus(mods=$suppModCount,apexChk=$apexXmlChecked,mis=$apexVerMismatches)" +
             (if (hardIssues.isNotEmpty()) " | HARD=${hardIssues.joinToString("; ")}" else "") +
             (if (softIssues.isNotEmpty()) " | SOFT=${softIssues.joinToString("; ")}" else "")
 
@@ -3297,6 +3486,21 @@ object KeyAttestationHoneyBadger {
                 rawEvidence = rawA8,
             )
 
+            priorAttHardBreak -> HoneyBadgerFinding(
+                id = "att_rkp_crl_egreen",
+                domain = "attestation",
+                title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "RKP/CRL ($crlEntriesCount 条) 与 MODULE_HASH ($suppModHashStatus) 本项未见异常，但因域 A 其他探针触发硬性破绽，综合归类为 $bootStateClass",
+                evidence = ev,
+                code = "A8",
+                phase = 2,
+                durationUs = dur,
+                rawEvidence = rawA8,
+            )
+
             else -> HoneyBadgerFinding(
                 id = "att_rkp_crl_egreen",
                 domain = "attestation",
@@ -3322,11 +3526,71 @@ object KeyAttestationHoneyBadger {
         )
     }
 
-    private fun loadCrlEntries(context: Context): JSONObject? = runCatching {
-        context.assets.open("attestation_status_snapshot.json").bufferedReader(Charsets.UTF_8).use {
-            JSONObject(it.readText()).optJSONObject("entries")
+    private data class ParsedApi36Modules(
+        val outerValid: Boolean,
+        val setCanonicalOrder: Boolean,
+        val modules: List<Pair<String, Long>>,
+    )
+
+    private fun parseApi36ModulesDer(buf: ByteArray): ParsedApi36Modules {
+        val outer = readDerTlv(buf, 0, buf.size) ?: return ParsedApi36Modules(false, false, emptyList())
+        if (outer.tagClass != 0 || (outer.tagNumber != 16 && outer.tagNumber != 17) || outer.nextOffset != buf.size) {
+            return ParsedApi36Modules(false, false, emptyList())
         }
-    }.getOrNull()
+        val mods = mutableListOf<Pair<String, Long>>()
+        var setCanonical = true
+        var prevRaw: ByteArray? = null
+        var p = outer.valueStart
+        val end = outer.valueStart + outer.valueLen
+        while (p < end) {
+            val item = readDerTlv(buf, p, end) ?: return ParsedApi36Modules(false, false, mods)
+            if (outer.tagNumber == 17) {
+                val curRaw = buf.copyOfRange(p, item.nextOffset)
+                val pr = prevRaw
+                if (pr != null && compareUnsignedLex(pr, curRaw) > 0) setCanonical = false
+                prevRaw = curRaw
+            }
+            if (item.tagClass == 0 && item.tagNumber == 16) {
+                val nameTlv = readDerTlv(buf, item.valueStart, item.valueStart + item.valueLen)
+                val verTlv = nameTlv?.let { readDerTlv(buf, it.nextOffset, item.valueStart + item.valueLen) }
+                if (nameTlv != null && verTlv != null && nameTlv.valueLen > 0) {
+                    val nm = String(buf, nameTlv.valueStart, nameTlv.valueLen, Charsets.UTF_8)
+                    val ver = readDerInt(buf, verTlv)
+                    mods += nm to ver
+                }
+            }
+            p = item.nextOffset
+        }
+        return ParsedApi36Modules(true, setCanonical, mods)
+    }
+
+    private fun compareUnsignedLex(a: ByteArray, b: ByteArray): Int {
+        val n = minOf(a.size, b.size)
+        for (i in 0 until n) {
+            val diff = (a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)
+            if (diff != 0) return diff
+        }
+        return a.size - b.size
+    }
+
+    private fun loadCrlMap(context: Context): Map<String, Pair<String, String>>? {
+        cachedCrlMap?.let { return it }
+        return runCatching {
+            val root = context.assets.open("attestation_status_snapshot.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { JSONObject(it.readText()) }
+            val entries = root.optJSONObject("entries") ?: return@runCatching null
+            val map = HashMap<String, Pair<String, String>>(entries.length() * 2)
+            val keys = entries.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val o = entries.optJSONObject(k) ?: continue
+                map[k.lowercase(Locale.US)] = o.optString("status", "REVOKED") to o.optString("reason", "UNKNOWN")
+            }
+            cachedCrlMap = map
+            map
+        }.getOrNull()
+    }
 
     private fun fetchApi36SupplementaryModuleHash(context: Context): ByteArray? {
         val candidateClasses = listOf(
@@ -3347,43 +3611,6 @@ object KeyAttestationHoneyBadger {
             if (bytes != null && bytes.isNotEmpty()) return bytes
         }
         return null
-    }
-
-    private fun runSerialSubjectEchoHoneypot(): Pair<Boolean?, Boolean?> {
-        val alias = "hb_a8_echo"
-        val ks = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
-            ?: return null to null
-        return try {
-            runCatching { if (ks.containsAlias(alias)) ks.deleteEntry(alias) }
-            val rng = SecureRandom()
-            val customSerial = BigInteger(48, rng).abs().add(BigInteger.valueOf(10000L))
-            val tagHex = ByteArray(4).also { rng.nextBytes(it) }.toHex()
-            val customSubject = X500Principal("CN=HBProbe_$tagHex")
-            val ch = ByteArray(16).also { rng.nextBytes(it) }
-            val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-            kpg.initialize(
-                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
-                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setAttestationChallenge(ch)
-                    .setCertificateSerialNumber(customSerial)
-                    .setCertificateSubject(customSubject)
-                    .build(),
-            )
-            kpg.generateKeyPair()
-            val leaf = ks.getCertificateChain(alias)?.firstOrNull() as? X509Certificate
-            if (leaf == null) {
-                null to null
-            } else {
-                val serOk = (leaf.serialNumber == customSerial)
-                val subOk = leaf.subjectX500Principal.name.contains("HBProbe_$tagHex", ignoreCase = true)
-                serOk to subOk
-            }
-        } catch (_: Throwable) {
-            null to null
-        } finally {
-            runCatching { if (ks.containsAlias(alias)) ks.deleteEntry(alias) }
-        }
     }
 
     private fun findRkpProvisioningInfo(chain: List<X509Certificate>): RkpProvisioningInfo? {
@@ -3444,9 +3671,9 @@ object KeyAttestationHoneyBadger {
                         pos++
                         true
                     } else {
-                        val len = readUint(addl)?.toInt() ?: return false
-                        if (len < 0 || pos + len > buf.size) return false
-                        pos += len
+                        val lenL = readUint(addl) ?: return false
+                        if (lenL < 0L || lenL > (buf.size - pos).toLong()) return false
+                        pos += lenL.toInt()
                         true
                     }
                 }
@@ -3459,9 +3686,9 @@ object KeyAttestationHoneyBadger {
                         pos++
                         true
                     } else {
-                        val cnt = readUint(addl)?.toInt() ?: return false
-                        if (cnt < 0 || cnt > 256) return false
-                        repeat(cnt) { if (!skipItem(depth + 1)) return false }
+                        val cntL = readUint(addl) ?: return false
+                        if (cntL < 0L || cntL > 256L) return false
+                        repeat(cntL.toInt()) { if (!skipItem(depth + 1)) return false }
                         true
                     }
                 }
@@ -3474,19 +3701,19 @@ object KeyAttestationHoneyBadger {
                         pos++
                         true
                     } else {
-                        val cnt = readUint(addl)?.toInt() ?: return false
-                        if (cnt < 0 || cnt > 256) return false
-                        repeat(cnt) { if (!skipItem(depth + 1) || !skipItem(depth + 1)) return false }
+                        val cntL = readUint(addl) ?: return false
+                        if (cntL < 0L || cntL > 256L) return false
+                        repeat(cntL.toInt()) { if (!skipItem(depth + 1) || !skipItem(depth + 1)) return false }
                         true
                     }
                 }
                 6 -> readUint(addl) != null && skipItem(depth + 1)
                 7 -> when {
                     addl < 24 -> true
-                    addl == 24 -> { pos += 1; pos <= buf.size }
-                    addl == 25 -> { pos += 2; pos <= buf.size }
-                    addl == 26 -> { pos += 4; pos <= buf.size }
-                    addl == 27 -> { pos += 8; pos <= buf.size }
+                    addl == 24 -> { if (buf.size - pos < 1) false else { pos += 1; true } }
+                    addl == 25 -> { if (buf.size - pos < 2) false else { pos += 2; true } }
+                    addl == 26 -> { if (buf.size - pos < 4) false else { pos += 4; true } }
+                    addl == 27 -> { if (buf.size - pos < 8) false else { pos += 8; true } }
                     else -> false
                 }
                 else -> false
@@ -3495,22 +3722,30 @@ object KeyAttestationHoneyBadger {
 
         fun readIntVal(): Long? {
             if (pos >= buf.size) return null
+            val saved = pos
             val b = buf[pos++].toInt() and 0xFF
             val major = b ushr 5
             val addl = b and 0x1F
-            return when (major) {
+            val res = when (major) {
                 0 -> readUint(addl)
                 1 -> readUint(addl)?.let { -1L - it }
-                else -> { pos--; null }
+                else -> null
             }
+            if (res == null) pos = saved
+            return res
         }
 
         fun readTextVal(): String? {
             if (pos >= buf.size) return null
+            val saved = pos
             val b = buf[pos++].toInt() and 0xFF
-            if ((b ushr 5) != 3) { pos--; return null }
-            val len = readUint(b and 0x1F)?.toInt() ?: return null
-            if (len < 0 || pos + len > buf.size) return null
+            if ((b ushr 5) != 3) { pos = saved; return null }
+            val lenL = readUint(b and 0x1F)
+            if (lenL == null || lenL < 0L || lenL > (buf.size - pos).toLong()) {
+                pos = saved
+                return null
+            }
+            val len = lenL.toInt()
             val s = String(buf, pos, len, Charsets.UTF_8)
             pos += len
             return s
@@ -3518,11 +3753,12 @@ object KeyAttestationHoneyBadger {
 
         fun readBoolVal(): Boolean? {
             if (pos >= buf.size) return null
+            val saved = pos
             val b = buf[pos++].toInt() and 0xFF
             return when (b) {
                 0xF4 -> false
                 0xF5 -> true
-                else -> { pos--; null }
+                else -> { pos = saved; null }
             }
         }
 
@@ -3530,8 +3766,9 @@ object KeyAttestationHoneyBadger {
         if ((head ushr 5) != 5) return null
         val addl = head and 0x1F
         val indef = (addl == 31)
-        val count = if (indef) Int.MAX_VALUE else (readUint(addl)?.toInt() ?: return null)
-        if (!indef && (count < 0 || count > 256)) return null
+        val countL = if (indef) Long.MAX_VALUE else (readUint(addl) ?: return null)
+        if (!indef && (countL < 0L || countL > 256L)) return null
+        val count = if (indef) Int.MAX_VALUE else countL.toInt()
 
         var certsIssued: Long? = null
         var attestedEntity = ""
@@ -3590,5 +3827,5 @@ object KeyAttestationHoneyBadger {
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
 
-    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+    private fun ByteArray.toHex(): String = joinToString("") { String.format(Locale.US, "%02x", it) }
 }

@@ -5,15 +5,19 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
+import android.provider.MediaStore
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Batch 4: Remote system_server / HMA-OSS & fgetpriority Anchor Honey Badger Suite (B6-A, B7, B8).
@@ -29,9 +33,16 @@ object HmaRemoteHoneyBadger {
     ): List<HoneyBadgerFinding> {
         fun want(code: String): Boolean = onlyCodes == null || code in onlyCodes
         val findings = mutableListOf<HoneyBadgerFinding>()
+        val needPkgList = want("B7") || want("B8")
+        @Suppress("DEPRECATION")
+        val cachedInstalledPkgs = if (needPkgList) {
+            runCatching { context.packageManager.getInstalledPackages(0) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         if (want("B6") || want("B6A")) findings += runProbeB6Anchors(context)
-        if (want("B7")) findings += runProbeB7SettingsAndInstallSource(context)
-        if (want("B8")) findings += runProbeB8MultiServiceMatrix(context)
+        if (want("B7")) findings += runProbeB7SettingsAndInstallSource(context, cachedInstalledPkgs)
+        if (want("B8")) findings += runProbeB8MultiServiceMatrix(context, cachedInstalledPkgs)
         return findings
     }
 
@@ -58,17 +69,23 @@ object HmaRemoteHoneyBadger {
 
         val sysRet = ProbeBridge.nativeGetPriorityUser(1000)
         val selfRet = ProbeBridge.nativeGetPriorityUser(myUid)
-        val mediaRet = if (mediaUid >= 10000) ProbeBridge.nativeGetPriorityUser(mediaUid) else 0
+        var mediaRet = if (mediaUid >= 10000) ProbeBridge.nativeGetPriorityUser(mediaUid) else 0
+        // If MediaProvider was lazily evicted by lmkd on a clean device, lightly touch its public MIME type
+        // endpoint (zero storage permission needed) and re-probe before concluding kernel hiding!
+        if (myUserId == 0 && mediaUid >= 10000 && mediaUid != myUid && mediaRet == -3) {
+            runCatching { context.contentResolver.getType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) }
+            mediaRet = ProbeBridge.nativeGetPriorityUser(mediaUid)
+        }
         val homeRet = if (homeUid >= 10000) ProbeBridge.nativeGetPriorityUser(homeUid) else 0
 
         val hits = mutableListOf<String>()
         if (sysRet == -3) hits += "uid=1000(system_server) returned -ESRCH!"
         if (selfRet == -3) hits += "self uid=$myUid returned -ESRCH!"
-        // Only assert MediaProvider/Home alive on primary user (userId == 0)
-        if (myUserId == 0 && mediaUid >= 10000 && mediaUid != myUid && (mediaRet == -3 || mediaRet == -13)) {
+        // Only assert MediaProvider/Home alive on primary user (userId == 0); check strict -ESRCH (-3) only
+        if (myUserId == 0 && mediaUid >= 10000 && mediaUid != myUid && mediaRet == -3) {
             hits += "MediaProvider uid=$mediaUid hidden by kernel (getpriority=$mediaRet)"
         }
-        if (myUserId == 0 && homeUid >= 10000 && homeUid != myUid && (homeRet == -3 || homeRet == -13)) {
+        if (myUserId == 0 && homeUid >= 10000 && homeUid != myUid && homeRet == -3) {
             hits += "Home Launcher uid=$homeUid hidden by kernel (getpriority=$homeRet)"
         }
 
@@ -126,17 +143,20 @@ object HmaRemoteHoneyBadger {
      *      + InstallSourceInfo Signature Closure (Android 13-18 safe).
      */
     @Suppress("DEPRECATION")
-    private fun runProbeB7SettingsAndInstallSource(context: Context): HoneyBadgerFinding {
+    private fun runProbeB7SettingsAndInstallSource(
+        context: Context,
+        visiblePkgs: List<PackageInfo>,
+    ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         val cr = context.contentResolver
         val pm = context.packageManager
 
         val hard = mutableListOf<String>()
 
-        // 7A: Settings.Global.ADB_ENABLED vs Bionic /dev/__properties__ init.svc.adbd & Sticky USB_STATE
-        val adbEnabled = runCatching { Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, -1) }.getOrDefault(-1)
-        val adbWifi = runCatching { Settings.Global.getInt(cr, "adb_wifi_enabled", 0) }.getOrDefault(0)
-        val initSvcAdbd = readSysProp("init.svc.adbd")
+        // 7A: Settings.Global.ADB_ENABLED vs native Bionic /dev/__properties__ init.svc.adbd & Sticky USB_STATE
+        var adbEnabled = runCatching { Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, -1) }.getOrDefault(-1)
+        var adbWifi = runCatching { Settings.Global.getInt(cr, "adb_wifi_enabled", 0) }.getOrDefault(0)
+        var initSvcAdbd = readSysProp("init.svc.adbd")
 
         val usbSticky = runCatching {
             ContextCompat.registerReceiver(
@@ -149,7 +169,14 @@ object HmaRemoteHoneyBadger {
         val usbAdb = usbSticky?.getBooleanExtra("adb", false) == true
 
         if (adbEnabled == 0 && adbWifi == 0 && (initSvcAdbd == "running" || usbAdb)) {
-            hard += "SettingsProvider split-brain: ADB_ENABLED=0 yet init.svc.adbd='$initSvcAdbd' usbAdb=$usbAdb (HMA Settings hook!)"
+            // Re-verify once after 80ms to eliminate transient USB-toggle teardown race on clean devices
+            runCatching { Thread.sleep(80) }
+            adbEnabled = runCatching { Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, -1) }.getOrDefault(-1)
+            adbWifi = runCatching { Settings.Global.getInt(cr, "adb_wifi_enabled", 0) }.getOrDefault(0)
+            initSvcAdbd = readSysProp("init.svc.adbd")
+            if (adbEnabled == 0 && adbWifi == 0 && (initSvcAdbd == "running" || usbAdb)) {
+                hard += "SettingsProvider split-brain: ADB_ENABLED=0 yet init.svc.adbd='$initSvcAdbd' usbAdb=$usbAdb (HMA Settings hook!)"
+            }
         }
 
         // Compare Settings.Global call() path vs ContentResolver.query() path on adb_enabled
@@ -170,7 +197,6 @@ object HmaRemoteHoneyBadger {
         // 7B: InstallSourceInfo Closure (unmodified RO system packages + own package installer signature)
         var sysPkgsChecked = 0
         var sysPkgSpoofed = 0
-        val visiblePkgs = runCatching { pm.getInstalledPackages(0) }.getOrDefault(emptyList())
         for (pi in visiblePkgs) {
             if (sysPkgsChecked >= 25) break
             val ai = pi.applicationInfo ?: continue
@@ -185,7 +211,9 @@ object HmaRemoteHoneyBadger {
                 runCatching {
                     val isi = pm.getInstallSourceInfo(pi.packageName)
                     val pkgSrc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) isi.packageSource else 0
-                    if (isi.installingPackageName == "com.android.vending" || pkgSrc == 1 /*PACKAGE_SOURCE_STORE*/) {
+                    val isStoreSrc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        pkgSrc == PackageInstaller.PACKAGE_SOURCE_STORE
+                    if (isi.installingPackageName == "com.android.vending" || isStoreSrc) {
                         sysPkgSpoofed++
                         if (hard.size < 3) {
                             hard += "unmodified RO system pkg ${pi.packageName} reports store installer=${isi.installingPackageName} src=$pkgSrc"
@@ -286,21 +314,26 @@ object HmaRemoteHoneyBadger {
      * Zero-permission safe: only cross-checks packages legitimately exposed to our sandbox.
      */
     @Suppress("DEPRECATION")
-    private fun runProbeB8MultiServiceMatrix(context: Context): HoneyBadgerFinding {
+    private fun runProbeB8MultiServiceMatrix(
+        context: Context,
+        cachedInstalledPkgs: List<PackageInfo>,
+    ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         val pm = context.packageManager
         val cr = context.contentResolver
         val myUid = Process.myUid()
         val hard = mutableListOf<String>()
 
-        // 1. PMS internal equivalence: getInstalledPackages(0) == getInstalledApplications(0)
-        var pkgs0 = runCatching { pm.getInstalledPackages(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
+        // 1. PMS internal equivalence: getInstalledPackages(0) (with non-null ApplicationInfo) == getInstalledApplications(0)
+        var pkgs0 = cachedInstalledPkgs.mapNotNull { if (it.applicationInfo != null) it.packageName else null }.toSet()
         var apps0 = runCatching { pm.getInstalledApplications(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
         var pmsListMismatch = (pkgs0 != apps0)
         if (pmsListMismatch) {
             // Re-verify once after 50ms to exclude concurrent app install/uninstall race
             runCatching { Thread.sleep(50) }
-            pkgs0 = runCatching { pm.getInstalledPackages(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
+            pkgs0 = runCatching {
+                pm.getInstalledPackages(0).mapNotNull { if (it.applicationInfo != null) it.packageName else null }.toSet()
+            }.getOrDefault(emptySet())
             apps0 = runCatching { pm.getInstalledApplications(0).map { it.packageName }.toSet() }.getOrDefault(emptySet())
             pmsListMismatch = (pkgs0 != apps0)
         }
@@ -319,28 +352,70 @@ object HmaRemoteHoneyBadger {
             hard += "PMS filtered own package ${context.packageName} from self UID $myUid"
         }
 
-        // 3. Independent system service S_aux -> reverse lookup in PMS
+        // 3. B8+ Zero-permission cross-service visibility closure (S_aux -> pm.getPackageInfo)
+        fun verifyInPms(pkg: String): Boolean {
+            val first = runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+            if (first) return true
+            runCatching { Thread.sleep(50) }
+            return runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+        }
+
         val webViewPkg = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WebView.getCurrentWebViewPackage()?.packageName else null
         }.getOrNull()
         var webViewInPms = true
         if (!webViewPkg.isNullOrEmpty()) {
-            webViewInPms = runCatching { pm.getPackageInfo(webViewPkg, 0); true }.getOrDefault(false)
-            if (!webViewInPms) {
-                runCatching { Thread.sleep(50) }
-                webViewInPms = runCatching { pm.getPackageInfo(webViewPkg, 0); true }.getOrDefault(false)
-            }
+            webViewInPms = verifyInPms(webViewPkg)
             if (!webViewInPms) {
                 hard += "IWebViewUpdateService reported '$webViewPkg' yet PMS threw NameNotFoundException (HMA split!)"
             }
         }
 
-        // 4. InputMethodManager enabled list vs PMS (only verify enabled IMEs visible to sandbox)
+        val homePkg = runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        }.getOrNull()
+        var homeInPms = true
+        if (!homePkg.isNullOrEmpty() && homePkg != "android") {
+            homeInPms = verifyInPms(homePkg)
+            if (!homeInPms) {
+                hard += "CATEGORY_HOME resolved '$homePkg' yet PMS getPackageInfo threw NameNotFoundException!"
+            }
+        }
+
+        val mediaPkg = runCatching { pm.resolveContentProvider("media", 0)?.packageName }.getOrNull()
+        var mediaInPms = true
+        if (!mediaPkg.isNullOrEmpty()) {
+            mediaInPms = verifyInPms(mediaPkg)
+            if (!mediaInPms) {
+                hard += "ContentProvider 'media' resolved '$mediaPkg' yet PMS getPackageInfo threw NameNotFoundException!"
+            }
+        }
+
+        // 4. InputMethodManager & AccessibilityManager cross-checks (strictly check pkgs already visible in pkgs0
+        //    to guarantee 0% Android 11+ <queries> false positives while catching inconsistent HMA hooks!)
         val defImeRaw = runCatching { Settings.Secure.getString(cr, Settings.Secure.DEFAULT_INPUT_METHOD) }.getOrNull().orEmpty()
         val enabledImes = runCatching {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.enabledInputMethodList?.map { it.packageName }?.distinct().orEmpty()
         }.getOrDefault(emptyList())
+        val enabledA11y = runCatching {
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            am?.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                ?.mapNotNull { it.resolveInfo?.serviceInfo?.packageName }
+                ?.distinct()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        var crossSvcMismatch = 0
+        for (pkg in (enabledImes + enabledA11y).distinct()) {
+            if (pkg in pkgs0 && !verifyInPms(pkg)) {
+                crossSvcMismatch++
+                if (hard.size < 4) {
+                    hard += "Cross-service visibility split: '$pkg' listed in pkgs0 & IME/A11y yet getPackageInfo threw!"
+                }
+            }
+        }
 
         // API 35+ ArchivedPackage smoke check (zero crash on API 33-34)
         var archivedApiTested = false
@@ -358,13 +433,20 @@ object HmaRemoteHoneyBadger {
             put("uid1000Count", uid1000Pkgs.size)
             put("webViewPkg", webViewPkg ?: "")
             put("webViewInPms", webViewInPms)
+            put("homePkg", homePkg ?: "")
+            put("homeInPms", homeInPms)
+            put("mediaPkg", mediaPkg ?: "")
+            put("mediaInPms", mediaInPms)
             put("defaultIme", defImeRaw)
             put("enabledImeCount", enabledImes.size)
+            put("enabledA11yCount", enabledA11y.size)
+            put("crossSvcMismatch", crossSvcMismatch)
             put("archivedApiTested", archivedApiTested)
         }.toString()
 
         val ev = "pms(pkgs=${pkgs0.size},apps=${apps0.size}) uid1000=${uid1000Pkgs.size} " +
-            "wv=${webViewPkg ?: "none"}(inPms=$webViewInPms) imes=${enabledImes.size}" +
+            "wv=${webViewPkg ?: "none"}(inPms=$webViewInPms) home=${homePkg ?: "none"}($homeInPms) " +
+            "media=${mediaPkg ?: "none"}($mediaInPms) imes=${enabledImes.size} a11y=${enabledA11y.size}" +
             if (hard.isNotEmpty()) " | ERR=${hard.joinToString("; ")}" else ""
 
         val dur = (System.nanoTime() - t0) / 1000L
@@ -411,13 +493,14 @@ object HmaRemoteHoneyBadger {
     private fun extractSigningHashesFromInfo(si: android.content.pm.SigningInfo): List<String> {
         val sigs = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
         return sigs.orEmpty().map { sig ->
-            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") {
+                String.format(Locale.US, "%02x", it)
+            }
         }
     }
 
+    // Native Bionic /dev/__properties__ read — bypasses Java-layer SystemProperties.get() Xposed hooks!
     private fun readSysProp(key: String): String = runCatching {
-        val cls = Class.forName("android.os.SystemProperties")
-        val m = cls.getMethod("get", String::class.java, String::class.java)
-        (m.invoke(null, key, "") as? String)?.trim().orEmpty()
+        ProbeBridge.nativeGetSystemProperty(key).trim()
     }.getOrDefault("")
 }

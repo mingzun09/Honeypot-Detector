@@ -9,6 +9,7 @@
 #include <link.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,70 @@ uint64_t hb_monotonic_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000);
 }
 
+size_t hb_sb_appendf(char *buf, size_t cap, size_t len, const char *fmt, ...) {
+    if (!buf || cap == 0) return 0;
+    if (len >= cap - 1) {
+        buf[cap - 1] = '\0';
+        return cap - 1;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + len, cap - len, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return len;
+    if ((size_t)n >= cap - len) {
+        buf[cap - 1] = '\0';
+        return cap - 1;
+    }
+    return len + (size_t)n;
+}
+
+/* Seccomp=2 & MTE-safe readable memory copy via kernel pipe copy_from_user.
+ * Unmapped, non-readable, or MTE-mismatched pages return -EFAULT cleanly (zero SIGSEGV). */
+int hb_safe_copy_from_self(const void *src, void *dst, size_t len) {
+    if (!src || !dst || len == 0) return -1;
+    int fds[2] = { -1, -1 };
+    long rc = hb_raw_syscall6(__NR_pipe2, (long)(uintptr_t)fds, O_CLOEXEC | O_NONBLOCK, 0, 0, 0, 0);
+    if (rc < 0) return -1;
+
+    const uint8_t *s = (const uint8_t *)src;
+    uint8_t *d = (uint8_t *)dst;
+    size_t done = 0;
+    int ok = 0;
+
+    while (done < len) {
+        size_t chunk = len - done;
+        if (chunk > 4096) chunk = 4096;
+        long w;
+        do {
+            w = hb_raw_syscall6(__NR_write, fds[1], (long)(uintptr_t)(s + done), (long)chunk, 0, 0, 0);
+        } while (w == -EINTR);
+        if (w != (long)chunk) {
+            ok = -1;
+            break;
+        }
+        size_t rd_got = 0;
+        while (rd_got < chunk) {
+            long r;
+            do {
+                r = hb_raw_syscall6(__NR_read, fds[0], (long)(uintptr_t)(d + done + rd_got),
+                                    (long)(chunk - rd_got), 0, 0, 0);
+            } while (r == -EINTR);
+            if (r <= 0) {
+                ok = -1;
+                break;
+            }
+            rd_got += (size_t)r;
+        }
+        if (ok < 0) break;
+        done += chunk;
+    }
+
+    hb_raw_syscall6(__NR_close, fds[0], 0, 0, 0, 0, 0);
+    hb_raw_syscall6(__NR_close, fds[1], 0, 0, 0, 0, 0);
+    return ok;
+}
+
 int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out_errno) {
     if (out_buf) *out_buf = NULL;
     if (out_len) *out_len = 0;
@@ -72,6 +137,7 @@ int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out
         return -1;
     }
 
+    int read_err = 0;
     for (;;) {
         if (len + 16384 + 1 > cap) {
             size_t ncap = cap * 2;
@@ -88,11 +154,20 @@ int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out
         }
         long r = hb_raw_syscall6(__NR_read, fd, (long)(uintptr_t)(buf + len), 16384, 0, 0, 0);
         if (r == -EINTR) continue;
-        if (r <= 0) break;
+        if (r < 0) {
+            read_err = (int)(-r);
+            break;
+        }
+        if (r == 0) break;
         len += (size_t)r;
     }
 
     hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    if (read_err != 0) {
+        free(buf);
+        if (out_errno) *out_errno = read_err;
+        return -1;
+    }
     buf[len] = '\0';
     if (out_buf) *out_buf = buf;
     else free(buf);
@@ -131,7 +206,10 @@ static int hb_is_ro_oem_prefix(const char *p) {
     };
     for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
         size_t len = strlen(k_prefixes[i]);
-        if (strncmp(s, k_prefixes[i], len) == 0) return 1;
+        if (strncmp(s, k_prefixes[i], len) != 0) continue;
+        /* Prefixes ending in '_' (/my_, /mi_, /mnt/vendor/my_, /mnt/vendor/mi_) match OEM family names;
+         * all other partition prefixes require an exact path boundary so /system_ksu cannot bypass! */
+        if (k_prefixes[i][len - 1] == '_' || s[len] == '\0' || s[len] == '/') return 1;
     }
     return 0;
 }
@@ -155,9 +233,9 @@ int hb_is_legit_oem_overlay(const hb_mnt_t *m) {
     ld += 9;
     const char *end = strchr(ld, ',');
     size_t ld_len = end ? (size_t)(end - ld) : strlen(ld);
-    if (ld_len == 0 || ld_len >= 500) return 0;
+    if (ld_len == 0 || ld_len >= sizeof(m->super_opts) - 16) return 0;
 
-    char copy[512];
+    char copy[1024];
     memcpy(copy, ld, ld_len);
     copy[ld_len] = '\0';
 
@@ -213,6 +291,8 @@ uint32_t hb_hash_ro_mountinfo_buf(const char *buf, int *out_lines, int *out_ro_l
                     ro_lines++;
                     char canon[220];
                     int cl = snprintf(canon, sizeof(canon), "%s|%s|%u:%u", mp, fs, maj, min);
+                    if (cl < 0) cl = 0;
+                    if ((size_t)cl >= sizeof(canon)) cl = (int)sizeof(canon) - 1;
                     for (int k = 0; k < cl; k++) {
                         h ^= (uint8_t)canon[k];
                         h *= 16777619u;
@@ -527,7 +607,7 @@ static void load_mounts_snapshot(hb_proc_snap_t *snap) {
                     *sep = '\0';
                     if (strstr(line, " master:") != NULL) m->has_master = 1;
                     if (strstr(line, " shared:") != NULL) m->has_shared = 1;
-                    sscanf(sep + 3, "%39s %159s %511[^\n]", m->fs_type, m->source, m->super_opts);
+                    sscanf(sep + 3, "%39s %159s %1023[^\n]", m->fs_type, m->source, m->super_opts);
                     /* Also check super_opts for ro if vfs opts omitted it */
                     if (!m->is_ro && (strncmp(m->super_opts, "ro,", 3) == 0 || strcmp(m->super_opts, "ro") == 0)) {
                         m->is_ro = 1;
@@ -642,6 +722,7 @@ static void load_fds_snapshot(hb_proc_snap_t *snap) {
         long pos = 0;
         while (pos < nread && snap->fd_count < HB_MAX_FDS) {
             const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            if (de->d_reclen == 0 || pos + de->d_reclen > nread) break;
             pos += de->d_reclen;
             if (!isdigit((unsigned char)de->d_name[0])) continue;
             int fdnum = atoi(de->d_name);
@@ -953,6 +1034,7 @@ static void hb_walk_ro_dir(
         long pos = 0;
         while (pos < nread) {
             const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            if (de->d_reclen == 0 || pos + de->d_reclen > nread) break;
             pos += de->d_reclen;
             total_entries++;
 
@@ -1126,7 +1208,7 @@ static void hb_walk_ro_dir(
                                        fstx.stx_ino, dir_is_erofs, 1);
             }
 
-            /* C3: O_PATH d_path leak (on first 120 files per partition for speed) */
+            /* C3 + C7: O_PATH d_path leak + /proc/self/fdinfo/<pfd> <-> statx <-> fstatfs(f_fsid) */
             if (*part_scanned <= 120) {
                 long pfd = hb_raw_syscall6(__NR_openat, (long)dirfd, (long)(uintptr_t)de->d_name,
                                            O_PATH | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
@@ -1145,6 +1227,72 @@ static void hb_walk_ro_dir(
                             }
                         }
                     }
+
+                    /* C7: Parse /proc/self/fdinfo/<pfd> (independent fs/proc/fd.c path) + fstatfs(pfd) */
+                    char fdi_path[64], fdi_buf[512];
+                    snprintf(fdi_path, sizeof(fdi_path), "/proc/self/fdinfo/%ld", pfd);
+                    long ifd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)fdi_path,
+                                               O_RDONLY | O_CLOEXEC, 0, 0, 0);
+                    if (ifd >= 0) {
+                        long nr = hb_raw_syscall6(__NR_read, ifd, (long)(uintptr_t)fdi_buf,
+                                                  sizeof(fdi_buf) - 1, 0, 0, 0);
+                        hb_raw_syscall6(__NR_close, ifd, 0, 0, 0, 0, 0);
+                        if (nr > 0) {
+                            fdi_buf[nr] = '\0';
+                            int has_fd_mnt = 0, has_fd_ino = 0;
+                            unsigned long long fd_mnt = 0, fd_ino = 0;
+                            char *fl = fdi_buf;
+                            while (fl && *fl) {
+                                char *fnl = strchr(fl, '\n');
+                                if (fnl) *fnl = '\0';
+                                if (strncmp(fl, "mnt_id:", 7) == 0) {
+                                    fd_mnt = strtoull(fl + 7, NULL, 10);
+                                    has_fd_mnt = 1;
+                                } else if (strncmp(fl, "ino:", 4) == 0) {
+                                    fd_ino = strtoull(fl + 4, NULL, 10);
+                                    has_fd_ino = 1;
+                                }
+                                fl = fnl ? (fnl + 1) : NULL;
+                            }
+                            if (has_fd_mnt || has_fd_ino) {
+                                w->c7_files_checked++;
+                                if (has_fd_mnt && (fstx.stx_mask & HB_STATX_MNT_ID) &&
+                                    ((uint32_t)fd_mnt != (uint32_t)fstx.stx_mnt_id ||
+                                     (uint32_t)fd_mnt != (uint32_t)part_mnt->mnt_id)) {
+                                    w->c7_mntid_mismatch_hits++;
+                                    if (w->c7_first_ev[0] == '\0') {
+                                        snprintf(w->c7_first_ev, sizeof(w->c7_first_ev),
+                                                 "%s: fdinfo mnt_id=%llu != statx=%llu / part=%d",
+                                                 full, fd_mnt, (unsigned long long)fstx.stx_mnt_id,
+                                                 part_mnt->mnt_id);
+                                    }
+                                }
+                                if (has_fd_ino && fstx.stx_ino != 0 && (uint64_t)fd_ino != fstx.stx_ino) {
+                                    w->c7_ino_mismatch_hits++;
+                                    if (w->c7_first_ev[0] == '\0') {
+                                        snprintf(w->c7_first_ev, sizeof(w->c7_first_ev),
+                                                 "%s: fdinfo ino=%llu != statx stx_ino=%llu",
+                                                 full, fd_ino, (unsigned long long)fstx.stx_ino);
+                                    }
+                                }
+                                /* statfs("/proc/self/fd/<pfd>") resolves pfd's real struct path directly (works on O_PATH!) */
+                                struct statfs p_sfs;
+                                if (statfs(fdlink, &p_sfs) == 0) {
+                                    if (p_sfs.f_type != dsfs.f_type ||
+                                        memcmp(&p_sfs.f_fsid, &dsfs.f_fsid, sizeof(dsfs.f_fsid)) != 0) {
+                                        w->c7_fsid_mismatch_hits++;
+                                        if (w->c7_first_ev[0] == '\0') {
+                                            snprintf(w->c7_first_ev, sizeof(w->c7_first_ev),
+                                                     "%s: statfs(O_PATH fd) type=0x%lx/fsid != dir type=0x%lx",
+                                                     full, (unsigned long)p_sfs.f_type,
+                                                     (unsigned long)dsfs.f_type);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     hb_raw_syscall6(__NR_close, pfd, 0, 0, 0, 0, 0);
                 }
             }
@@ -1161,11 +1309,11 @@ static void hb_walk_ro_dir(
                 if (no_immut) w->c1_no_immutable_hits++;
                 if (has_btime || has_enc) w->c1_btime_hits++;
 
-                /* Unforgeable st_ctime anchor (defeats utimensat/touch!) */
+                /* Unforgeable st_ctime anchor (defeats utimensat/touch!; forward-only > +86400s avoids OEM historical prebuilts) */
                 int ctime_live = 0;
                 if (dstx.stx_ctime.tv_nsec == 0 && fstx.stx_ctime.tv_nsec != 0) {
                     int64_t dt_c = fstx.stx_ctime.tv_sec - dstx.stx_ctime.tv_sec;
-                    if (dt_c > 86400LL || dt_c < -86400LL) {
+                    if (dt_c > 86400LL) {
                         ctime_live = 1;
                         w->c1_ctime_live_hits++;
                     }
@@ -1324,7 +1472,10 @@ int hb_fork_safe_syscall(size_t page_size, long nr, long a0, long a1, long a2,
     shm->ret = 0;
 
     pid_t pid = fork();
-    if (pid == 0) {
+    if (pid < 0) {
+        munmap(shm, pg);
+        return -1;
+    } else if (pid == 0) {
         g_fork_shm = shm;
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
@@ -1334,7 +1485,7 @@ int hb_fork_safe_syscall(size_t page_size, long nr, long a0, long a1, long a2,
         shm->ret = hb_raw_syscall6(nr, a0, a1, a2, a3, a4, a5);
         hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
         __builtin_unreachable();
-    } else if (pid > 0) {
+    } else {
         int wst = 0;
         while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
         if (WIFSIGNALED(wst) && WTERMSIG(wst) == SIGSYS) shm->sigsys = 1;

@@ -8,12 +8,12 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scdetector.app.ui.components.ExpressiveAttestationCard
 import com.scdetector.app.ui.components.ExpressiveFindingCard
 import com.scdetector.app.ui.components.ExpressiveHeroVerdictCard
@@ -88,44 +90,53 @@ import com.scdetector.app.ui.components.SettingsScreen
 import com.scdetector.app.ui.theme.HoneyBadgerExpressiveTheme
 import com.scdetector.app.ui.theme.ThemeMode
 import com.scdetector.app.ui.theme.ThemePreferences
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.File
-import java.text.SimpleDateFormat
-import java.time.Instant
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    private val externalScanTrigger = mutableIntStateOf(0)
-    private val externalProbeCsv = mutableStateOf("")
-    private val externalPhaseMask = mutableIntStateOf(0)
-    private val externalIncludeRaw = mutableStateOf(true)
+    private val viewModel: HoneypotViewModel by viewModels()
     private val externalTab = mutableStateOf("")
     private val externalThemeOverride = mutableStateOf("")
+    private val safeProbeRegex = Regex("^[A-Za-z0-9_,]{1,64}$")
 
     private fun consumeIntent(intent: Intent?) {
-        val tab = intent?.getStringExtra("tab")
+        if (intent == null) return
+        val tab = intent.getStringExtra("tab")
         if (!tab.isNullOrBlank()) {
             externalTab.value = tab.lowercase()
+            intent.removeExtra("tab")
         }
-        val theme = intent?.getStringExtra("theme")
+        val theme = intent.getStringExtra("theme")
         if (!theme.isNullOrBlank()) {
+            // Session-only override (never mutates persisted user preference!)
             externalThemeOverride.value = theme.lowercase()
+            intent.removeExtra("theme")
         }
-        if (intent?.getBooleanExtra("auto_run", false) == true) {
-            externalProbeCsv.value = intent.getStringExtra("probe") ?: ""
+        if (intent.getBooleanExtra("auto_run", false)) {
+            val rawProbe = intent.getStringExtra("probe")?.trim().orEmpty()
+            val probeCsv = if (rawProbe.isEmpty() || safeProbeRegex.matches(rawProbe)) rawProbe else ""
             val ph = intent.getIntExtra("phase", -1)
-            externalPhaseMask.intValue = if (ph in 0..5) (1 shl ph) else 0
-            externalIncludeRaw.value = intent.getBooleanExtra("raw", true)
-            externalScanTrigger.intValue += 1
+            val phaseMask = if (ph in 0..5) (1 shl ph) else 0
+            val includeRaw = intent.getBooleanExtra("raw", true)
+            intent.removeExtra("auto_run")
+            intent.removeExtra("probe")
+            intent.removeExtra("phase")
+            intent.removeExtra("raw")
+            viewModel.triggerScan(
+                rawProbeCsv = probeCsv,
+                phaseMask = phaseMask,
+                includeRaw = includeRaw,
+                isExternalIntent = true,
+            )
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        consumeIntent(intent)
+        // Consume automation extras ONLY on fresh launch (prevents replay on screen rotation!)
+        if (savedInstanceState == null) {
+            consumeIntent(intent)
+        }
         setContent {
             var themeMode by remember { mutableStateOf(ThemePreferences.loadThemeMode(this)) }
             var dynamicColor by remember { mutableStateOf(ThemePreferences.loadDynamicColor(this)) }
@@ -133,9 +144,7 @@ class MainActivity : ComponentActivity() {
             val extTheme = externalThemeOverride.value
             LaunchedEffect(extTheme) {
                 if (extTheme.isNotEmpty()) {
-                    val parsed = ThemeMode.fromKey(extTheme)
-                    themeMode = parsed
-                    ThemePreferences.saveThemeMode(this@MainActivity, parsed)
+                    themeMode = ThemeMode.fromKey(extTheme)
                 }
             }
 
@@ -164,6 +173,7 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = dynamicColor,
             ) {
                 HoneypotApp(
+                    viewModel = viewModel,
                     themeMode = themeMode,
                     isDark = isDark,
                     dynamicColor = dynamicColor,
@@ -175,10 +185,6 @@ class MainActivity : ComponentActivity() {
                         dynamicColor = enabled
                         ThemePreferences.saveDynamicColor(this@MainActivity, enabled)
                     },
-                    externalTrigger = externalScanTrigger.intValue,
-                    externalProbeCsv = externalProbeCsv.value,
-                    externalPhaseMask = externalPhaseMask.intValue,
-                    externalIncludeRaw = externalIncludeRaw.value,
                     externalTab = externalTab.value,
                 )
             }
@@ -214,34 +220,44 @@ private fun verdictRank(verdict: String): Int = when (verdict) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun HoneypotApp(
+    viewModel: HoneypotViewModel,
     themeMode: ThemeMode,
     isDark: Boolean,
     dynamicColor: Boolean,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
-    externalTrigger: Int,
-    externalProbeCsv: String,
-    externalPhaseMask: Int,
-    externalIncludeRaw: Boolean,
     externalTab: String,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
-    var isRunning by remember { mutableStateOf(false) }
-    var report by remember { mutableStateOf<UnifiedHoneyBadgerReport?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var elapsedMs by remember { mutableStateOf(0L) }
-    var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var selectedFilter by rememberSaveable { mutableStateOf(DomainFilter.ALL) }
     var anomaliesOnly by rememberSaveable { mutableStateOf(false) }
+    val homeListState = rememberLazyListState()
+    val settingsListState = rememberLazyListState()
+    val navIconShape = MaterialShapes.Cookie9Sided.toShape()
+
+    val isRunning = uiState.isRunning
+    val rep = uiState.report
+    val errorMsg = uiState.errorMsg
+    val elapsedMs = uiState.elapsedMs
+    val updateState = uiState.updateState
 
     LaunchedEffect(externalTab) {
         when (externalTab) {
             "settings" -> currentTab = AppTab.SETTINGS
             "home" -> currentTab = AppTab.HOME
+        }
+    }
+
+    // Prevent filter deadlock: if a fresh scan comes back clean while anomaliesOnly was checked, reset it.
+    LaunchedEffect(rep) {
+        if (rep != null && anomaliesOnly) {
+            val count = rep.findings.count { it.verdict == "DETECTED" || it.verdict == "SUSPICIOUS" }
+            if (count == 0) anomaliesOnly = false
         }
     }
 
@@ -252,6 +268,10 @@ private fun HoneypotApp(
     }
 
     fun openUrl(url: String) {
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            copyText("URL", url, context.getString(R.string.toast_no_browser_copied))
+            return
+        }
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             context.startActivity(intent)
@@ -261,171 +281,43 @@ private fun HoneypotApp(
     }
 
     fun copyMarkdown(target: UnifiedHoneyBadgerReport) {
-        val md = MarkdownReportFormatter.format(context, target)
-        copyText(
-            "HoneypotMarkdownReport",
-            md,
-            context.getString(R.string.toast_copied_md_fmt, md.toByteArray(Charsets.UTF_8).size),
-        )
+        scope.launch {
+            val md = viewModel.formatMarkdownAsync(target)
+            copyText(
+                "HoneypotMarkdownReport",
+                md,
+                context.getString(R.string.toast_copied_md_fmt, md.toByteArray(Charsets.UTF_8).size),
+            )
+        }
     }
 
     fun shareMarkdown(target: UnifiedHoneyBadgerReport) {
-        runCatching {
-            val md = MarkdownReportFormatter.format(context, target)
-            val dir = File(context.cacheDir, "reports").apply { mkdirs() }
-            // Prune stale temporary .md exports so cache stays tiny
-            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
-            val safeModel = Build.MODEL.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val outFile = File(dir, "Honeypot_Report_${safeModel}_$ts.md")
-            outFile.writeText(md, Charsets.UTF_8)
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${BuildConfig.APPLICATION_ID}.fileprovider",
-                outFile,
-            )
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/markdown"
-                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subject_fmt, Build.MODEL))
-                putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newRawUri(outFile.name, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        scope.launch {
+            runCatching {
+                val outFile = viewModel.exportMarkdownFileAsync(target)
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${BuildConfig.APPLICATION_ID}.fileprovider",
+                    outFile,
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/markdown"
+                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subject_fmt, Build.MODEL))
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(outFile.name, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_chooser_title)))
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.toast_share_md_failed_fmt, err.message ?: err.javaClass.simpleName),
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
-            context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_chooser_title)))
-        }.onFailure { err ->
-            Toast.makeText(
-                context,
-                context.getString(R.string.toast_share_md_failed_fmt, err.message ?: err.javaClass.simpleName),
-                Toast.LENGTH_SHORT,
-            ).show()
         }
     }
 
-    fun triggerScan(probeCsv: String = "", phaseMask: Int = 0, includeRaw: Boolean = true) {
-        if (isRunning) return
-        currentTab = AppTab.HOME
-        isRunning = true
-        errorMsg = null
-        val t0 = System.currentTimeMillis()
-        Thread(
-            {
-                val result = runCatching {
-                    val flags = if (includeRaw) ProbeBridge.OPT_RAW_EVIDENCE else 0
-                    val probeTokens = probeCsv.trim().uppercase().split(',', ';', ' ').filter { it.isNotEmpty() }.toSet()
-                    val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B2", "B9", "D1", "D2") }
-                    val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9") }
-                    val isHmaSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B6A", "B7", "B8") }
-                    val isSingleNative = !isBatch2Single && !isAttSingle && !isHmaSingle && (probeCsv.isNotEmpty() || phaseMask != 0)
-                    val nativeJson = when {
-                        isBatch2Single || isAttSingle || isHmaSingle -> "{\"process\":{},\"metrics\":{},\"findings\":[]}"
-                        isSingleNative -> ProbeBridge.nativeRunScanEx(probeCsv, phaseMask, flags)
-                        else -> ProbeBridge.nativeRunHoneyBadger()
-                    }
-                    val natObj = runCatching { org.json.JSONObject(nativeJson) }.getOrNull()
-                    val natMet = natObj?.optJSONObject("metrics")
-                    val mainMiLines = natMet?.optInt("mountinfoLines", -1) ?: -1
-                    val mainRoLines = natMet?.optInt("roMountLines", -1) ?: -1
-                    val mainRoHash = natMet?.optString("roMountHash", "") ?: ""
-
-                    val (attTel, attFindings) = when {
-                        isAttSingle -> KeyAttestationHoneyBadger.run(context, onlyCodes = probeTokens)
-                        isSingleNative || isBatch2Single || isHmaSingle -> AttestationTelemetry(
-                            teeEcOk = false, teeRsaOk = false, strongBoxSupported = false, strongBoxOk = false,
-                            rootClassification = "SKIPPED", chainLength = 0, attestationVersion = 0,
-                            keyMintVersion = 0, attestationSecLevel = "-", keyMintSecLevel = "-",
-                            deviceLocked = null, verifiedBootState = "-", verifiedBootKeyHex = "",
-                            verifiedBootHashHex = "", propVbmetaDigest = "", propVbmetaPubKeyDigest = "",
-                            osVersion = null, osPatchLevel = null, bootPatchLevel = null, vendorPatchLevel = null,
-                            hasModuleHash = false, derOrderValid = true,
-                        ) to emptyList()
-                        else -> KeyAttestationHoneyBadger.run(context)
-                    }
-                    val artFindings = if (isSingleNative || isBatch2Single || isAttSingle || isHmaSingle) {
-                        emptyList()
-                    } else {
-                        ZygiskArtHoneyBadger.run(context)
-                    }
-                    val hmaFindings = when {
-                        isHmaSingle -> HmaRemoteHoneyBadger.run(context, onlyCodes = probeTokens)
-                        isSingleNative || isBatch2Single || isAttSingle -> emptyList()
-                        else -> HmaRemoteHoneyBadger.run(context)
-                    }
-                    val batch2Findings = when {
-                        isBatch2Single -> Batch2IsolatedRunner.run(
-                            context = context,
-                            mainMountinfoLines = mainMiLines,
-                            mainRoMountLines = mainRoLines,
-                            mainRoMountHash = mainRoHash,
-                            runB2 = "B2" in probeTokens,
-                            runD1D2 = "D1" in probeTokens || "D2" in probeTokens || "B9" in probeTokens,
-                        )
-                        isSingleNative || isAttSingle || isHmaSingle -> emptyList()
-                        else -> Batch2IsolatedRunner.run(
-                            context = context,
-                            mainMountinfoLines = mainMiLines,
-                            mainRoMountLines = mainRoLines,
-                            mainRoMountHash = mainRoHash,
-                            runB2 = true,
-                            runD1D2 = true,
-                        )
-                    }
-                    val unified = UnifiedHoneyBadgerReport.combine(
-                        nativeJson = nativeJson,
-                        attestationTelemetry = attTel,
-                        attestationFindings = attFindings,
-                        artFindings = artFindings,
-                        timestampUtc = Instant.now().toString(),
-                        extraFindings = hmaFindings + batch2Findings,
-                    )
-                    runCatching {
-                        val outName = if (probeCsv.isNotEmpty()) {
-                            "probe_${probeCsv.replace(',', '_')}_raw.json"
-                        } else if (phaseMask != 0) {
-                            "phase_${phaseMask}_raw.json"
-                        } else {
-                            "latest_report.json"
-                        }
-                        File(context.filesDir, outName).writeText(unified.rawJson)
-                        if (outName == "latest_report.json") {
-                            File(context.filesDir, "latest_report.md").writeText(
-                                MarkdownReportFormatter.format(context, unified),
-                                Charsets.UTF_8,
-                            )
-                        }
-                        val domStr = unified.domains.joinToString(" ") {
-                            "${it.key}=${it.verdict}(T1=${it.tier1Hits},S=${it.score})"
-                        }
-                        Log.i(
-                            "Honeypot",
-                            "SCAN_DONE file=$outName overall=${unified.overallVerdict} T1=${unified.totalTier1Hits} " +
-                                "score=${unified.totalScore} $domStr uid=${unified.uid} pid=${unified.pid} " +
-                                "seccomp=${unified.seccompMode}/${unified.seccompFilters} " +
-                                "root=${attTel.rootClassification} locked=${attTel.deviceLocked} " +
-                                "vb=${attTel.verifiedBootState} erofs=${unified.erofsRedirectHits} " +
-                                "prioApp=${unified.prioAppVisible}/${unified.prioSysVisible}",
-                        )
-                    }
-                    unified
-                }
-                val dt = System.currentTimeMillis() - t0
-                scope.launch(Dispatchers.Main) {
-                    elapsedMs = dt
-                    result.onSuccess { report = it }
-                        .onFailure { errorMsg = it.message ?: "Scan failed" }
-                    isRunning = false
-                }
-            },
-            "hb-probe-worker",
-        ).start()
-    }
-
-    LaunchedEffect(externalTrigger) {
-        if (externalTrigger > 0) {
-            triggerScan(externalProbeCsv, externalPhaseMask, externalIncludeRaw)
-        }
-    }
-
-    val rep = report
     val visibleFindings = remember(rep, selectedFilter, anomaliesOnly) {
         if (rep == null) {
             emptyList()
@@ -462,7 +354,7 @@ private fun HoneypotApp(
                         modifier = Modifier
                             .padding(start = 12.dp, end = 6.dp)
                             .size(34.dp)
-                            .clip(MaterialShapes.Cookie9Sided.toShape())
+                            .clip(navIconShape)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -501,7 +393,6 @@ private fun HoneypotApp(
                     if (currentTab == AppTab.HOME && rep != null) {
                         FilledTonalIconButton(
                             onClick = { copyMarkdown(rep) },
-                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.ContentCopy,
@@ -509,10 +400,8 @@ private fun HoneypotApp(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                        Spacer(Modifier.size(6.dp))
                         FilledTonalIconButton(
                             onClick = { shareMarkdown(rep) },
-                            modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
                                 Icons.Rounded.Share,
@@ -520,7 +409,6 @@ private fun HoneypotApp(
                                 modifier = Modifier.size(18.dp),
                             )
                         }
-                        Spacer(Modifier.size(6.dp))
                     }
                     // Quick 1-tap Light/Dark switcher in TopAppBar (flips active visual theme immediately)
                     FilledTonalIconButton(
@@ -534,7 +422,7 @@ private fun HoneypotApp(
                             }
                             Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
                         },
-                        modifier = Modifier.padding(end = 8.dp).size(36.dp),
+                        modifier = Modifier.padding(end = 4.dp),
                     ) {
                         Icon(
                             imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
@@ -569,7 +457,12 @@ private fun HoneypotApp(
         floatingActionButton = {
             if (currentTab == AppTab.HOME) {
                 ExtendedFloatingActionButton(
-                    onClick = { if (!isRunning) triggerScan() },
+                    onClick = {
+                        if (!isRunning) {
+                            currentTab = AppTab.HOME
+                            viewModel.triggerScan()
+                        }
+                    },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     icon = {
@@ -605,14 +498,8 @@ private fun HoneypotApp(
                 themeMode = themeMode,
                 dynamicColor = dynamicColor,
                 updateState = updateState,
-                onCheckUpdate = {
-                    if (updateState !is UpdateCheckState.Checking) {
-                        updateState = UpdateCheckState.Checking
-                        scope.launch {
-                            updateState = UpdateChecker.check(BuildConfig.VERSION_CODE)
-                        }
-                    }
-                },
+                listState = settingsListState,
+                onCheckUpdate = { viewModel.checkUpdate() },
                 onThemeModeChange = onThemeModeChange,
                 onDynamicColorChange = onDynamicColorChange,
                 onOpenUrl = ::openUrl,
@@ -623,6 +510,7 @@ private fun HoneypotApp(
             )
         } else {
             LazyColumn(
+                state = homeListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -712,7 +600,7 @@ private fun HoneypotApp(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (anomalyCount > 0) {
+                                if (anomalyCount > 0 || anomaliesOnly) {
                                     FilterChip(
                                         selected = anomaliesOnly,
                                         onClick = { anomaliesOnly = !anomaliesOnly },

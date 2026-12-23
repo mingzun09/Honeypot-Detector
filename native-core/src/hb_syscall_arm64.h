@@ -41,12 +41,13 @@ static inline uint64_t hb_read_midr_el1(void) {
     return val;
 }
 
-/* ARMv8.3 XPACI in hint space (0xd50320ff -> NOP on ARMv8.0-v8.2, safe zero-SIGILL)
- * followed by stripping TBI/MTE high byte bits [63:56]. */
+/* ARMv8.3 XPACLRI in hint space (0xd50320ff -> NOP on ARMv8.0-v8.2, safe zero-SIGILL).
+ * XPACLRI operates strictly on x30 (LR), so bind ptr to x30 so Clang preserves LR
+ * and actually strips the PAC signature from ptr before stripping TBI/MTE bits [63:56]. */
 static inline uintptr_t hb_strip_code_ptr(uintptr_t ptr) {
-    register uintptr_t x0 __asm__("x0") = ptr;
-    __asm__ volatile(".inst 0xd50320ff" : "+r"(x0));
-    return x0 & 0x00FFFFFFFFFFFFFFULL;
+    register uintptr_t x30 __asm__("x30") = ptr;
+    __asm__ volatile(".inst 0xd50320ff" : "+r"(x30));
+    return x30 & 0x00FFFFFFFFFFFFFFULL;
 }
 
 static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
@@ -87,11 +88,17 @@ static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
 #ifndef __NR_close
 #define __NR_close       57
 #endif
+#ifndef __NR_pipe2
+#define __NR_pipe2       59
+#endif
 #ifndef __NR_getdents64
 #define __NR_getdents64  61
 #endif
 #ifndef __NR_read
 #define __NR_read        63
+#endif
+#ifndef __NR_write
+#define __NR_write       64
 #endif
 #ifndef __NR_pread64
 #define __NR_pread64     67
@@ -107,6 +114,9 @@ static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
 #endif
 #ifndef __NR_exit_group
 #define __NR_exit_group  94
+#endif
+#ifndef __NR_rt_sigaction
+#define __NR_rt_sigaction 134
 #endif
 #ifndef __NR_setpriority
 #define __NR_setpriority 140
