@@ -55,6 +55,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,9 +65,12 @@ import androidx.compose.ui.unit.sp
 import com.scdetector.app.AttestationTelemetry
 import com.scdetector.app.DomainSummary
 import com.scdetector.app.HoneyBadgerFinding
+import com.scdetector.app.R
 import com.scdetector.app.UnifiedHoneyBadgerReport
+import com.scdetector.app.ui.i18n.ProbeLocalizer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -158,12 +163,12 @@ fun ExpressiveScanningCard(modifier: Modifier = Modifier) {
             ContainedLoadingIndicator(modifier = Modifier.size(38.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "正在执行 6 阶段蜜獾探针流水线",
+                    text = stringResource(R.string.scanning_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "依次执行零污染快照、VFS、KeyMint 矩阵、Binder AIDL 与隔离进程探测…",
+                    text = stringResource(R.string.scanning_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                 )
@@ -204,12 +209,12 @@ fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
                 }
                 Column {
                     Text(
-                        text = "无 Root 蜜獾系统完整性研究",
+                        text = stringResource(R.string.intro_title),
                         style = MaterialTheme.typography.titleMediumEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "4 大技术域 · 26 组探针 · 6 阶段归拢/分段零污染流水线",
+                        text = stringResource(R.string.intro_subtitle),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -219,20 +224,20 @@ fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
             IntroPillarRow(
                 icon = Icons.Rounded.Key,
                 shape = MaterialShapes.SoftBurst.toShape(),
-                title = "TEE / KeyMint / Keystore2 (A1–A7)",
-                desc = "AttestKey 双引擎、Google 2016–2026 根与 AKI↔SKI、Tag 710–717 + Vulkan GPU、libbinder_ndk AIDL、StrongBox 槽位与持久哨兵。",
+                title = stringResource(R.string.intro_pillar_att_title),
+                desc = stringResource(R.string.intro_pillar_att_desc),
             )
             IntroPillarRow(
                 icon = Icons.Rounded.Memory,
                 shape = MaterialShapes.Clover4Leaf.toShape(),
-                title = "Zygisk / Bionic / HMA-OSS (B1–B8)",
-                desc = "RELRO CoW + ARMv9 BTI、无 UI 进程 Linker LIFO、atexit 回调、VMA↔Linker 闭环、全量 GOT/.text、Settings↔adbd 裂脑与锚点 UID。",
+                title = stringResource(R.string.intro_pillar_zygisk_title),
+                desc = stringResource(R.string.intro_pillar_zygisk_desc),
             )
             IntroPillarRow(
                 icon = Icons.Rounded.Security,
                 shape = MaterialShapes.Cookie7Sided.toShape(),
-                title = "VFS / 元模块与内核底座 (C1–C6 · D1–D5)",
-                desc = "EROFS statx/getdents64、子进程 mmap+W_OK、renameat2、STATX_MNT_ID_UNIQUE、AppZygote SELinux、property_info 差集与 [vdso]/__NR_truncate。",
+                title = stringResource(R.string.intro_pillar_ksu_title),
+                desc = stringResource(R.string.intro_pillar_ksu_desc),
             )
         }
     }
@@ -265,7 +270,11 @@ private fun IntroPillarRow(
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Text(desc, style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -310,9 +319,9 @@ fun ExpressiveHeroVerdictCard(
         else -> Icons.Rounded.GppBad
     }
     val heroTitle = when (report.overallVerdict) {
-        "CLEAN" -> "环境纯净 · 全域通过"
-        "SUSPICIOUS" -> "发现启发式异常信号"
-        else -> "检出 ${report.totalTier1Hits} 项硬不变量突破"
+        "CLEAN" -> stringResource(R.string.hero_clean)
+        "SUSPICIOUS" -> stringResource(R.string.hero_suspicious)
+        else -> stringResource(R.string.hero_detected_fmt, report.totalTier1Hits)
     }
 
     Surface(
@@ -358,7 +367,13 @@ fun ExpressiveHeroVerdictCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "风险 ${report.totalScore}/100 · UID ${report.uid} · Seccomp ${report.seccompMode}/${report.seccompFilters}",
+                        text = stringResource(
+                            R.string.hero_meta_fmt,
+                            report.totalScore,
+                            report.uid,
+                            report.seccompMode,
+                            report.seccompFilters,
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = onContainerColor.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -372,16 +387,20 @@ fun ExpressiveHeroVerdictCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StatusPill("T1: ${report.totalTier1Hits}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
-                StatusPill("探针: ${report.findings.size}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                StatusPill(
+                    stringResource(R.string.pill_probes_fmt, report.findings.size),
+                    onContainerColor.copy(alpha = 0.12f),
+                    onContainerColor,
+                    compact = true,
+                )
                 StatusPill("ELF: ${report.elfLibsChecked}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
                 StatusPill("RO: ${report.roFilesScanned}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
-                val secStr = if (elapsedMs >= 1000L) String.format("%.1fs", elapsedMs / 1000.0) else "${elapsedMs}ms"
+                val secStr = if (elapsedMs >= 1000L) String.format(Locale.US, "%.1fs", elapsedMs / 1000.0) else "${elapsedMs}ms"
                 StatusPill(secStr, onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
             }
 
             HorizontalDivider(color = onContainerColor.copy(alpha = 0.14f))
 
-            // 3-column compact domain tiles (saves ~45% vertical space vs 3 tall stacked rows)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -414,14 +433,14 @@ private fun DomainCompactTile(
         else -> Triple(cs.error, cs.onError, Icons.Rounded.BugReport)
     }
     val shortTitle = when (domain.key) {
-        "attestation" -> "证书链/TEE"
-        "zygisk" -> "Zygisk/ART"
-        "ksu" -> "KSU/内核"
+        "attestation" -> stringResource(R.string.domain_short_attestation)
+        "zygisk" -> stringResource(R.string.domain_short_zygisk)
+        "ksu" -> stringResource(R.string.domain_short_ksu)
         else -> domain.title
     }
     val badgeText = when (domain.verdict) {
-        "CLEAN" -> "通过"
-        "UNAVAILABLE" -> "跳过"
+        "CLEAN" -> stringResource(R.string.badge_clean)
+        "UNAVAILABLE" -> stringResource(R.string.badge_unavailable)
         "SUSPICIOUS" -> "S:${domain.score}"
         else -> "T1:${domain.tier1Hits}"
     }
@@ -512,7 +531,7 @@ fun ExpressiveAttestationCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "硬件密钥认证遥测",
+                        text = stringResource(R.string.att_card_title),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurface,
@@ -527,7 +546,7 @@ fun ExpressiveAttestationCard(
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = stringResource(if (expanded) R.string.cd_collapse else R.string.cd_expand),
                     tint = cs.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
@@ -538,26 +557,29 @@ fun ExpressiveAttestationCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 TelemetryPod(
-                    label = "安全级别",
+                    label = stringResource(R.string.att_pod_sec_level),
                     value = telemetry.attestationSecLevel,
                     sub = "v${telemetry.attestationVersion}/${telemetry.keyMintVersion}",
                     modifier = Modifier.weight(1f),
                 )
                 TelemetryPod(
-                    label = "启动校验",
+                    label = stringResource(R.string.att_pod_boot),
                     value = telemetry.verifiedBootState,
-                    sub = if (telemetry.deviceLocked == true) "Locked" else "Unlocked",
+                    sub = stringResource(if (telemetry.deviceLocked == true) R.string.att_locked else R.string.att_unlocked),
                     modifier = Modifier.weight(1f),
                 )
                 TelemetryPod(
-                    label = "密钥矩阵",
+                    label = stringResource(R.string.att_pod_matrix),
                     value = "${if (telemetry.teeEcOk) "EC" else "-"}·${if (telemetry.teeRsaOk) "RSA" else "-"}·${if (telemetry.strongBoxOk) "SB" else "-"}",
-                    sub = "${telemetry.chainLength}级 · DER ${if (telemetry.derOrderValid) "OK" else "ERR"}",
+                    sub = stringResource(
+                        R.string.att_chain_der_fmt,
+                        telemetry.chainLength,
+                        if (telemetry.derOrderValid) "OK" else "ERR",
+                    ),
                     modifier = Modifier.weight(1f),
                 )
             }
 
-            // Expanded section: NEVER truncate — show every single full hex hash & hardware property!
             AnimatedVisibility(visible = expanded) {
                 val rawBlock = buildString {
                     appendLine("Root       : ${telemetry.rootClassification}")
@@ -579,7 +601,7 @@ fun ExpressiveAttestationCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "完整 RootOfTrust 与内核指纹明细",
+                                text = stringResource(R.string.att_expanded_title),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = cs.primary,
@@ -591,7 +613,7 @@ fun ExpressiveAttestationCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "复制明细",
+                                    contentDescription = stringResource(R.string.cd_copy_details),
                                     tint = cs.primary,
                                     modifier = Modifier.size(15.dp),
                                 )
@@ -664,8 +686,8 @@ private fun TelemetryPod(
 private fun formatDurationLabel(durationUs: Long): String = when {
     durationUs <= 0L -> ""
     durationUs < 1000L -> "${durationUs}us"
-    durationUs < 1_000_000L -> String.format("%.1fms", durationUs / 1000.0)
-    else -> String.format("%.2fs", durationUs / 1_000_000.0)
+    durationUs < 1_000_000L -> String.format(Locale.US, "%.1fms", durationUs / 1000.0)
+    else -> String.format(Locale.US, "%.2fs", durationUs / 1_000_000.0)
 }
 
 private fun parseRawEvidenceRows(rawJson: String?): List<Pair<String, String>> {
@@ -701,6 +723,10 @@ fun ExpressiveFindingCard(
         mutableStateOf(finding.verdict == "DETECTED" || finding.verdict == "SUSPICIOUS")
     }
     val cs = MaterialTheme.colorScheme
+    val config = LocalConfiguration.current
+    val isZh = remember(config) { ProbeLocalizer.isChinese(config) }
+    val displayTitle = remember(finding.id, finding.title, isZh) { ProbeLocalizer.title(finding, isZh) }
+    val displaySummary = remember(finding.id, finding.summary, finding.verdict, isZh) { ProbeLocalizer.summary(finding, isZh) }
 
     val (cardBg, badgeBg, badgeFg, badgeShape, icon) = when (finding.verdict) {
         "DETECTED" -> Tuple5(
@@ -734,19 +760,32 @@ fun ExpressiveFindingCard(
     }
 
     val domainText = when {
-        finding.domain == "attestation" -> "证书链/TEE"
-        finding.domain.startsWith("zygisk_") -> "Zygisk/ART"
-        finding.domain.startsWith("ksu_") -> "KSU/内核"
+        finding.domain == "attestation" -> stringResource(R.string.domain_short_attestation)
+        finding.domain.startsWith("zygisk_") -> stringResource(R.string.domain_short_zygisk)
+        finding.domain.startsWith("ksu_") -> stringResource(R.string.domain_short_ksu)
         else -> finding.domain
     }
     val shortVerdict = when (finding.verdict) {
-        "CLEAN" -> "通过"
-        "UNAVAILABLE" -> "不可用"
-        "SUSPICIOUS" -> if (finding.score > 0) "疑 +${finding.score}" else "可疑"
-        else -> if (finding.score > 0) "命中 +${finding.score}" else "命中"
+        "CLEAN" -> stringResource(R.string.verdict_clean)
+        "UNAVAILABLE" -> stringResource(R.string.verdict_unavailable)
+        "SUSPICIOUS" -> if (finding.score > 0) {
+            stringResource(R.string.verdict_suspicious_score_fmt, finding.score)
+        } else {
+            stringResource(R.string.verdict_suspicious)
+        }
+        else -> if (finding.score > 0) {
+            stringResource(R.string.verdict_detected_score_fmt, finding.score)
+        } else {
+            stringResource(R.string.verdict_detected)
+        }
     }
     val durStr = formatDurationLabel(finding.durationUs)
     val rawRows = remember(finding.rawEvidence) { parseRawEvidenceRows(finding.rawEvidence) }
+    val rawFieldsLabel = if (rawRows.isNotEmpty()) {
+        stringResource(R.string.finding_fields_count_fmt, rawRows.size)
+    } else {
+        ""
+    }
 
     Surface(
         modifier = modifier
@@ -761,7 +800,6 @@ fun ExpressiveFindingCard(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Compact collapsed header (saves ~45% vertical space while keeping clear hierarchy)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -795,7 +833,7 @@ fun ExpressiveFindingCard(
                             )
                         }
                         Text(
-                            text = finding.title,
+                            text = displayTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = cs.onSurface,
@@ -806,7 +844,7 @@ fun ExpressiveFindingCard(
                     }
                     if (!expanded) {
                         Text(
-                            text = finding.summary,
+                            text = displaySummary,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                             color = cs.onSurfaceVariant,
                             maxLines = 1,
@@ -822,9 +860,9 @@ fun ExpressiveFindingCard(
                                 append(" · ")
                                 append(durStr)
                             }
-                            if (rawRows.isNotEmpty()) {
+                            if (rawFieldsLabel.isNotEmpty()) {
                                 append(" · ")
-                                append("${rawRows.size} 项取证字段")
+                                append(rawFieldsLabel)
                             }
                         }
                         Text(
@@ -852,20 +890,19 @@ fun ExpressiveFindingCard(
                     )
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (expanded) "收起" else "展开",
+                        contentDescription = stringResource(if (expanded) R.string.cd_collapse else R.string.cd_expand),
                         tint = cs.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
-            // Expanded Content: ZERO truncation! Show full summary, full metadata, full evidence & ALL raw fields!
             AnimatedVisibility(visible = expanded) {
                 val copyBundle = buildString {
                     appendLine("[${finding.code.ifEmpty { "-" }}] ${finding.id} (${finding.verdict}, T${finding.tier}, +${finding.score})")
-                    appendLine("Title    : ${finding.title}")
+                    appendLine("Title    : $displayTitle")
                     appendLine("Domain   : ${finding.domain} | Phase: P${finding.phase} | Isolation: ${finding.isolation}${if (durStr.isNotEmpty()) " | Time: $durStr" else ""}")
-                    appendLine("Summary  : ${finding.summary}")
+                    appendLine("Summary  : $displaySummary")
                     if (finding.evidence.isNotBlank()) {
                         appendLine("Evidence : ${finding.evidence}")
                     }
@@ -880,13 +917,12 @@ fun ExpressiveFindingCard(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // 1. Full metadata badges
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StatusPill(
-                            text = if (finding.tier == 1) "Tier 1 硬不变量" else "Tier 2 启发式",
+                            text = stringResource(if (finding.tier == 1) R.string.tier1_label else R.string.tier2_label),
                             containerColor = cs.surfaceContainerHigh,
                             contentColor = cs.onSurface,
                             compact = true,
@@ -913,7 +949,6 @@ fun ExpressiveFindingCard(
                         }
                     }
 
-                    // 2. Full untruncated summary + evidence + structured raw telemetry
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = cs.surfaceContainerHighest.copy(alpha = 0.78f),
@@ -929,7 +964,7 @@ fun ExpressiveFindingCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "完整取证明细 · ${finding.id}",
+                                    text = stringResource(R.string.finding_forensics_title_fmt, finding.id),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = cs.primary,
@@ -941,7 +976,7 @@ fun ExpressiveFindingCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
-                                        contentDescription = "复制完整取证",
+                                        contentDescription = stringResource(R.string.cd_copy_forensics),
                                         tint = cs.primary,
                                         modifier = Modifier.size(15.dp),
                                     )
@@ -950,27 +985,25 @@ fun ExpressiveFindingCard(
 
                             SelectionContainer {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    // Full summary (never ellipsized)
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = "结论摘要",
+                                            text = stringResource(R.string.section_summary),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = cs.onSurface,
                                         )
                                         Text(
-                                            text = finding.summary,
+                                            text = displaySummary,
                                             style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
                                             color = cs.onSurfaceVariant,
                                         )
                                     }
 
-                                    // Full evidence string (never ellipsized)
                                     if (finding.evidence.isNotBlank()) {
                                         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
-                                                text = "核心证据串",
+                                                text = stringResource(R.string.section_evidence),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = cs.onSurface,
@@ -987,12 +1020,11 @@ fun ExpressiveFindingCard(
                                         }
                                     }
 
-                                    // Full rawEvidence key-value telemetry (shows EVERY field collected, even on CLEAN!)
                                     if (rawRows.isNotEmpty()) {
                                         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
-                                                text = "原始采样字段 (${rawRows.size} 项)",
+                                                text = stringResource(R.string.section_raw_fields_fmt, rawRows.size),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = cs.onSurface,

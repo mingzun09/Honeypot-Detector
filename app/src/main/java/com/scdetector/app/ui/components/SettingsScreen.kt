@@ -26,9 +26,11 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -45,20 +48,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scdetector.app.BuildConfig
+import com.scdetector.app.R
 import com.scdetector.app.UnifiedHoneyBadgerReport
+import com.scdetector.app.ui.theme.ThemeMode
 
-const val REPO_URL = "https://github.com/mingzun09/HoneyBadger-Detector"
+private const val REPO_URL = "https://github.com/mingzun09/Honeypot-Detector"
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     report: UnifiedHoneyBadgerReport?,
+    themeMode: ThemeMode,
+    dynamicColor: Boolean,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopyText: (label: String, text: String, toast: String) -> Unit,
     onShareJson: (String) -> Unit,
@@ -66,9 +76,17 @@ fun SettingsScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val pageSizeKb = remember {
-        runCatching { (Os.sysconf(OsConstants._SC_PAGESIZE) / 1024L).toInt() }.getOrDefault(4)
+        runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) / 1024L }.getOrDefault(4L)
     }
     val abi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a" }
+
+    val themeLabels = mapOf(
+        ThemeMode.SYSTEM to stringResource(R.string.theme_system),
+        ThemeMode.LIGHT to stringResource(R.string.theme_light),
+        ThemeMode.DARK to stringResource(R.string.theme_dark),
+    )
+    val copiedRepoToast = stringResource(R.string.toast_copied_repo)
+    val copiedLicenseToast = stringResource(R.string.toast_copied_license)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -107,9 +125,11 @@ fun SettingsScreen(
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = "HoneyBadger Detector",
-                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                text = stringResource(R.string.settings_app_title),
+                                style = MaterialTheme.typography.titleMediumEmphasized,
                                 color = cs.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -141,15 +161,91 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        SettingsMiniPod("设备", "${Build.BRAND} ${Build.MODEL}", Modifier.weight(1.1f))
-                        SettingsMiniPod("系统", "A${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}", Modifier.weight(1f))
-                        SettingsMiniPod("页粒度", "${pageSizeKb} KB", Modifier.weight(0.6f))
+                        SettingsMiniPod(stringResource(R.string.settings_pod_device), "${Build.BRAND} ${Build.MODEL}", Modifier.weight(1.1f))
+                        SettingsMiniPod(stringResource(R.string.settings_pod_os), "A${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}", Modifier.weight(1f))
+                        SettingsMiniPod(stringResource(R.string.settings_pod_page), "${pageSizeKb} KB", Modifier.weight(0.6f))
                     }
                 }
             }
         }
 
-        // 2. Disclaimer Card (Gemini Neon attribution & research-only statement)
+        // 2. Compact Appearance (System / Light / Dark + Dynamic Color) & Language Card
+        item(key = "appearance") {
+            SettingsSectionCard(title = stringResource(R.string.settings_section_appearance)) {
+                ExpressiveSegmentedGroup(
+                    items = ThemeMode.entries,
+                    selected = themeMode,
+                    labelOf = { themeLabels[it] ?: it.key },
+                    onSelect = onThemeModeChange,
+                )
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { onDynamicColorChange(!dynamicColor) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_dynamic_color),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_dynamic_color_sub),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = dynamicColor,
+                            onCheckedChange = onDynamicColorChange,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_language_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_language_follow_sys),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Disclaimer Card (Gemini Neon attribution & research-only statement)
         item(key = "disclaimer") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -170,12 +266,12 @@ fun SettingsScreen(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "生成声明与免责说明",
+                            text = stringResource(R.string.settings_disclaimer_title),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "本项目代码、架构与文档由 Gemini Neon 生成，仅供 Android 安全机制、系统完整性校验原理与兼容性工程研究学习参考，不代表任何正式、商业或生产级检测能力，亦不构成对任何设备的安全背书。",
+                            text = stringResource(R.string.settings_disclaimer_body),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.5.sp),
                             color = cs.onTertiaryContainer.copy(alpha = 0.90f),
                         )
@@ -184,39 +280,39 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Project Introduction & Architecture Summary Card
+        // 4. Project Introduction & Architecture Summary Card
         item(key = "intro") {
-            SettingsSectionCard(title = "软件简介与架构") {
+            SettingsSectionCard(title = stringResource(R.string.settings_section_intro)) {
                 Text(
-                    text = "面向 Android 13–18（ARM64, 无 Root untrusted_app 沙盒, Seccomp=2）的确定性系统不变量研究框架。采用「6 阶段归拢式快照 + 分段式隔离挑衅」流水线，零路径黑名单、零高噪全局时间侧信道。",
+                    text = stringResource(R.string.settings_intro_body),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
                     color = cs.onSurfaceVariant,
                 )
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
-                SettingsKvRow("覆盖领域", "TEE/KeyMint · Zygisk/Bionic/HMA · VFS/元模块 · 内核/SELinux")
-                SettingsKvRow("执行架构", "Phase 0–2 归拢快照 + Phase 3–5 独立 fork() / :probe_b2 / AppZygote")
-                SettingsKvRow("兼容范围", "Android 13–18 (API 33–38) · GKI 5.10–6.18+ · 4KB/16KB 页 · ARMv8–v9")
-                SettingsKvRow("权限边界", "零 Root · 零特殊权限 · 仅公开 SDK/NDK 与系统合法接口")
+                SettingsKvRow(stringResource(R.string.settings_kv_domains), stringResource(R.string.settings_kv_domains_val))
+                SettingsKvRow(stringResource(R.string.settings_kv_arch), stringResource(R.string.settings_kv_arch_val))
+                SettingsKvRow(stringResource(R.string.settings_kv_compat), stringResource(R.string.settings_kv_compat_val))
+                SettingsKvRow(stringResource(R.string.settings_kv_sandbox), stringResource(R.string.settings_kv_sandbox_val))
             }
         }
 
-        // 4. Repository, Open-Source License & Data Sources Card
+        // 5. Repository, Open-Source License & Data Sources Card
         item(key = "repo_and_sources") {
-            SettingsSectionCard(title = "项目地址与开源信息") {
+            SettingsSectionCard(title = stringResource(R.string.settings_section_repo)) {
                 SettingsActionRow(
                     icon = Icons.Rounded.Code,
-                    title = "GitHub 仓库",
+                    title = stringResource(R.string.settings_repo_title),
                     subtitle = REPO_URL,
                     onClick = { onOpenUrl(REPO_URL) },
                     trailing = {
                         Row {
                             IconButton(
-                                onClick = { onCopyText("RepoURL", REPO_URL, "已复制项目地址") },
+                                onClick = { onCopyText("RepoURL", REPO_URL, copiedRepoToast) },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
-                                    contentDescription = "复制链接",
+                                    contentDescription = stringResource(R.string.cd_copy_link),
                                     tint = cs.primary,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -227,7 +323,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "打开仓库",
+                                    contentDescription = stringResource(R.string.cd_open_repo),
                                     tint = cs.primary,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -238,47 +334,51 @@ fun SettingsScreen(
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
                 SettingsActionRow(
                     icon = Icons.Rounded.Gavel,
-                    title = "开源协议",
+                    title = stringResource(R.string.settings_license_title),
                     subtitle = "MIT License",
-                    onClick = { onCopyText("License", "MIT License — $REPO_URL", "已复制协议信息") },
+                    onClick = { onCopyText("License", "MIT License — $REPO_URL", copiedLicenseToast) },
                 )
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
                 SettingsActionRow(
                     icon = Icons.Rounded.Description,
-                    title = "规范依据与数据来源",
-                    subtitle = "Google android/keyattestation (2016–2026 roots.json) · AOSP Bionic/Keystore2/SEPolicy · Linux 5.10–6.18+ · 开源社区误报基线（详见 docs/REFERENCES_AND_SOURCES.md）",
+                    title = stringResource(R.string.settings_sources_title),
+                    subtitle = stringResource(R.string.settings_sources_sub),
                     onClick = { onOpenUrl("$REPO_URL/blob/main/docs/REFERENCES_AND_SOURCES.md") },
                 )
             }
         }
 
-        // 5. Runtime Diagnostics & Latest Report Export Card
+        // 6. Runtime Diagnostics & Latest Report Export Card
         item(key = "runtime_diag") {
-            SettingsSectionCard(title = "运行态信息与报告导出") {
+            SettingsSectionCard(title = stringResource(R.string.settings_section_runtime)) {
                 if (report != null) {
-                    SettingsKvRow("最近判定", "${report.overallVerdict} (T1=${report.totalTier1Hits}, Score=${report.totalScore}/100)")
-                    SettingsKvRow("进程沙盒", "PID ${report.pid} · UID ${report.uid} · Seccomp ${report.seccompMode}/${report.seccompFilters}")
-                    SettingsKvRow("SELinux 域", report.selinuxCtx.ifBlank { "-" })
-                    SettingsKvRow("内核版本", report.unameRelease.ifBlank { "-" })
-                    SettingsKvRow("探针数量", "${report.findings.size} 项（JSON ${report.rawJson.length} B）")
+                    val copiedJsonToast = stringResource(R.string.toast_copied_json_fmt, report.rawJson.length)
+                    SettingsKvRow(
+                        stringResource(R.string.settings_kv_verdict),
+                        "${report.overallVerdict} (T1=${report.totalTier1Hits}, Score=${report.totalScore}/100)",
+                    )
+                    SettingsKvRow(
+                        stringResource(R.string.settings_kv_sandbox_proc),
+                        "PID ${report.pid} · UID ${report.uid} · Seccomp ${report.seccompMode}/${report.seccompFilters}",
+                    )
+                    SettingsKvRow(stringResource(R.string.settings_kv_selinux), report.selinuxCtx.ifBlank { "-" })
+                    SettingsKvRow(stringResource(R.string.settings_kv_kernel), report.unameRelease.ifBlank { "-" })
+                    SettingsKvRow(
+                        stringResource(R.string.settings_kv_probes),
+                        stringResource(R.string.settings_probes_count_fmt, report.findings.size, report.rawJson.length),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
-                            onClick = {
-                                onCopyText(
-                                    "HoneyBadgerReport",
-                                    report.rawJson,
-                                    "已复制完整 JSON (${report.rawJson.length} B)",
-                                )
-                            },
+                            onClick = { onCopyText("HoneypotReport", report.rawJson, copiedJsonToast) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(vertical = 8.dp),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("复制完整 JSON", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.btn_copy_full_json), style = MaterialTheme.typography.labelMedium)
                         }
                         FilledTonalButton(
                             onClick = { onShareJson(report.rawJson) },
@@ -287,7 +387,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("分享报告", style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.btn_share_report), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 } else {
@@ -302,7 +402,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "尚未执行本次探测；在「检测」页点击「开始探测」后将在此显示完整沙盒与导出选项。",
+                            text = stringResource(R.string.settings_no_scan_yet),
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )

@@ -1,10 +1,10 @@
-# HoneyBadger Detector (`v2.0.0`)
+# Honeypot Detector (`v2.0.0`)
 
 > **重要免责与来源声明**
 >
 > **本项目代码、架构设计与技术文档均由 Gemini Neon 生成，仅供 Android 系统安全机制、完整性校验原理与兼容性工程研究学习参考，不代表任何正式、商业或生产级别的检测能力，亦不构成对任何设备、系统或应用运行环境的安全背书。** 请勿将本项目直接用于生产风控、合规认证或任何违反当地法律法规与平台协议的用途。
 
-面向 **Android 13–18（API 33–38, ARM64, `u:r:untrusted_app_*`, `Seccomp=2`）** 无 Root、零特权权限沙盒的开源系统完整性研究框架（包含 ARM64 原生探测核心 `native-core`、独立 CLI `hb_cli` 与 Material 3 Expressive 风格 Android 应用）。
+面向 **Android 13–18（API 33–38, ARM64, `u:r:untrusted_app_*`, `Seccomp=2`）** 无 Root、零特权权限沙盒的开源**蜜罐探针（Honeypot Probe）**系统完整性研究框架（包含 ARM64 原生探测核心 `native-core`、独立 CLI `hb_cli` 与 Material 3 Expressive 双语自适应深浅色 Android 应用）。
 
 本项目围绕 **「确定性系统/内核/密码学不变量」** 展开研究，避免依赖脆弱的文件名/包名黑名单与高噪声全局计时微基准，重点探索在普通 `untrusted_app` 沙盒边界内，如何通过 **「归拢式静态快照 + 分段式隔离挑衅」** 架构降低自污染与跨机型/跨厂商误报。
 

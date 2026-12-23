@@ -4,15 +4,19 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -51,6 +57,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -75,6 +83,8 @@ import com.scdetector.app.ui.components.ExpressiveScanningCard
 import com.scdetector.app.ui.components.ExpressiveSegmentedGroup
 import com.scdetector.app.ui.components.SettingsScreen
 import com.scdetector.app.ui.theme.HoneyBadgerExpressiveTheme
+import com.scdetector.app.ui.theme.ThemeMode
+import com.scdetector.app.ui.theme.ThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -86,11 +96,16 @@ class MainActivity : ComponentActivity() {
     private val externalPhaseMask = mutableIntStateOf(0)
     private val externalIncludeRaw = mutableStateOf(true)
     private val externalTab = mutableStateOf("")
+    private val externalThemeOverride = mutableStateOf("")
 
     private fun consumeIntent(intent: Intent?) {
         val tab = intent?.getStringExtra("tab")
         if (!tab.isNullOrBlank()) {
             externalTab.value = tab.lowercase()
+        }
+        val theme = intent?.getStringExtra("theme")
+        if (!theme.isNullOrBlank()) {
+            externalThemeOverride.value = theme.lowercase()
         }
         if (intent?.getBooleanExtra("auto_run", false) == true) {
             externalProbeCsv.value = intent.getStringExtra("probe") ?: ""
@@ -106,8 +121,54 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         consumeIntent(intent)
         setContent {
-            HoneyBadgerExpressiveTheme {
-                HoneyBadgerApp(
+            var themeMode by remember { mutableStateOf(ThemePreferences.loadThemeMode(this)) }
+            var dynamicColor by remember { mutableStateOf(ThemePreferences.loadDynamicColor(this)) }
+
+            val extTheme = externalThemeOverride.value
+            LaunchedEffect(extTheme) {
+                if (extTheme.isNotEmpty()) {
+                    val parsed = ThemeMode.fromKey(extTheme)
+                    themeMode = parsed
+                    ThemePreferences.saveThemeMode(this@MainActivity, parsed)
+                }
+            }
+
+            val isDark = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            DisposableEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT,
+                        AndroidColor.TRANSPARENT,
+                    ) { isDark },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        AndroidColor.TRANSPARENT,
+                        AndroidColor.TRANSPARENT,
+                    ) { isDark },
+                )
+                onDispose {}
+            }
+
+            HoneyBadgerExpressiveTheme(
+                darkTheme = isDark,
+                dynamicColor = dynamicColor,
+            ) {
+                HoneypotApp(
+                    themeMode = themeMode,
+                    isDark = isDark,
+                    dynamicColor = dynamicColor,
+                    onThemeModeChange = { next ->
+                        themeMode = next
+                        ThemePreferences.saveThemeMode(this@MainActivity, next)
+                    },
+                    onDynamicColorChange = { enabled ->
+                        dynamicColor = enabled
+                        ThemePreferences.saveDynamicColor(this@MainActivity, enabled)
+                    },
                     externalTrigger = externalScanTrigger.intValue,
                     externalProbeCsv = externalProbeCsv.value,
                     externalPhaseMask = externalPhaseMask.intValue,
@@ -125,16 +186,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class AppTab(val label: String) {
-    HOME("检测"),
-    SETTINGS("设置"),
+private enum class AppTab(@StringRes val labelRes: Int) {
+    HOME(R.string.nav_home),
+    SETTINGS(R.string.nav_settings),
 }
 
-private enum class DomainFilter(val key: String, val label: String) {
-    ALL("all", "全部"),
-    ATTESTATION("attestation", "证书链"),
-    ZYGISK("zygisk", "Zygisk"),
-    KSU("ksu", "KSU"),
+private enum class DomainFilter(val key: String, @StringRes val labelRes: Int) {
+    ALL("all", R.string.filter_all),
+    ATTESTATION("attestation", R.string.filter_attestation),
+    ZYGISK("zygisk", R.string.filter_zygisk),
+    KSU("ksu", R.string.filter_ksu),
 }
 
 private fun verdictRank(verdict: String): Int = when (verdict) {
@@ -146,7 +207,12 @@ private fun verdictRank(verdict: String): Int = when (verdict) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun HoneyBadgerApp(
+private fun HoneypotApp(
+    themeMode: ThemeMode,
+    isDark: Boolean,
+    dynamicColor: Boolean,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
     externalTrigger: Int,
     externalProbeCsv: String,
     externalPhaseMask: Int,
@@ -183,17 +249,17 @@ private fun HoneyBadgerApp(
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             context.startActivity(intent)
         }.onFailure {
-            copyText("URL", url, "未找到浏览器，已复制链接")
+            copyText("URL", url, context.getString(R.string.toast_no_browser_copied))
         }
     }
 
     fun shareJson(json: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "HoneyBadger Report - ${Build.MODEL}")
+            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subject_fmt, Build.MODEL))
             putExtra(Intent.EXTRA_TEXT, json)
         }
-        context.startActivity(Intent.createChooser(intent, "分享蜜獾检测 JSON 报告"))
+        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_chooser_title)))
     }
 
     fun triggerScan(probeCsv: String = "", phaseMask: Int = 0, includeRaw: Boolean = true) {
@@ -280,7 +346,7 @@ private fun HoneyBadgerApp(
                             "${it.key}=${it.verdict}(T1=${it.tier1Hits},S=${it.score})"
                         }
                         Log.i(
-                            "HoneyBadger",
+                            "Honeypot",
                             "SCAN_DONE file=$outName overall=${unified.overallVerdict} T1=${unified.totalTier1Hits} " +
                                 "score=${unified.totalScore} $domStr uid=${unified.uid} pid=${unified.pid} " +
                                 "seccomp=${unified.seccompMode}/${unified.seccompFilters} " +
@@ -361,7 +427,9 @@ private fun HoneyBadgerApp(
                 title = {
                     Column {
                         Text(
-                            text = if (currentTab == AppTab.HOME) "HoneyBadger" else "设置与关于",
+                            text = stringResource(
+                                if (currentTab == AppTab.HOME) R.string.top_bar_home_title else R.string.top_bar_settings_title,
+                            ),
                             style = MaterialTheme.typography.titleMediumEmphasized,
                         )
                         Text(
@@ -376,22 +444,51 @@ private fun HoneyBadgerApp(
                         FilledTonalIconButton(
                             onClick = {
                                 copyText(
-                                    "HoneyBadgerReport",
+                                    "HoneypotReport",
                                     rep.rawJson,
-                                    "已复制完整 JSON 报告 (${rep.rawJson.length} B)",
+                                    context.getString(R.string.toast_copied_json_fmt, rep.rawJson.length),
                                 )
                             },
                             modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制 JSON", modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = stringResource(R.string.cd_copy_json),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                         Spacer(Modifier.size(6.dp))
                         FilledTonalIconButton(
                             onClick = { shareJson(rep.rawJson) },
-                            modifier = Modifier.padding(end = 8.dp).size(36.dp),
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(Icons.Rounded.Share, contentDescription = "分享 JSON", modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.cd_share_json),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
+                        Spacer(Modifier.size(6.dp))
+                    }
+                    // Quick 1-tap Light/Dark switcher in TopAppBar (flips active visual theme immediately)
+                    FilledTonalIconButton(
+                        onClick = {
+                            val next = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK
+                            onThemeModeChange(next)
+                            val msgRes = if (next == ThemeMode.DARK) {
+                                R.string.toast_theme_switched_dark
+                            } else {
+                                R.string.toast_theme_switched_light
+                            }
+                            Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.padding(end = 8.dp).size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                            contentDescription = stringResource(R.string.cd_toggle_theme),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 },
             )
@@ -401,17 +498,19 @@ private fun HoneyBadgerApp(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 2.dp,
             ) {
+                val homeLabel = stringResource(AppTab.HOME.labelRes)
+                val settingsLabel = stringResource(AppTab.SETTINGS.labelRes)
                 NavigationBarItem(
                     selected = currentTab == AppTab.HOME,
                     onClick = { currentTab = AppTab.HOME },
-                    icon = { Icon(Icons.Rounded.Shield, contentDescription = "检测") },
-                    label = { Text(AppTab.HOME.label, style = MaterialTheme.typography.labelMedium) },
+                    icon = { Icon(Icons.Rounded.Shield, contentDescription = homeLabel) },
+                    label = { Text(homeLabel, style = MaterialTheme.typography.labelMedium) },
                 )
                 NavigationBarItem(
                     selected = currentTab == AppTab.SETTINGS,
                     onClick = { currentTab = AppTab.SETTINGS },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "设置") },
-                    label = { Text(AppTab.SETTINGS.label, style = MaterialTheme.typography.labelMedium) },
+                    icon = { Icon(Icons.Rounded.Settings, contentDescription = settingsLabel) },
+                    label = { Text(settingsLabel, style = MaterialTheme.typography.labelMedium) },
                 )
             }
         },
@@ -434,7 +533,13 @@ private fun HoneyBadgerApp(
                     },
                     text = {
                         Text(
-                            text = if (isRunning) "探测中…" else if (rep == null) "开始探测" else "重新探测",
+                            text = stringResource(
+                                when {
+                                    isRunning -> R.string.fab_scanning
+                                    rep == null -> R.string.fab_start
+                                    else -> R.string.fab_rescan
+                                },
+                            ),
                             style = MaterialTheme.typography.labelLargeEmphasized,
                         )
                     },
@@ -445,6 +550,10 @@ private fun HoneyBadgerApp(
         if (currentTab == AppTab.SETTINGS) {
             SettingsScreen(
                 report = rep,
+                themeMode = themeMode,
+                dynamicColor = dynamicColor,
+                onThemeModeChange = onThemeModeChange,
+                onDynamicColorChange = onDynamicColorChange,
                 onOpenUrl = ::openUrl,
                 onCopyText = ::copyText,
                 onShareJson = ::shareJson,
@@ -470,7 +579,7 @@ private fun HoneyBadgerApp(
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                         ) {
                             Text(
-                                text = "执行异常：$errorMsg",
+                                text = stringResource(R.string.error_execution_fmt, errorMsg ?: ""),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier.padding(12.dp),
                             )
@@ -503,19 +612,28 @@ private fun HoneyBadgerApp(
                             telemetry = rep.attestationTelemetry,
                             kernelRelease = rep.unameRelease,
                             onCopyTelemetry = { text ->
-                                copyText("AttestationTelemetry", text, "已复制硬件认证遥测明细")
+                                copyText(
+                                    "AttestationTelemetry",
+                                    text,
+                                    context.getString(R.string.toast_copied_telemetry),
+                                )
                             },
                         )
                     }
 
                     item(key = "filter_bar") {
+                        val allCountLabel = stringResource(R.string.filter_all_count_fmt, rep.findings.size)
+                        val filterLabels = mapOf(
+                            DomainFilter.ALL to allCountLabel,
+                            DomainFilter.ATTESTATION to stringResource(DomainFilter.ATTESTATION.labelRes),
+                            DomainFilter.ZYGISK to stringResource(DomainFilter.ZYGISK.labelRes),
+                            DomainFilter.KSU to stringResource(DomainFilter.KSU.labelRes),
+                        )
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             ExpressiveSegmentedGroup(
                                 items = DomainFilter.entries,
                                 selected = selectedFilter,
-                                labelOf = { f ->
-                                    if (f == DomainFilter.ALL) "全部(${rep.findings.size})" else f.label
-                                },
+                                labelOf = { f -> filterLabels[f] ?: f.key },
                                 onSelect = { selectedFilter = it },
                             )
 
@@ -527,7 +645,7 @@ private fun HoneyBadgerApp(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "探针明细 (${visibleFindings.size}) · 点击展开完整取证",
+                                    text = stringResource(R.string.findings_header_fmt, visibleFindings.size),
                                     style = MaterialTheme.typography.labelLargeEmphasized,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f),
@@ -538,7 +656,7 @@ private fun HoneyBadgerApp(
                                         onClick = { anomaliesOnly = !anomaliesOnly },
                                         label = {
                                             Text(
-                                                text = "仅异常($anomalyCount)",
+                                                text = stringResource(R.string.filter_anomalies_only_fmt, anomalyCount),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
@@ -557,7 +675,7 @@ private fun HoneyBadgerApp(
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                             ) {
                                 Text(
-                                    text = "当前筛选条件下无异常项。",
+                                    text = stringResource(R.string.empty_filter_msg),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(16.dp),
@@ -569,7 +687,11 @@ private fun HoneyBadgerApp(
                             ExpressiveFindingCard(
                                 finding = finding,
                                 onCopyEvidence = { ev ->
-                                    copyText("HoneyBadgerEvidence", ev, "已复制 ${finding.id} 完整取证")
+                                    copyText(
+                                        "HoneypotEvidence",
+                                        ev,
+                                        context.getString(R.string.toast_copied_evidence_fmt, finding.id),
+                                    )
                                 },
                             )
                         }

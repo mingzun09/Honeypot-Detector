@@ -28,7 +28,7 @@ static const char *isostr(hb_iso_mode_t m) {
 
 static void print_report(const hb_native_report_t *rep, int show_raw) {
     printf("====================================================================================================\n");
-    printf("HONEY BADGER v2.0 (Native Core — Consolidated + Segmented Pipeline, Android 13-18)\n");
+    printf("HONEYPOT DETECTOR v2.0 (Native Core — Consolidated + Segmented Pipeline, Android 13-18)\n");
     printf("====================================================================================================\n");
     printf("PID=%d PPID=%d UID=%d(user=%d) Seccomp=%d(filters=%d) TracerPid=%d Page=%zu Kernel=%d.%d\n",
            rep->pid, rep->ppid, rep->uid, rep->user_id, rep->seccomp_mode, rep->seccomp_filters,

@@ -1,4 +1,127 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HoneyBadger Detector</string>
+    <string name="app_name">Honeypot Detector</string>
+    <string name="top_bar_home_title">Honeypot</string>
+    <string name="top_bar_settings_title">Settings &amp; About</string>
+    <string name="nav_home">Detect</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_copy_json">Copy JSON</string>
+    <string name="cd_share_json">Share JSON</string>
+    <string name="cd_toggle_theme">Toggle light or dark theme</string>
+    <string name="cd_expand">Expand</string>
+    <string name="cd_collapse">Collapse</string>
+
+    <string name="fab_scanning">Scanning…</string>
+    <string name="fab_start">Start Scan</string>
+    <string name="fab_rescan">Rescan</string>
+    <string name="error_execution_fmt">Execution error: %1$s</string>
+
+    <string name="toast_copied_json_fmt">Copied full JSON report (%1$d B)</string>
+    <string name="toast_copied_telemetry">Copied hardware attestation telemetry</string>
+    <string name="toast_copied_evidence_fmt">Copied full forensics for %1$s</string>
+    <string name="toast_no_browser_copied">No browser found; link copied</string>
+    <string name="toast_copied_repo">Repository URL copied</string>
+    <string name="toast_copied_license">License info copied</string>
+    <string name="toast_theme_switched_light">Switched to Light theme</string>
+    <string name="toast_theme_switched_dark">Switched to Dark theme</string>
+    <string name="share_subject_fmt">Honeypot Detector Report - %1$s</string>
+    <string name="share_chooser_title">Share Honeypot JSON Report</string>
+
+    <string name="filter_all">All</string>
+    <string name="filter_all_count_fmt">All (%1$d)</string>
+    <string name="filter_attestation">Attest</string>
+    <string name="filter_zygisk">Zygisk</string>
+    <string name="filter_ksu">KSU</string>
+    <string name="findings_header_fmt">Probes (%1$d) · Tap for full forensics</string>
+    <string name="filter_anomalies_only_fmt">Alerts (%1$d)</string>
+    <string name="empty_filter_msg">No anomalies match the current filter.</string>
+
+    <string name="scanning_title">Running 6-Phase Honeypot Probe Pipeline</string>
+    <string name="scanning_subtitle">Executing zero-pollution snapshots, VFS, KeyMint matrix, Binder AIDL, and isolated process probes…</string>
+    <string name="intro_title">Non-Root Honeypot Integrity Research</string>
+    <string name="intro_subtitle">4 Domains · 26 Probe Groups · 6-Phase Zero-Pollution Pipeline</string>
+    <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A7)</string>
+    <string name="intro_pillar_att_desc">AttestKey dual-engine check, Google 2016–2026 roots &amp; AKI↔SKI, Tag 710–717 + Vulkan GPU, libbinder_ndk AIDL, StrongBox slots &amp; sentinel key.</string>
+    <string name="intro_pillar_zygisk_title">Zygisk / Bionic / HMA-OSS (B1–B8)</string>
+    <string name="intro_pillar_zygisk_desc">RELRO CoW + ARMv9 BTI, UI-less Linker LIFO, atexit table, VMA↔Linker closure, full GOT/.text, Settings↔adbd split-brain &amp; anchor UIDs.</string>
+    <string name="intro_pillar_ksu_title">VFS / Meta-Modules &amp; Kernel Base (C1–C6 · D1–D5)</string>
+    <string name="intro_pillar_ksu_desc">EROFS statx/getdents64, child-process mmap+W_OK, renameat2, STATX_MNT_ID_UNIQUE, AppZygote SELinux, property_info diff &amp; [vdso]/__NR_truncate.</string>
+
+    <string name="hero_clean">Clean · All Domains Passed</string>
+    <string name="hero_suspicious">Heuristic Anomalies Found</string>
+    <string name="hero_detected_fmt">%1$d Hard Invariant Break(s)</string>
+    <string name="hero_meta_fmt">Risk %1$d/100 · UID %2$d · Seccomp %3$d/%4$d</string>
+    <string name="pill_probes_fmt">Probes: %1$d</string>
+    <string name="domain_short_attestation">Attest/TEE</string>
+    <string name="domain_short_zygisk">Zygisk/ART</string>
+    <string name="domain_short_ksu">KSU/Kernel</string>
+    <string name="badge_clean">PASS</string>
+    <string name="badge_unavailable">SKIP</string>
+
+    <string name="att_card_title">Hardware Key Attestation Telemetry</string>
+    <string name="att_pod_sec_level">Security</string>
+    <string name="att_pod_boot">Verified Boot</string>
+    <string name="att_pod_matrix">Key Matrix</string>
+    <string name="att_locked">Locked</string>
+    <string name="att_unlocked">Unlocked</string>
+    <string name="att_chain_der_fmt">%1$dL · DER %2$s</string>
+    <string name="att_expanded_title">Full RootOfTrust &amp; Kernel Fingerprints</string>
+    <string name="cd_copy_details">Copy details</string>
+
+    <string name="verdict_clean">PASS</string>
+    <string name="verdict_unavailable">N/A</string>
+    <string name="verdict_suspicious">WARN</string>
+    <string name="verdict_suspicious_score_fmt">WARN +%1$d</string>
+    <string name="verdict_detected">HIT</string>
+    <string name="verdict_detected_score_fmt">HIT +%1$d</string>
+    <string name="finding_fields_count_fmt">%1$d raw fields</string>
+    <string name="tier1_label">Tier 1 Hard Invariant</string>
+    <string name="tier2_label">Tier 2 Heuristic</string>
+    <string name="finding_forensics_title_fmt">Full Forensics · %1$s</string>
+    <string name="cd_copy_forensics">Copy full forensics</string>
+    <string name="section_summary">Conclusion Summary</string>
+    <string name="section_evidence">Core Evidence</string>
+    <string name="section_raw_fields_fmt">Raw Telemetry Fields (%1$d)</string>
+
+    <string name="settings_app_title">Honeypot Detector</string>
+    <string name="settings_pod_device">Device</string>
+    <string name="settings_pod_os">OS</string>
+    <string name="settings_pod_page">Page Size</string>
+    <string name="settings_section_appearance">Appearance &amp; Language</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_dynamic_color">Dynamic Color (Material You)</string>
+    <string name="settings_dynamic_color_sub">Adapt color palette from system wallpaper</string>
+    <string name="settings_language_label">Language</string>
+    <string name="settings_language_follow_sys">Follows system (English / 简体中文)</string>
+    <string name="settings_disclaimer_title">Attribution &amp; Research Disclaimer</string>
+    <string name="settings_disclaimer_body">This project\'s code, architecture, and documentation were generated by Gemini Neon for Android security mechanism and system integrity research only. It does not represent formal, commercial, or production-grade detection capability, nor security endorsement of any device.</string>
+    <string name="settings_section_intro">Overview &amp; Architecture</string>
+    <string name="settings_intro_body">Deterministic system-invariant honeypot research framework for Android 13–18 (ARM64, non-root untrusted_app sandbox, Seccomp=2). Uses a 6-phase consolidated snapshot + segmented isolated probe pipeline with zero path blacklists and zero noisy global timing side-channels.</string>
+    <string name="settings_kv_domains">Coverage</string>
+    <string name="settings_kv_domains_val">TEE/KeyMint · Zygisk/Bionic/HMA · VFS/Meta-Modules · Kernel/SELinux</string>
+    <string name="settings_kv_arch">Pipeline</string>
+    <string name="settings_kv_arch_val">Phase 0–2 consolidated snapshots + Phase 3–5 isolated fork() / :probe_b2 / AppZygote</string>
+    <string name="settings_kv_compat">Compatibility</string>
+    <string name="settings_kv_compat_val">Android 13–18 (API 33–38) · GKI 5.10–6.18+ · 4KB/16KB pages · ARMv8–v9</string>
+    <string name="settings_kv_sandbox">Boundary</string>
+    <string name="settings_kv_sandbox_val">Zero Root · Zero special permissions · Public SDK/NDK &amp; sanctioned system interfaces only</string>
+    <string name="settings_section_repo">Repository &amp; Open-Source Info</string>
+    <string name="settings_repo_title">GitHub Repository</string>
+    <string name="cd_copy_link">Copy link</string>
+    <string name="cd_open_repo">Open repository</string>
+    <string name="settings_license_title">Open-Source License</string>
+    <string name="settings_sources_title">Specifications &amp; Data Sources</string>
+    <string name="settings_sources_sub">Google android/keyattestation (2016–2026 roots.json) · AOSP Bionic/Keystore2/SEPolicy · Linux 5.10–6.18+ · Open-source FP baselines (see docs/REFERENCES_AND_SOURCES.md)</string>
+    <string name="settings_section_runtime">Runtime Diagnostics &amp; Export</string>
+    <string name="settings_kv_verdict">Last Verdict</string>
+    <string name="settings_kv_sandbox_proc">Sandbox</string>
+    <string name="settings_kv_selinux">SELinux</string>
+    <string name="settings_kv_kernel">Kernel</string>
+    <string name="settings_kv_probes">Probes</string>
+    <string name="settings_probes_count_fmt">%1$d probes (JSON %2$d B)</string>
+    <string name="btn_copy_full_json">Copy Full JSON</string>
+    <string name="btn_share_report">Share Report</string>
+    <string name="settings_no_scan_yet">No scan run in this session yet. Tap \"Start Scan\" on the Detect tab to inspect sandbox telemetry and export JSON.</string>
 </resources>

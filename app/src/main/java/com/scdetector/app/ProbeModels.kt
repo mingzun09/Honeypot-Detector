@@ -136,15 +136,15 @@ data class UnifiedHoneyBadgerReport(
                 val detNames = list.filter { it.verdict == "DETECTED" }.map { it.id }
                 val suspNames = list.filter { it.verdict == "SUSPICIOUS" }.map { it.id }
                 val summary = when (verdict) {
-                    "DETECTED" -> "检出异常 (T1=$t1, 分值=$score/100): ${detNames.ifEmpty { suspNames }.joinToString(", ")}"
-                    "SUSPICIOUS" -> "存在启发式异常 (分值=$score/100): ${suspNames.joinToString(", ")}"
-                    "UNAVAILABLE" -> "当前环境不可用"
-                    else -> "全部 ${list.size} 项不变量校验通过"
+                    "DETECTED" -> "Anomaly detected (T1=$t1, Score=$score/100): ${detNames.ifEmpty { suspNames }.joinToString(", ")}"
+                    "SUSPICIOUS" -> "Heuristic anomaly (Score=$score/100): ${suspNames.joinToString(", ")}"
+                    "UNAVAILABLE" -> "Unavailable in current environment"
+                    else -> "All ${list.size} invariant checks passed"
                 }
                 return DomainSummary(key, title, verdict, t1, score, summary)
             }
 
-            val attDomain = rollup("attestation", "证书链 / TEE (TS · Teesim · OMK)", attestationFindings)
+            val attDomain = rollup("attestation", "Attestation / TEE (TS · Teesim · OMK)", attestationFindings)
             val zygDomain = rollup(
                 "zygisk",
                 "Zygisk / ART (ReZygisk · LSPosed)",
@@ -152,7 +152,7 @@ data class UnifiedHoneyBadgerReport(
             )
             val ksuDomain = rollup(
                 "ksu",
-                "KSU / 内核 VFS (SukiSU · NoMount)",
+                "KSU / Kernel VFS (SukiSU · NoMount)",
                 combinedNativeAndExtra.filter { it.domain.startsWith("ksu_") },
             )
 
@@ -169,7 +169,7 @@ data class UnifiedHoneyBadgerReport(
                     "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
                 "SUSPICIOUS" -> "SUSPICIOUS | Score=$totalScore/100 | " +
                     "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
-                else -> "CLEAN | 证书链/TEE、Zygisk/ART 与 KSU/VFS 全部蜜獾探针通过"
+                else -> "CLEAN | All Attestation/TEE, Zygisk/ART & KSU/VFS honeypot probes passed"
             }
 
             val unifiedJson = JSONObject().apply {
