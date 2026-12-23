@@ -1,0 +1,99 @@
+# HoneyBadger v2.0 架构设计、探针原理与兼容性详解
+
+> **声明**：本项目及其全部设计文档与实现均由 **Gemini Neon** 生成，**仅供参考与安全研究学习，不代表任何检测能力**。
+
+---
+
+## 一、自污染分析与 6 阶段执行流水线
+
+在无 Root `untrusted_app` 沙盒中，多个探针如果无序混跑，会产生严重的**自污染（Self-Pollution）**，例如：
+1. 先执行 `fork()` 或磁盘 `.so` `mmap(PROT_READ)`，会扰动父进程页表、`smaps` CoW 计数与 VMA 布局，进而污染后续 `B1`/`B4` 内存审计；
+2. 主进程内主动 `dlopen()` 会永久改变 `solist`、`[anon:linker_alloc]` 空闲链表与脏页，且在带 UI 进程中 Compose/Skia/Vulkan 会提前消耗 Linker 槽位；
+3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
+4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
+
+因此 `v2.0.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) 中强制实施以下拓扑序：
+
+| 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
+| :--- | :--- | :--- | :--- |
+| **Phase 0a** | 归拢式 | 全部走 ARM64 raw `svc #0`（绕过用户态 `libc` Hook），最先冻结 `/proc/self/smaps`、`maps`、`auxv`、`mountinfo`/`mounts`/`mountstats`（记录精确 `errno`）、`/proc/self/fd`、`dl_iterate_phdr`、`/dev/__properties__/property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `C6`, `D3` |
+| **Phase 0b** | 归拢式 | 在 Phase 0a 快照冻结后，再对核心系统 ELF 逐一 `mmap(PROT_READ)` 磁盘文件比对 `.text` 并立即 `munmap` | `B5(.text)` |
+| **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH readlink` + `lgetxattr`），同时收集代表性只读样本供 Phase 3 复用 | `C1`, `C3`, `C5` |
+| **Phase 2** | 归拢式 | 一次生成标准 KeyMint 密钥矩阵（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）并执行只读 ART / PMS / Settings 审计 | `A1`, `A2`, `A3`, `A7`, `B7`, `B8` |
+| **Phase 3** | 分段式 | 低副作用单点挑衅：`A4`（Native `libbinder_ndk`）、`C2`（一次性 `fork()` 子进程内 `mmap` + `W_OK`）、`C4`（`renameat2`）、`B6`（`setpriority(-20)` + 锚点 UID）、`D2S`（SELinux 强制态） | `A4`, `C2`, `C4`, `B6`, `D2S` |
+| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `D4`, `D1A`, `D5` |
+| **Phase 5** | 分段式 | 跨进程隔离：`B2` 在短命无 UI 进程 `:probe_b2` 中执行并在 `onUnbind` 退出；`D1`/`D2` 在系统合法的 `AppZygote`（`u:r:app_zygote:s0`）与 `IsolatedProcess`（`u:r:isolated_app:s0`）中执行 | `B2`, `D1`, `D2` |
+
+---
+
+## 二、4 大技术域探针原理解析
+
+### 域 A：TEE / KeyMint / Keystore2 完整性（`A1–A7`）
+
+- **`A1`（`PURPOSE_ATTEST_KEY` 双引擎一致性与跨级隔离）**：
+  - 现代软件 TEE 模拟框架常采用混合架构（默认透传真实硬件生成普通密钥再重签，但遇到 `PURPOSE_ATTEST_KEY` 时因无法导出硬件私钥，被迫切入内置软件 `kmr-ta` 生成父/子密钥）。
+  - 同一 TEE 内对比常规 `K_norm` 与 `setAttestKeyAlias("K_attest")` 签出的 `K_child`，检查签名验签、`BasicConstraints(cA=true)`、`keymasterVersion`/`attestationVersion`、`RootOfTrust`、`Tag 724 (MODULE_HASH)` 字节与 `Tag 701` 层级是否完全同源；同时验证 `PURPOSE_ATTEST_KEY | PURPOSE_SIGN` 混合用途（KeyMint 2+）与 TEE 跨级签发 StrongBox 子密钥均被硬件拒绝。
+- **`A2`（证书链密码学、RFC 5280 `AKI↔SKI`、四维 StrongBox 与跨算法签发）**：
+  - 内置 2016–2026 Google 官方硬件根 DER SHA-256 集合（含 2025 EC P-384 `Key Attestation CA1` 与 2026 `PQC Key Attestation CA1`），并豁免华为无 GMS 设备锚定 Huawei CBG Root 及小米 `-74` 未预置异常；
+  - 严格校验每级证书的 `AuthorityKeyIdentifier (2.5.29.35)` 与上级 `SubjectKeyIdentifier (2.5.29.14)` 一致；
+  - 交叉核验 `PackageManager.hasSystemFeature(FEATURE_STRONGBOX_KEYSTORE, ver)`、`/vendor/etc/permissions/*strongbox*`、VINTF 清单（`/vendor/etc/vintf`、`/odm/etc/vintf`）与实际 StrongBox 可达性（允许跨代版本号如 TEE 400 vs StrongBox 300）；
+  - 校验 TEE ↔ StrongBox 中间证书隔离，以及长期 Factory（>365 天）EC 中间证书不得跨算法签发 RSA 叶子。
+- **`A3`（规范 DER、`Tag 709/724`、`Tag 710–717` 与 Vulkan 物理 GPU 交叉）**：
+  - 自研严格规范 ASN.1 DER 解析器，核验 `AuthorizationList` Tag 严格升序与最短长度编码；兼容 `Tag 724 MODULE_HASH` 位于 `softwareEnforced`（规范）或 `hardwareEnforced` 且长度须为 32 字节；
+  - 主动调用 `setDevicePropertiesAttestationIncluded(true)`：捕获 `-66` 时降级 `UNAVAILABLE`（兼容未烧录机型），若调用**成功却返回 0 个 Tag 710–717** 则构成协议违背；成功时与 AOSP 多分区属性集合（`*_for_attestation`/`vendor`/`odm`/`system`/`Build`）大小写不敏感比对；
+  - 通过无头 `dlopen("libvulkan.so")` 调 `vkGetPhysicalDeviceProperties` 获取物理 GPU `vendorID`（如高通 `0x5143`）与 `deviceName`，与品牌/型号属性交叉核验。
+- **`A4`（Native `libbinder_ndk` `IKeystoreService` Stable AIDL 审计）**：
+  - 通过 `dlsym` 解析 `libbinder_ndk.so` 符号并定义 `android.system.keystore2.IKeystoreService` / `IKeystoreSecurityLevel` 的 `AIBinder_Class` 后执行 `AIBinder_associateClass`，向原生服务与 TEE/StrongBox 句柄发送 Stable AIDL 元事务 `getInterfaceVersion (0x00ffffff)` 与 `getInterfaceHash (0x00fffffe)`，验证三者版本与 SHA-1 哈希同源且连续两次 `getSecurityLevel(TEE)` 返回同一单例句柄。
+- **`A5` & `A6`（KeyMint 协议边界与 StrongBox 硬件约束）**：
+  - `A6` 测试 `0B`/`128B`/`129B` Challenge 精确边界、`setMaxUsageCount(1)` 硬件防复用、`X25519`（`PURPOSE_AGREE_KEY` 不得置 `digitalSignature`）与 `Ed25519`；
+  - `A5` 在 `A6` 之后测试 StrongBox 禁区算法（EC P-384 / RSA-4096 / X25519 必拒）与 8 路并发 `Signature.initSign()` 的硬件 LRU 驱逐现象并在 `finally` 中全部排空释放。
+- **`A7`（`RootOfTrust` 同源补丁与持久化哨兵 `K_sentinel`）**：
+  - 同源核对 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`（绝不跨分区互比，规避 Vendor SPL 合法滞后 1–6 个月）；
+  - 首次运行生成持久密钥 `hb_sentinel_v2` 锚定其证书链 SHA-256，后续会话读取比对，检测对既有硬件密钥证书链的静默修改。
+
+### 域 B：Zygisk / Bionic Linker / ART / 远端 `system_server`（`B1–B8`）
+
+- **`B1`（核心 ELF `smaps` 三维物理不变量）**：
+  - 仅针对 6 个 Zygote 预加载核心库（`app_process64`、`libc.so`、`libandroid_runtime.so`、`libart.so`、`libbinder.so`、`linker64`，排除 fork 后动态加载库与 16KB 兼容模式低对齐库）；
+  - 核验 `r-xp` 段 `Private_Dirty == 0 && Shared_Dirty == 0 && Anonymous == 0`、精确 `PT_GNU_RELRO` 区间（仅 Zygote 孵化进程）`Private_Dirty == 0`，以及 ARMv9 `PT_NOTE(GNU_PROPERTY_AARCH64_FEATURE_1_BTI)` 与 `smaps VmFlags: bt` 一致性。
+- **`B2`（无 UI 隔离进程 `:probe_b2` LinkerBlockAllocator LIFO 挑衅）**：
+  - 在不含 Compose/Skia/GPU 的短命进程中记录 `dl_iterate_phdr` 基线与 `linker64` `solist`（兼容 `__dl__ZL11solist_head`），再依次 `dlopen` 两个纯 C 16KB 对齐空库 `libhb_dummy_a.so` 与 `libhb_dummy_b.so`，观测计数器一致性、LIFO 历史槽位回弹及无 GPU 环境下的匿名可执行页。
+- **`B3`（Bionic `[anon:atexit handlers]` 指针合法性与重压实代数不变量）**：
+  - 遍历 `[anon:atexit handlers]` 全部 24B `{fn, arg, dso}` 条目，剥离 ARM64 PAC/TBI/MTE 高位标签后校验 `fn` 落于已登记 `.so` `r-xp` 段、`dso` 落于已登记 ELF `PT_LOAD` 区间（含 `[anon:.bss]`）；
+  - 同时解析 `libc.so` `.symtab` 中的单体 `_ZL7g_array` 或 Clang LTO 拆分符号 `_ZL7g_array.0..4`，通过结构自检后依据动态页容量 `g_pg / 24`（4KB=170 槽，16KB=682 槽）核验 Bionic `recompact()` 数学不变量。
+- **`B4` & `B5`（VMA↔Linker 三向闭环、反伪装 JIT、全量 GOT / `.text` 与密封 `memfd`）**：
+  - 真实 ART JIT 可执行映射需验证为 `MAP_SHARED`（`r-xs`）且与同 `inode` 的 `/memfd:jit*` 成对出现（或 Android 13 `[anon:dalvik-jit-code-cache]`）；
+  - 未登记可执行 VMA 同步识别 ARM64 `\x7fELF`（校验 `EM_AARCH64`）及抹头匿名 ELF 三段聚类（`r-xp` + 紧邻 `r--p` 脏页 + `rw-p`）；当进程加载 GPU/WebView/Flutter/X5 时对无头无聚类纯匿名可执行页降级防误报；
+  - `B5` 扩展至全量 `dl_iterate_phdr`（至多 256 库）的 `R_AARCH64_JUMP_SLOT` 审计，辅以 Phase 0b 核心库 `.text` 字节比对、`fcntl(F_GET_SEALS)` 只读密封非 JIT `memfd` 检查与非 `/dev/socket/` 的 `SO_PEERCRED uid==0` Socket 检查。
+- **`B6` / `B7` / `B8`（远端 `system_server`、跨服务一致与 `find_user` 审计）**：
+  - `B6` 采用无降权 `setpriority(PRIO_USER, u, -20)` 与 Profile 感知窗口（`myUserId = uid / 100000`），并辅以零权限 `MediaProvider`/默认桌面存活锚点 UID；
+  - `B7` 交叉校验 `Settings.Global.ADB_ENABLED`（`call` vs `query`）、Bionic 共享内存 `init.svc.adbd` 与粘性 `USB_STATE` 广播（使用 `RECEIVER_NOT_EXPORTED` 兼容 Android 14+），以及只读系统包与自身 `InstallSourceInfo` 签名闭环（兼容 `adb install` `com.android.shell` 空签名信息）；
+  - `B8` 核验 `PackageManager` 内部等价类、`IWebViewUpdateService` 反查、核心 UID 锚点，以及 ART 纯 Java 方法 `Modifier.isNative` 与沿父类链定位的 `ApplicationPackageManager.mPM`。
+
+### 域 C：VFS / 元模块 / 挂载拓扑（`C1–C6`）
+
+- **`C1`（纯 EROFS `statx` 驱动层元数据指纹）**：仅对 `statfs().f_type == EROFS_SUPER_MAGIC_V1` 分区启用（EXT4 只读分区自动分流跳过）。核验去除 VFS 通用位 `STATX_ATTR_MOUNT_ROOT (0x2000)` 后的文件系统属性掩码 `(stx_attributes_mask & 0x100874) == 0x14`、`STATX_ATTR_IMMUTABLE`、`!STATX_BTIME` 与不可被 `utimensat`/`touch` 伪造的 `st_ctim`。
+- **`C2`（隔离 `fork()` 子进程 `mmap` 四维互证 + `faccessat(W_OK)`）**：在一次性子进程内对抽样只读文件校验 `faccessat(W_OK)` 必返 `-EROFS`（而非重定向至可写分区时的 `-EACCES`）、`mmap(PROT_READ)` 后子进程 `/proc/self/maps` `(dev, ino, path)` 与 `mincore` 一致性、`fstatfs` 及 `security.selinux` 双路径一致（放行三星 `security.five`/`proca`）。
+- **`C3`（纯 EROFS `getdents64` 物理格式不变量 + `O_PATH` `d_path`）**：在非叠加纯 EROFS 目录上核验 `d_off` 上界与高位签名（`0x686D`/`0x6E6D`）、严格 ASCII 字节字典序、`st_nlink == 2 + subdirs`、`d_ino == stx_ino` 与 `O_PATH` `d_path` 反查。
+- **`C4`（`renameat2` 跨 `vfsmount` 预言机 + `tmpfs` 骨架）**：利用 Android 13–18 `Seccomp=2` 白名单放行的 `__NR_renameat2 (276)` 对只读父子目录构造零副作用挑衅（原生同 `vfsmount` 恒返 `-EROFS`，隐身子挂载返回 `-EXDEV`，未设只读返回 `-ENOENT`），并检查 `tmpfs` 骨架目录与外部存储 `Android/{data,obb}` `tmpfs` 隔离（豁免 GrapheneOS/CalyxOS）。
+- **`C5` & `C6`（挂载矩阵、OEM 只读 `overlay` 结构白名单与全局持久化残痕）**：
+  - 合法 OEM `overlay` 四条件结构白名单：`ro` + 无 `upperdir/workdir` + 全部 `lowerdir` 锚定只读系统/OEM 前缀 + 无 `/data/`/`/cache/`/`/debug_ramdisk`；
+  - 独立分次调用 `statx(STATX_MNT_ID)`（32 位对照 `mountinfo`）与 `statx(STATX_MNT_ID_UNIQUE)`（Linux 6.8+ 64 位唯一 ID，低版本内核按 `stx_mask` 优雅降级）；
+  - `mountstats` 仅在返回 `ENOENT (2)` 时告警（Release APK `PR_SET_DUMPABLE=0` 导致的 `EACCES (13)` 视为正常）；
+  - `C6` 审计非 `/sys/kernel/debug` 路径 `debugfs`、`/proc`/`/sys` `tmpfs` 遮蔽（排除 `/sys/fs/cgroup`）、Zygote 继承 `maps` 设备分裂、带不存在哨兵 `_hb_no_loop` 的 `/sys/fs/ext4/loop*` 差集及根挂载传播组。
+
+### 域 D：内核根基、SELinux 与 ABI 底座（`D1–D5`）
+
+- **`D1 / D2`（`AppZygote` `selinuxfs` 位掩码与三进程挂载差分）**：合法声明 `android:useAppZygote="true"` 在 `ZygotePreload.doPreload()`（`u:r:app_zygote:s0`）中读取 `/sys/fs/selinux/access` 精确权限掩码（排除原生 `user` 构建空 `(type su)` 的 `0x4` 基线）与 `/sys/fs/selinux/status` `-EIO`/`VmFlags` ABI，并由 `IsolatedProcess`（`u:r:isolated_app:s0`）回传三进程只读挂载哈希差分。
+- **`D3`（`/dev/__properties__/property_info` 域差集与安全 `ro.*` `serial`）**：解析二进制 `PropertyInfoArea`（校验 `minimum_supported_version <= 1` 向前防御 Android 18）并与磁盘只读 `*_property_contexts` 求差集；枚举 12 项 bootloader/cmdline 不可变安全 `ro.*` 的 `(serial >> 1) & 0x7fffU`（剥离 `kLongFlag` 并排除 OEM 多分区 `build.prop` 合法覆盖）。
+- **`D4`（`auxv` `AT_ENTRY` + `[vdso]` `.note.Linux` + `MIDR_EL1`）**：核验 `getauxval(AT_ENTRY)`、`/proc/self/auxv` 与主可执行文件 `base + e_entry` 三源一致；解析 `[vdso]` 二进制 `LINUX_VERSION_CODE` 对照 `uname()`；隔离子进程读取 EL0 `MRS MIDR_EL1` 对照 `/proc/cpuinfo`。
+- **`D1A / D2S / D5`（可抛弃 `fork()` ABI 预言机、SELinux 强制态与 `__NR_truncate` 双模）**：所有可能触发 `SIGSYS` 或页表扰动的边界挑衅均运行在 `g_pg` 动态对齐的一次性 `fork()` 子进程中；`D5` 按内核 `< 6.7` / `>= 6.7` 区分懒分配页 `mincore 0→1` 与 32MB 已驻留冷页 3 轮交错采样。
+
+---
+
+## 三、明确剔除的不可靠 / 不可达方案
+
+为守住 Android 13–18 无 Root 沙盒零崩溃与低误报底线，以下方案经源码核验与实机测试后已明确不纳入：
+- `openat2 (#437)`、`statmount (#457)`、`listmount (#458)`、`lsm_set_self_attr (#460)`、`add_key`/`keyctl`、`name_to_handle_at`（Zygote `Seccomp=2` 拦截触发 `SIGSYS`）；
+- 普通 `untrusted_app` 主进程直读 `/sys/fs/selinux/status`、`/proc/version`、`/proc/keys`、`/proc/modules`、`/proc/net/unix`、`/data/adb/*`（SELinux 强制 `EACCES`）；
+- 全局无定向时间侧信道微基准、`uname` 强制含 `-ab`、`st_blocks == 0` 单点判据（EROFS `ztailpacking` 合法可为 0）、`first_api_level >= 34 && FACTORY` 单点判据（CN-ROM/离线机合法回退 Factory）以及脆弱包名/路径黑名单。

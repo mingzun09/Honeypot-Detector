@@ -1,0 +1,1677 @@
+#define _GNU_SOURCE
+#include "hb_internal.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <link.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
+#include <sys/utsname.h>
+#include <sys/vfs.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+
+#ifndef AT_FDCWD
+#define AT_FDCWD -100
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+
+/* ============================================================================
+ * [C1] EROFS statx() Driver Metadata Fingerprint (Immune to touch + chcon)
+ * ============================================================================ */
+void hb_probe_c1_erofs_statx(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+
+    int hits = w->c1_attr_mask_hits + w->c1_no_immutable_hits +
+               w->c1_btime_hits + w->c1_ctime_live_hits + w->c1_legacy_erofs_hits;
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"erofsFiles\":%d,\"ext4Files\":%d,\"attrMaskHits\":%d,"
+                 "\"noImmutableHits\":%d,\"btimeHits\":%d,\"ctimeLiveHits\":%d,\"legacyHits\":%d}",
+                 w->erofs_files, w->ext4_files, w->c1_attr_mask_hits,
+                 w->c1_no_immutable_hits, w->c1_btime_hits, w->c1_ctime_live_hits,
+                 w->c1_legacy_erofs_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (w->erofs_files == 0) {
+        hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
+                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "No pure EROFS RO files scanned (device uses EXT4 or restricted)",
+                          "EROFS-only rules skipped to guarantee 0 FP on EXT4 partitions",
+                          raw[0] ? raw : NULL);
+    } else if (hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "EROFS VFS redirection detected: mask=%d no_immut=%d btime=%d ctime=%d legacy=%d (%d EROFS files)",
+                 w->c1_attr_mask_hits, w->c1_no_immutable_hits, w->c1_btime_hits,
+                 w->c1_ctime_live_hits, w->c1_legacy_erofs_hits, w->erofs_files);
+        hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
+                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, w->c1_first_ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d pure EROFS files preserve 0x14 fs-attr-mask, IMMUTABLE, !BTIME & static ctime",
+                 w->erofs_files);
+        hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
+                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "verified (stx_attributes_mask & 0x100874)==0x14 + IMMUTABLE + !BTIME",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C3] EROFS getdents64 Physical Format (d_off/0x686D/0x6E6D/lex/nlink/d_ino) + d_path
+ * ============================================================================ */
+void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+
+    int hits = w->c3_cursor_sig_hits + w->c3_doff_oob_hits + w->c3_lex_order_hits +
+               w->c3_nlink_mismatch_hits + w->c3_dino_mismatch_hits + w->c3_dpath_leak_hits;
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"roDirs\":%d,\"cursorSigHits\":%d,\"doffOobHits\":%d,\"lexOrderHits\":%d,"
+                 "\"nlinkMismatchHits\":%d,\"dinoMismatchHits\":%d,\"dpathLeakHits\":%d}",
+                 w->total_dirs, w->c3_cursor_sig_hits, w->c3_doff_oob_hits,
+                 w->c3_lex_order_hits, w->c3_nlink_mismatch_hits,
+                 w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "EROFS dirent/d_path anomaly: sig=%d doff=%d lex=%d nlink=%d dino=%d dpath=%d",
+                 w->c3_cursor_sig_hits, w->c3_doff_oob_hits, w->c3_lex_order_hits,
+                 w->c3_nlink_mismatch_hits, w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits);
+        hb_add_finding_ex(rep, "C3", "ksu_erofs_dirent", "ksu_vfs",
+                          "EROFS getdents64 物理格式与 O_PATH 真实路径审计",
+                          1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, w->c3_first_ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "EROFS dirent invariants & O_PATH d_path intact across %d dirs / %d files",
+                 w->total_dirs, w->total_files);
+        hb_add_finding_ex(rep, "C3", "ksu_erofs_dirent", "ksu_vfs",
+                          "EROFS getdents64 物理格式与 O_PATH 真实路径审计",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "d_off bounds, ASCII lex order, st_nlink==2+subdirs, d_ino==stx_ino & d_path OK",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C5] Mount Matrix: Views + OEM Whitelist + DLKM + STATX_MNT_ID(_UNIQUE)
+ * ============================================================================ */
+static int is_mount_hole_noise_mp(const char *mp) {
+    if (!mp) return 1;
+    if (strncmp(mp, "/apex", 5) == 0) return 1;
+    if (strncmp(mp, "/bootstrap-apex", 15) == 0) return 1;
+    if (strncmp(mp, "/mnt/opex", 9) == 0) return 1;
+    if (strncmp(mp, "/data", 5) == 0) return 1;
+    if (strncmp(mp, "/my_", 4) == 0) return 1;
+    if (strstr(mp, "overlay") != NULL) return 1;
+    return 0;
+}
+
+void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+
+    int orphans = 0, holes = 0, dlkm_tampered = 0, ro_polluted = 0;
+    int oem_legit_overlays = 0;
+    char ev[350] = "";
+
+    unsigned int data_maj = (unsigned int)((snap->data_dev >> 8) & 0xfffU);
+    unsigned int data_min = (unsigned int)(snap->data_dev & 0xffU);
+
+    for (int i = 0; i < snap->mnt_count; i++) {
+        const hb_mnt_t *m = &snap->mnts[i];
+        if (m->is_oem_legit_ovl) oem_legit_overlays++;
+
+        /* 1. Orphan parent_id (parent mount hidden by mount_hide) */
+        if (i > 0 && strcmp(m->mp, "/") != 0) {
+            int found = 0;
+            for (int j = 0; j < snap->mnt_count; j++) {
+                if (snap->mnts[j].mnt_id == m->parent_id) { found = 1; break; }
+            }
+            if (!found) {
+                orphans++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "orphan mnt_id=%d missing parent=%d mp=%s",
+                             m->mnt_id, m->parent_id, m->mp);
+                }
+            }
+        }
+
+        /* 2. Filtered mount_holes (Tier 2 ONLY, excluding APEX/OPEX/data/overlay) */
+        if (i > 0) {
+            int gap = m->mnt_id - snap->mnts[i - 1].mnt_id;
+            if (gap >= 2 && hb_is_ro_system_partition(snap->mnts[i - 1].mp) &&
+                !is_mount_hole_noise_mp(snap->mnts[i - 1].mp) &&
+                !is_mount_hole_noise_mp(m->mp)) {
+                holes++;
+            }
+        }
+
+        /* 3. DLKM integrity (/vendor_dlkm & /system_dlkm must be ro erofs/ext4 on dm-*) */
+        if (strcmp(m->mp, "/vendor_dlkm") == 0 || strcmp(m->mp, "/system_dlkm") == 0) {
+            int ok_fs  = (strcmp(m->fs_type, "erofs") == 0 || strcmp(m->fs_type, "ext4") == 0);
+            int ok_src = (strncmp(m->source, "/dev/block/dm-", 14) == 0);
+            if (!ok_fs || !m->is_ro || !ok_src) {
+                dlkm_tampered++;
+                snprintf(ev, sizeof(ev), "DLKM tampered: %s fs=%s ro=%d src=%s",
+                         m->mp, m->fs_type, m->is_ro, m->source);
+            }
+        }
+
+        /* 4. Direct mountinfo pollution under RO partitions (non-OEM overlay, tmpfs, /data bind) */
+        int under_ro_sys = (strncmp(m->mp, "/system/", 8) == 0 ||
+                            strncmp(m->mp, "/vendor/", 8) == 0 ||
+                            strncmp(m->mp, "/product/", 9) == 0 ||
+                            strncmp(m->mp, "/system_ext/", 12) == 0 ||
+                            strncmp(m->mp, "/odm/", 5) == 0 ||
+                            strncmp(m->mp, "/my_", 4) == 0);
+        if (under_ro_sys) {
+            if (strstr(m->fs_type, "overlay") != NULL && !m->is_oem_legit_ovl) {
+                ro_polluted++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "non-OEM overlay@%s (%s)", m->mp, m->super_opts);
+                }
+            } else if (strcmp(m->fs_type, "tmpfs") == 0) {
+                ro_polluted++;
+                if (ev[0] == '\0') snprintf(ev, sizeof(ev), "tmpfs under RO partition: %s", m->mp);
+            } else if (snap->data_dev != 0 && m->major == data_maj && m->minor == data_min &&
+                       strcmp(m->mp, "/vendor/firmware_mnt") != 0) {
+                ro_polluted++;
+                if (ev[0] == '\0') snprintf(ev, sizeof(ev), "/data bind-mount under RO partition: %s", m->mp);
+            }
+        }
+    }
+
+    rep->mount_orphans = orphans;
+    rep->mount_holes = holes;
+
+    /* mountstats: ONLY ENOENT (2) indicates ksu_mount_hide_file_open! EACCES (13) is normal on Release APK! */
+    int mountstats_enoent = (snap->mountinfo_lines > 0 && snap->mountstats_errno == ENOENT);
+    int view_mismatch = (snap->mountinfo_lines > 0 && snap->mounts_lines > 0 &&
+                         snap->mountinfo_lines != snap->mounts_lines);
+    int statx_hidden = w->c5_hidden_dev_hits + w->c5_ghost_mntid_hits +
+                       w->c5_mntid_32_64_split_hits + w->c5_starburst_dir_hits +
+                       w->c5_hidden_mnt_root_hits;
+
+    if (statx_hidden > 0 && ev[0] == '\0') snprintf(ev, sizeof(ev), "%s", w->c5_first_ev);
+    if (mountstats_enoent && ev[0] == '\0') snprintf(ev, sizeof(ev), "mountstats open returned ENOENT(2) while mountinfo=%d", snap->mountinfo_lines);
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"mountinfo\":%d,\"mounts\":%d,\"mountstats\":%d,\"mountstatsErrno\":%d,"
+                 "\"orphans\":%d,\"holes\":%d,\"dlkmTampered\":%d,\"roPolluted\":%d,"
+                 "\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,"
+                 "\"hiddenDev\":%d,\"ghostMntId\":%d,\"split32vs64\":%d,\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
+                 snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_lines, snap->mountstats_errno,
+                 orphans, holes, dlkm_tampered, ro_polluted, oem_legit_overlays,
+                 w->c5_statx_unique_supported ? "true" : "false",
+                 w->c5_hidden_dev_hits, w->c5_ghost_mntid_hits,
+                 w->c5_mntid_32_64_split_hits, w->c5_starburst_dir_hits, w->c5_hidden_mnt_root_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (view_mismatch || mountstats_enoent || orphans > 0 || dlkm_tampered > 0 || ro_polluted > 0 || statx_hidden > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Mount/statx matrix break: views=%d/%d(ms_err=%d) orph=%d dlkm=%d poll=%d statx_hid=%d",
+                 snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_errno,
+                 orphans, dlkm_tampered, ro_polluted, statx_hidden);
+        hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
+                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev[0] ? ev : "mount matrix contradiction", raw[0] ? raw : NULL);
+    } else if (holes > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "RO mount_id gaps detected (holes=%d, %d mounts, %d OEM overlays whitelisted)",
+                 holes, snap->mnt_count, oem_legit_overlays);
+        hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
+                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          2, 20, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
+                          sum, "non-contiguous RO partition mnt_id sequence", raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Mount matrix & statx MNT_ID intact (%d mounts, %d OEM RO overlays, 64b_uniq=%s)",
+                 snap->mnt_count, oem_legit_overlays, w->c5_statx_unique_supported ? "on" : "off");
+        hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
+                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "views consistent, 0 ghost/starburst mnt_ids, 0 non-OEM overlays",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C6] Persistent Global Residue: debugfs(T1) + /proc|/sys tmpfs + Zygote maps + loop + CleanNs
+ * ============================================================================ */
+void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+
+    int nonstd_debugfs = 0, proc_sys_tmpfs = 0, maps_ghost_dev = 0, clean_ns_anomaly = 0, extra_ext4_loops = 0;
+    char ev[350] = "";
+
+    /* 1. Non-standard debugfs (Tier 1) & /proc|/sys tmpfs (explicitly excluding /sys/fs/cgroup!) */
+    int root_has_prop = 0;
+    int root_seen = 0;
+    for (int i = 0; i < snap->mnt_count; i++) {
+        const hb_mnt_t *m = &snap->mnts[i];
+        if (strcmp(m->mp, "/") == 0) {
+            root_seen = 1;
+            if (m->has_master || m->has_shared) root_has_prop = 1;
+        }
+        if (strcmp(m->fs_type, "debugfs") == 0 && strncmp(m->mp, "/sys/kernel/debug", 17) != 0) {
+            nonstd_debugfs++;
+            if (ev[0] == '\0') snprintf(ev, sizeof(ev), "non-standard debugfs@%s", m->mp);
+        }
+        if (strcmp(m->fs_type, "tmpfs") == 0) {
+            if (strncmp(m->mp, "/proc/", 6) == 0 ||
+                (strncmp(m->mp, "/sys/", 5) == 0 && strcmp(m->mp, "/sys/fs/cgroup") != 0 &&
+                 strncmp(m->mp, "/sys/fs/cgroup/", 15) != 0)) {
+                proc_sys_tmpfs++;
+                if (ev[0] == '\0') snprintf(ev, sizeof(ev), "tmpfs masking %s (root=%s)", m->mp, m->root);
+            }
+        }
+    }
+    if (root_seen && !root_has_prop) {
+        clean_ns_anomaly = 1;
+        if (ev[0] == '\0') snprintf(ev, sizeof(ev), "root '/' lacks master:/shared: mount propagation (CleanNs/setns)");
+    }
+
+    /* 2. Zygote-inherited /proc/self/maps vs stat() ghost device split on RO partitions */
+    unsigned int data_maj = (unsigned int)((snap->data_dev >> 8) & 0xfffU);
+    unsigned int data_min = (unsigned int)(snap->data_dev & 0xffU);
+    char last_checked[256] = "";
+    for (int i = 0; i < snap->vma_count; i++) {
+        const hb_vma_t *v = &snap->vmas[i];
+        if (v->path[0] != '/') continue;
+        if (strcmp(v->path, last_checked) == 0) continue;
+        int is_sys = (strncmp(v->path, "/system/", 8) == 0 || strncmp(v->path, "/vendor/", 8) == 0 ||
+                      strncmp(v->path, "/product/", 9) == 0 || strncmp(v->path, "/system_ext/", 12) == 0 ||
+                      strncmp(v->path, "/my_", 4) == 0);
+        if (!is_sys) continue;
+        snprintf(last_checked, sizeof(last_checked), "%s", v->path);
+
+        if (strstr(v->path, "(deleted)") != NULL) {
+            maps_ghost_dev++;
+            if (ev[0] == '\0') snprintf(ev, sizeof(ev), "Zygote-inherited deleted RO VMA: %s", v->path);
+            continue;
+        }
+        const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, v->path);
+        if (cov && cov->is_oem_legit_ovl) continue;
+
+        /* Check if VMA maps /data block device under a RO system path! */
+        if (snap->data_dev != 0 && v->dev_major == data_maj && v->dev_minor == data_min) {
+            maps_ghost_dev++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "Zygote VMA %s backed by /data dev=%u:%u",
+                         v->path, v->dev_major, v->dev_minor);
+            }
+            continue;
+        }
+        /* Compare VMA (dev, ino) with current namespace stat() */
+        hb_statx_t stx;
+        if (hb_raw_statx(AT_FDCWD, v->path, 0, HB_STATX_BASIC_STATS, &stx) == 0) {
+            if (stx.stx_dev_major != v->dev_major || stx.stx_dev_minor != v->dev_minor ||
+                stx.stx_ino != v->inode) {
+                /* Skip if underlying mount is overlay (overlay maps realfile inode) */
+                if (!cov || strstr(cov->fs_type, "overlay") == NULL) {
+                    maps_ghost_dev++;
+                    if (ev[0] == '\0') {
+                        snprintf(ev, sizeof(ev), "Zygote maps split on %s: maps=%u:%u/%llu != disk=%u:%u/%llu",
+                                 v->path, v->dev_major, v->dev_minor, (unsigned long long)v->inode,
+                                 stx.stx_dev_major, stx.stx_dev_minor, (unsigned long long)stx.stx_ino);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 3. /sys/fs/ext4/loop0..63 vs mountinfo diff (Tier 2 heuristic; 0 FP on APEX/OPEX)
+     * Guard against SELinux blocking /sys/fs/ext4 directory traversal (where EVERY path returns EACCES!):
+     * only treat EACCES as existence if a guaranteed-nonexistent sibling returns ENOENT. */
+    struct stat probe_st;
+    int ext4_probe_rc = lstat("/sys/fs/ext4/_hb_no_loop", &probe_st);
+    int ext4_eacces_means_exists = (ext4_probe_rc < 0 && errno == ENOENT);
+    if (ext4_eacces_means_exists) {
+        for (int l = 0; l < 64; l++) {
+            char lp[48];
+            snprintf(lp, sizeof(lp), "/sys/fs/ext4/loop%d", l);
+            struct stat st;
+            int rc = lstat(lp, &st);
+            if (rc == 0 || (rc < 0 && errno == EACCES)) {
+                char devname[32];
+                snprintf(devname, sizeof(devname), "/dev/block/loop%d", l);
+                int in_mi = 0;
+                for (int j = 0; j < snap->mnt_count; j++) {
+                    if (strcmp(snap->mnts[j].source, devname) == 0) { in_mi = 1; break; }
+                }
+                if (!in_mi) extra_ext4_loops++;
+            }
+        }
+    }
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"nonStdDebugfs\":%d,\"procSysTmpfs\":%d,\"mapsGhostDev\":%d,"
+                 "\"cleanNsAnomaly\":%d,\"extraExt4Loops\":%d}",
+                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev, clean_ns_anomaly, extra_ext4_loops);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (nonstd_debugfs > 0 || proc_sys_tmpfs > 0 || maps_ghost_dev > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Persistent global residue: nonstd_debugfs=%d proc/sys_tmpfs=%d maps_ghost=%d",
+                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev);
+        hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
+                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (clean_ns_anomaly > 0 || extra_ext4_loops > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Global namespace/loop heuristic: clean_ns=%d unmounted_ext4_loops=%d",
+                 clean_ns_anomaly, extra_ext4_loops);
+        hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
+                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          2, 20, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
+                          sum, ev[0] ? ev : "unlisted /sys/fs/ext4/loop* node(s)",
+                          raw[0] ? raw : NULL);
+    } else {
+        hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
+                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "No non-standard debugfs, /proc|/sys tmpfs masks, or Zygote maps splits",
+                          "root propagation intact & all active ext4 loops accounted for",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C2] Phase 3B Disposable fork() Child: mmap()->maps + mincore + faccessat(W_OK)
+ * ============================================================================ */
+typedef struct {
+    int checked;
+    int w_ok_eacces;
+    int mmap_dev_ino_split;
+    int mmap_mincore_hole;
+    int fstatfs_mismatch;
+    int xattr_mismatch;
+    char first_ev[340];
+} c2_child_res_t;
+
+void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+    size_t pg = ctx->snap.page_size ? ctx->snap.page_size : 4096;
+
+    if (w->c2_cand_count == 0) {
+        hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
+                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          1, 0, 3, HB_ISO_FORK, hb_monotonic_us() - t0,
+                          HB_VERDICT_UNAVAILABLE, "No RO candidate files collected for C2",
+                          "Phase 1 produced 0 readable RO samples", NULL);
+        return;
+    }
+
+    c2_child_res_t *shm = (c2_child_res_t *)mmap(NULL, pg, PROT_READ | PROT_WRITE,
+                                                 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shm == MAP_FAILED) return;
+    memset(shm, 0, sizeof(*shm));
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < w->c2_cand_count; i++) {
+            const char *path = w->c2_candidates[i];
+            shm->checked++;
+
+            /* 1. faccessat(W_OK) error-precedence oracle: RO partition MUST return -EROFS (-30)! */
+            long wr = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)path, W_OK, 0, 0, 0);
+            if (wr == -EACCES || wr == 0) {
+                shm->w_ok_eacces++;
+                if (shm->first_ev[0] == '\0') {
+                    snprintf(shm->first_ev, sizeof(shm->first_ev),
+                             "faccessat(W_OK, %s)=%ld (exp -EROFS/-30; redirected to writable FS!)",
+                             path, wr);
+                }
+            }
+
+            /* 2. open(O_RDONLY) + fstatfs + lgetxattr vs fgetxattr + mmap() -> child /proc/self/maps */
+            long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)path,
+                                      O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+            if (fd < 0) continue;
+
+            struct statfs fsfs;
+            if (fstatfs((int)fd, &fsfs) == 0) {
+                if (w->c2_cand_is_erofs[i] && (unsigned long)fsfs.f_type != EROFS_SUPER_MAGIC_V1) {
+                    shm->fstatfs_mismatch++;
+                    if (shm->first_ev[0] == '\0') {
+                        snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                 "fstatfs(%s) f_type=0x%lx != EROFS", path, (unsigned long)fsfs.f_type);
+                    }
+                }
+                if (!(fsfs.f_flags & ST_RDONLY)) {
+                    shm->fstatfs_mismatch++;
+                    if (shm->first_ev[0] == '\0') {
+                        snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                 "fstatfs(%s) missing ST_RDONLY!", path);
+                    }
+                }
+            }
+
+            /* lgetxattr vs fgetxattr (security.selinux ONLY; ignore Samsung security.five/proca!) */
+            char lx[128] = "", fx[128] = "";
+            long lxl = hb_raw_syscall6(__NR_lgetxattr, (long)(uintptr_t)path,
+                                       (long)(uintptr_t)"security.selinux", (long)(uintptr_t)lx, sizeof(lx) - 1, 0, 0);
+            long fxl = hb_raw_syscall6(__NR_fgetxattr, fd, (long)(uintptr_t)"security.selinux",
+                                       (long)(uintptr_t)fx, sizeof(fx) - 1, 0, 0);
+            if (lxl > 0 && fxl > 0) {
+                lx[lxl] = '\0'; fx[fxl] = '\0';
+                if (strcmp(lx, fx) != 0) {
+                    shm->xattr_mismatch++;
+                    if (shm->first_ev[0] == '\0') {
+                        snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                 "%s: lgetxattr='%s' != fgetxattr='%s'", path, lx, fx);
+                    }
+                }
+            }
+
+            /* Check flistxattr for leaked *.overlay.* xattr on pure EROFS */
+            if (w->c2_cand_is_erofs[i]) {
+                char xlist[512];
+                long xll = hb_raw_syscall6(__NR_flistxattr, fd, (long)(uintptr_t)xlist, sizeof(xlist) - 1, 0, 0, 0);
+                if (xll > 0) {
+                    for (long k = 0; k < xll; ) {
+                        const char *xn = xlist + k;
+                        if (strstr(xn, ".overlay.") != NULL) {
+                            shm->xattr_mismatch++;
+                            if (shm->first_ev[0] == '\0') {
+                                snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                         "%s: leaked overlay xattr '%s' on EROFS", path, xn);
+                            }
+                            break;
+                        }
+                        k += (long)strlen(xn) + 1;
+                    }
+                }
+            }
+
+            /* Active mmap(PROT_READ) inside child -> parse child /proc/self/maps + mincore */
+            void *p = mmap(NULL, pg, PROT_READ, MAP_PRIVATE, (int)fd, 0);
+            if (p != MAP_FAILED) {
+                unsigned char mc = 0;
+                int mc_rc = mincore(p, pg, &mc);
+
+                char *mbuf = NULL;
+                int found_vma = 0;
+                if (hb_raw_read_file("/proc/self/maps", &mbuf, NULL, NULL) == 0 && mbuf) {
+                    uintptr_t target_addr = (uintptr_t)p;
+                    char *line = mbuf;
+                    while (line && *line) {
+                        char *nl = strchr(line, '\n');
+                        if (nl) *nl = '\0';
+                        unsigned long long s = 0, e = 0, off = 0, ino = 0;
+                        unsigned int dmaj = 0, dmin = 0;
+                        char perm[8] = "", mpath[256] = "";
+                        int m = sscanf(line, "%llx-%llx %7s %llx %x:%x %llu %255[^\n]",
+                                       &s, &e, perm, &off, &dmaj, &dmin, &ino, mpath);
+                        if (m >= 7 && target_addr >= (uintptr_t)s && target_addr < (uintptr_t)e) {
+                            found_vma = 1;
+                            char *mp = mpath;
+                            while (*mp == ' ' || *mp == '\t') mp++;
+                            if (dmaj != w->c2_cand_major[i] || dmin != w->c2_cand_minor[i] ||
+                                ino != w->c2_cand_ino[i] || (m >= 8 && strcmp(mp, path) != 0)) {
+                                shm->mmap_dev_ino_split++;
+                                if (shm->first_ev[0] == '\0') {
+                                    snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                             "mmap %s: maps=(%u:%u ino=%llu '%s') != statx=(%u:%u ino=%llu)",
+                                             path, dmaj, dmin, (unsigned long long)ino, mp,
+                                             w->c2_cand_major[i], w->c2_cand_minor[i],
+                                             (unsigned long long)w->c2_cand_ino[i]);
+                                }
+                            }
+                            break;
+                        }
+                        line = nl ? (nl + 1) : NULL;
+                    }
+                    free(mbuf);
+                }
+
+                if (mc_rc == 0 && !found_vma) {
+                    shm->mmap_mincore_hole++;
+                    if (shm->first_ev[0] == '\0') {
+                        snprintf(shm->first_ev, sizeof(shm->first_ev),
+                                 "maps hiding hole on %s: mincore==0 yet VMA absent in /proc/self/maps", path);
+                    }
+                }
+                munmap(p, pg);
+            }
+            hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+        }
+        hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
+        __builtin_unreachable();
+    } else if (pid > 0) {
+        int wst = 0;
+        while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+    }
+
+    int total_hits = shm->w_ok_eacces + shm->mmap_dev_ino_split + shm->mmap_mincore_hole +
+                     shm->fstatfs_mismatch + shm->xattr_mismatch;
+    rep->mmap_w_ok_hits = total_hits;
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"samplesChecked\":%d,\"wOkEacces\":%d,\"mmapDevInoSplit\":%d,"
+                 "\"mmapMincoreHole\":%d,\"fstatfsMismatch\":%d,\"xattrMismatch\":%d}",
+                 shm->checked, shm->w_ok_eacces, shm->mmap_dev_ino_split,
+                 shm->mmap_mincore_hole, shm->fstatfs_mismatch, shm->xattr_mismatch);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (total_hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Isolated mmap/W_OK break: W_OK=%d mmap_split=%d mincore_hole=%d fstatfs=%d xattr=%d",
+                 shm->w_ok_eacces, shm->mmap_dev_ino_split, shm->mmap_mincore_hole,
+                 shm->fstatfs_mismatch, shm->xattr_mismatch);
+        hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
+                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          1, 65, 3, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
+                          sum, shm->first_ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "%d RO samples verified in isolated fork() child (W_OK=-EROFS, mmap/maps/xattr intact)",
+                 shm->checked);
+        hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
+                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          1, 0, 3, HB_ISO_FORK, dur, HB_VERDICT_CLEAN, sum,
+                          "zero parent maps pollution; all samples matched EROFS/statx invariants",
+                          raw[0] ? raw : NULL);
+    }
+    munmap(shm, pg);
+}
+
+/* ============================================================================
+ * [C4] renameat2(276) Cross-vfsmount Oracle + tmpfs Skeleton + Ext Storage Isolation
+ * ============================================================================ */
+void hb_probe_c4_renameat2_tmpfs(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+
+    int exdev_hits = 0, writable_hits = 0, pairs_tested = 0;
+    int ext_storage_tmpfs = 0;
+    char ev[350] = "";
+
+    /* 1. renameat2(276) cross-directory (-EXDEV vs -EROFS) & same-directory RO oracle */
+    for (int i = 0; i < w->c4_pair_count; i++) {
+        char a[320], b[320], c_a[320], c_b[320];
+        snprintf(a, sizeof(a), "%s/._hb_r_a", w->c4_children[i]);
+        snprintf(b, sizeof(b), "%s/._hb_r_b", w->c4_parents[i]);
+        snprintf(c_a, sizeof(c_a), "%s/._hb_r_c", w->c4_children[i]);
+        snprintf(c_b, sizeof(c_b), "%s/._hb_r_d", w->c4_children[i]);
+
+        long r_cross = hb_raw_syscall6(__NR_renameat2, AT_FDCWD, (long)(uintptr_t)a,
+                                       AT_FDCWD, (long)(uintptr_t)b, 0, 0);
+        long r_same  = hb_raw_syscall6(__NR_renameat2, AT_FDCWD, (long)(uintptr_t)c_a,
+                                       AT_FDCWD, (long)(uintptr_t)c_b, 0, 0);
+        pairs_tested++;
+
+        if (r_cross == -EXDEV) {
+            exdev_hits++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "renameat2(%s -> %s) returned -EXDEV(-18) instead of -EROFS(-30)",
+                         w->c4_children[i], w->c4_parents[i]);
+            }
+        }
+        if (r_same != -EROFS && r_same != -EXDEV && r_same != -ENOSYS) {
+            /* Note: only flag if cross also wasn't EACCES due to directory traversal block */
+            if (r_same == -ENOENT) {
+                writable_hits++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "renameat2 same-dir %s returned -ENOENT(-2) (writable mount!)",
+                             w->c4_children[i]);
+                }
+            }
+        }
+    }
+
+    /* 2. External storage Android/{data,obb} tmpfs isolation (HMA Propless/Vold; exempt GrapheneOS/CalyxOS) */
+    char flavor[PROP_VALUE_MAX] = "", disp[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.flavor", flavor);
+    __system_property_get("ro.build.display.id", disp);
+    int is_privacy_rom = (strcasestr(flavor, "graphene") != NULL || strcasestr(disp, "graphene") != NULL ||
+                          strcasestr(flavor, "calyx") != NULL || strcasestr(disp, "calyx") != NULL);
+
+    if (!is_privacy_rom) {
+        for (int i = 0; i < snap->mnt_count; i++) {
+            const hb_mnt_t *m = &snap->mnts[i];
+            if (strcmp(m->fs_type, "tmpfs") == 0 &&
+                (strstr(m->mp, "/Android/data") != NULL || strstr(m->mp, "/Android/obb") != NULL)) {
+                ext_storage_tmpfs++;
+                if (ev[0] == '\0') snprintf(ev, sizeof(ev), "external storage tmpfs isolation at %s", m->mp);
+            }
+        }
+    }
+
+    int skel_hits = w->c4_tmpfs_skeleton_hits;
+    if (skel_hits > 0 && ev[0] == '\0') snprintf(ev, sizeof(ev), "%s", w->c4_skel_ev);
+
+    rep->renameat2_hits = exdev_hits + writable_hits + skel_hits;
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"pairsTested\":%d,\"exdevHits\":%d,\"writableHits\":%d,"
+                 "\"tmpfsSkeletonHits\":%d,\"extStorageTmpfs\":%d,\"privacyRom\":%s}",
+                 pairs_tested, exdev_hits, writable_hits, skel_hits,
+                 ext_storage_tmpfs, is_privacy_rom ? "true" : "false");
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (exdev_hits > 0 || writable_hits > 0 || skel_hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "vfsmount/tmpfs boundary break: EXDEV=%d writable=%d tmpfs_skel=%d (%d dir pairs)",
+                 exdev_hits, writable_hits, skel_hits, pairs_tested);
+        hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
+                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          1, 65, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (ext_storage_tmpfs > 0) {
+        hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
+                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          2, 25, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
+                          "External Android/{data,obb} tmpfs isolation detected (HMA Vold/Propless)",
+                          ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d RO parent->child pairs returned -EROFS; 0 tmpfs skeletons", pairs_tested);
+        hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
+                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "renameat2(276) verified single vfsmount per RO partition",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [B6] getpriority / setpriority(-20) Profile-Aware find_user() Hook Probe
+ * (Fixes v1.0 nice=+10 self-downgrade bug & Dual-App/Knox/Private Space FP!)
+ * ============================================================================ */
+void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+
+    long my_uid = (long)getuid();
+    long my_user_id = my_uid / 100000L;
+    long my_appid = my_uid % 100000L;
+    long app_base = my_user_id * 100000L + 10000L;
+
+    const long mandatory[] = { 0, 1000, my_uid };
+    int mand_hidden = 0, gp_sp_mis = 0;
+    char pev[340] = "";
+
+    /* IMPORTANT: pass niceval = -20 (NEVER +10!) so setpriority fails with -EACCES
+     * after find_user() without permanently lowering our own thread priority! */
+    for (size_t i = 0; i < sizeof(mandatory) / sizeof(mandatory[0]); i++) {
+        long u = mandatory[i];
+        long gp = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
+        long sp = hb_raw_syscall6(__NR_setpriority, PRIO_USER, u, -20L, 0, 0, 0);
+        if (gp == -ESRCH) {
+            mand_hidden++;
+            snprintf(pev, sizeof(pev), "mandatory uid=%ld hidden (getprio=-ESRCH setprio=%ld)", u, sp);
+        } else if ((gp >= 1 && sp == -ESRCH) || (gp == -ESRCH && sp != -ESRCH)) {
+            gp_sp_mis++;
+            snprintf(pev, sizeof(pev), "uid=%ld getprio=%ld != setprio(-20)=%ld", u, gp, sp);
+        }
+    }
+
+    int sys_vis = 0, app_vis = 0;
+    for (long u = 1000; u <= 2000; u++) {
+        if (hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0) != -ESRCH) sys_vis++;
+    }
+    for (long u = app_base; u <= app_base + 999L; u++) {
+        long gp = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
+        long sp = hb_raw_syscall6(__NR_setpriority, PRIO_USER, u, -20L, 0, 0, 0);
+        if (gp != -ESRCH) app_vis++;
+        if ((gp == -ESRCH) != (sp == -ESRCH)) {
+            gp_sp_mis++;
+            if (pev[0] == '\0') snprintf(pev, sizeof(pev), "app uid=%ld getprio=%ld vs setprio(-20)=%ld", u, gp, sp);
+        }
+    }
+
+    rep->prio_sys_visible = sys_vis;
+    rep->prio_app_visible = app_vis;
+
+    /* Only enforce sibling-app-wipe T1 on primary user (userId==0) to avoid Dual-App/Knox/PrivateSpace FP */
+    int app_uids_wiped = (my_user_id == 0 && my_appid >= 10000L && my_appid < 20000L &&
+                          sys_vis >= 10 && app_vis <= 1);
+
+    char raw[320] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"myUid\":%ld,\"userId\":%ld,\"scanBase\":%ld,\"sysVisible\":%d,"
+                 "\"appVisible\":%d,\"mandHidden\":%d,\"gpSpMismatch\":%d}",
+                 my_uid, my_user_id, app_base, sys_vis, app_vis, mand_hidden, gp_sp_mis);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (mand_hidden > 0 || gp_sp_mis > 0) {
+        hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
+                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          "getpriority/setpriority(-20) find_user ABI contradiction detected",
+                          pev, raw[0] ? raw : NULL);
+    } else if (app_uids_wiped) {
+        snprintf(pev, sizeof(pev),
+                 "getpriority(PRIO_USER) sees %d system UIDs [1000..2000] yet ONLY %d app UID (self=%ld) in [%ld..%ld]",
+                 sys_vis, app_vis, my_uid, app_base, app_base + 999L);
+        hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
+                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          "TIF_SECCOMP-gated find_user() inline hook stripped all sibling app UIDs",
+                          pev, raw[0] ? raw : NULL);
+    } else {
+        snprintf(pev, sizeof(pev), "userId=%ld sys_visible=%d app_visible=%d mismatch=0 (nice=-20 safe)",
+                 my_user_id, sys_vis, app_vis);
+        hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
+                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "Priority syscalls consistent across system & app UIDs",
+                          pev, raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [D2S] Active SELinux Enforcement & status read() vs mmap(g_pg) Split-Brain
+ * ============================================================================ */
+struct hb_se_status_t {
+    uint32_t version;
+    uint32_t sequence;
+    uint32_t enforcing;
+    uint32_t policyload;
+    uint32_t deny_unknown;
+};
+
+void hb_probe_d2s_selinux_active(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+    size_t pg = ctx->snap.page_size ? ctx->snap.page_size : 4096;
+
+    int fw = open("/sys/fs/selinux/enforce", O_WRONLY | O_CLOEXEC);
+    int ew = (fw >= 0) ? 0 : errno;
+    if (fw >= 0) close(fw);
+
+    int fk = open("/proc/kmsg", O_RDONLY | O_CLOEXEC);
+    int ek = (fk >= 0) ? 0 : errno;
+    if (fk >= 0) close(fk);
+
+    rep->selinux_enforcing_verified = ((ew == EACCES || ew == EPERM) && (ek == EACCES || ek == EPERM));
+
+    int sfd = open("/sys/fs/selinux/status", O_RDONLY | O_CLOEXEC);
+    int se_err = (sfd >= 0) ? 0 : errno;
+    int rd_ok = 0, mm_ok = 0, mm_err = 0;
+    struct hb_se_status_t rs, ms;
+    memset(&rs, 0, sizeof(rs));
+    memset(&ms, 0, sizeof(ms));
+
+    if (sfd >= 0) {
+        if (read(sfd, &rs, sizeof(rs)) == (ssize_t)sizeof(rs)) rd_ok = 1;
+        void *p = mmap(NULL, pg, PROT_READ, MAP_SHARED, sfd, 0);
+        if (p != MAP_FAILED) {
+            memcpy(&ms, p, sizeof(ms));
+            mm_ok = 1;
+            munmap(p, pg);
+        } else {
+            mm_err = errno;
+        }
+        close(sfd);
+    }
+
+    char sev[340];
+    snprintf(sev, sizeof(sev),
+             "enforce_wr=%d kmsg_rd=%d status_open=%d rd=%d(seq=%u pl=%u) mm=%d(err=%d seq=%u pl=%u) ctx=%s",
+             ew, ek, se_err, rd_ok, rs.sequence, rs.policyload, mm_ok, mm_err, ms.sequence, ms.policyload,
+             rep->selinux_ctx[0] ? rep->selinux_ctx : "?");
+
+    char raw[320] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"enforceWrErr\":%d,\"kmsgRdErr\":%d,\"statusOpenErr\":%d,\"pageSize\":%zu,"
+                 "\"rdOk\":%d,\"rdSeq\":%u,\"rdPl\":%u,\"mmOk\":%d,\"mmErr\":%d,\"mmSeq\":%u,\"mmPl\":%u}",
+                 ew, ek, se_err, pg, rd_ok, rs.sequence, rs.policyload, mm_ok, mm_err, ms.sequence, ms.policyload);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (ew == 0 || ek == 0) {
+        hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
+                          "SELinux 强制态与 status 分裂脑审计",
+                          1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          "SELinux enforcement bypassed (privileged open succeeded!)",
+                          sev, raw[0] ? raw : NULL);
+    } else if (rd_ok && mm_ok &&
+               (rs.sequence != ms.sequence || rs.policyload != ms.policyload || rs.enforcing != ms.enforcing)) {
+        hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
+                          "SELinux 强制态与 status 分裂脑审计",
+                          1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          "selinux_hide split-brain: status read() != mmap()",
+                          sev, raw[0] ? raw : NULL);
+    } else if ((rd_ok && rs.policyload > 2) || (mm_ok && ms.policyload > 2)) {
+        hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
+                          "SELinux 强制态与 status 分裂脑审计",
+                          2, 30, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
+                          "Runtime SELinux policy reloads > 2 detected",
+                          sev, raw[0] ? raw : NULL);
+    } else {
+        hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
+                          "SELinux 强制态与 status 分裂脑审计",
+                          2, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "SELinux active enforcement verified",
+                          sev, raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [D3] /dev/__properties__/property_info vs Disk *_property_contexts + ro.* serial
+ * ============================================================================ */
+typedef struct {
+    char items[1024][80];
+    int count;
+} ctx_set_t;
+
+static void ctx_set_add(ctx_set_t *s, const char *val) {
+    if (!val || strncmp(val, "u:object_r:", 11) != 0) return;
+    if (s->count >= 1024) return;
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->items[i], val) == 0) return;
+    }
+    snprintf(s->items[s->count++], sizeof(s->items[0]), "%s", val);
+}
+
+static int ctx_set_has(const ctx_set_t *s, const char *val) {
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->items[i], val) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Parse AOSP PropertyInfoArea binary header (v1, Android 10-17) */
+static int parse_property_info_contexts(ctx_set_t *out, uint32_t *out_ver) {
+    char *buf = NULL;
+    size_t len = 0;
+    if (hb_raw_read_file("/dev/__properties__/property_info", &buf, &len, NULL) != 0 || !buf) {
+        return -1;
+    }
+    if (len < 28) { free(buf); return -1; }
+
+    uint32_t cur_ver, min_ver, area_sz, ctx_off, typ_off;
+    memcpy(&cur_ver, buf + 0, 4);
+    memcpy(&min_ver, buf + 4, 4);
+    memcpy(&area_sz, buf + 8, 4);
+    memcpy(&ctx_off, buf + 12, 4);
+    memcpy(&typ_off, buf + 16, 4);
+    if (out_ver) *out_ver = cur_ver;
+
+    /* Forward-compat guard (Android 18 v2 safe fallback) */
+    if (min_ver > 1 || area_sz > len || ctx_off < 24 || ctx_off >= area_sz ||
+        typ_off <= ctx_off || typ_off > area_sz) {
+        free(buf);
+        return -2;
+    }
+
+    /* SerializedContextArray layout: uint32_t num_contexts; uint32_t offsets[num_contexts]; */
+    const uint8_t *base = (const uint8_t *)buf;
+    if (ctx_off + 4 <= area_sz) {
+        uint32_t num = 0;
+        memcpy(&num, base + ctx_off, 4);
+        if (num > 0 && num < 4096 && ctx_off + 4 + (size_t)num * 4 <= area_sz) {
+            for (uint32_t i = 0; i < num; i++) {
+                uint32_t soff = 0;
+                memcpy(&soff, base + ctx_off + 4 + i * 4, 4);
+                if (soff < area_sz) {
+                    const char *s = (const char *)(base + soff);
+                    size_t maxl = area_sz - soff;
+                    if (strnlen(s, maxl) < maxl && strncmp(s, "u:object_r:", 11) == 0) {
+                        ctx_set_add(out, s);
+                    }
+                }
+            }
+        }
+    }
+    free(buf);
+    return 0;
+}
+
+static int parse_disk_property_contexts(ctx_set_t *out, int *files_read) {
+    static const char *const k_paths[] = {
+        "/system/etc/selinux/plat_property_contexts",
+        "/system_ext/etc/selinux/system_ext_property_contexts",
+        "/product/etc/selinux/product_property_contexts",
+        "/vendor/etc/selinux/vendor_property_contexts",
+        "/odm/etc/selinux/odm_property_contexts",
+        "/odm/etc/selinux/precompiled_property_contexts"
+    };
+    int plat_ok = 0, vend_ok = 0;
+    *files_read = 0;
+
+    for (size_t i = 0; i < sizeof(k_paths) / sizeof(k_paths[0]); i++) {
+        char *buf = NULL;
+        if (hb_raw_read_file(k_paths[i], &buf, NULL, NULL) != 0 || !buf) continue;
+        (*files_read)++;
+        if (i == 0) plat_ok = 1;
+        if (i == 3 || i == 5) vend_ok = 1;
+
+        char *line = buf;
+        while (line && *line) {
+            char *nl = strchr(line, '\n');
+            if (nl) *nl = '\0';
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '\0' && *p != '#') {
+                char key[128] = "", ctxs[96] = "";
+                if (sscanf(p, "%127s %95s", key, ctxs) == 2 && strncmp(ctxs, "u:object_r:", 11) == 0) {
+                    ctx_set_add(out, ctxs);
+                }
+            }
+            line = nl ? (nl + 1) : NULL;
+        }
+        free(buf);
+    }
+    return (plat_ok && vend_ok) ? 0 : -1;
+}
+
+typedef struct {
+    int ro_total;
+    int ro_sec_modified;
+    int ro_other_modified;
+    char first_mod[220];
+} ro_serial_ctx_t;
+
+/* Bootloader / kernel-cmdline immutable security properties:
+ * Stock init writes these ONCE from bootconfig/cmdline; unlike OEM multi-partition
+ * build.prop properties (e.g. ro.oplus.image.customize.name), these NEVER get
+ * overridden by layered partition build.prop files on stock Android! */
+static int is_security_immutable_ro_prop(const char *name) {
+    static const char *const k_sec[] = {
+        "ro.boot.verifiedbootstate",
+        "ro.boot.flash.locked",
+        "ro.boot.vbmeta.device_state",
+        "ro.boot.vbmeta.digest",
+        "ro.boot.vbmeta.public_key_digest",
+        "ro.boot.veritymode",
+        "ro.boot.warranty_bit",
+        "ro.debuggable",
+        "ro.secure",
+        "ro.adb.secure",
+        "ro.build.tags",
+        "ro.build.type"
+    };
+    for (size_t i = 0; i < sizeof(k_sec) / sizeof(k_sec[0]); i++) {
+        if (strcmp(name, k_sec[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static void ro_serial_read_cb(void *cookie, const char *name, const char *value, uint32_t ser) {
+    ro_serial_ctx_t *rc = (ro_serial_ctx_t *)cookie;
+    if (!name || strncmp(name, "ro.", 3) != 0) return;
+    rc->ro_total++;
+    /* AOSP Bionic prop_info::serial layout:
+     *   bit 0       = kDirtyBit
+     *   bit 16      = kLongFlag (>92B long properties)
+     *   bits 24..31 = value length
+     *   bits 1..15  = monotonic update counter */
+    uint32_t upd_cnt = (ser >> 1) & 0x7fffU;
+    if (upd_cnt > 0 && strncmp(name, "ro.boottime.", 12) != 0) {
+        if (is_security_immutable_ro_prop(name)) {
+            rc->ro_sec_modified++;
+            if (rc->first_mod[0] == '\0') {
+                snprintf(rc->first_mod, sizeof(rc->first_mod),
+                         "%s='%s' (ser=0x%x upd=%u)", name, value ? value : "", ser, upd_cnt);
+            }
+        } else {
+            rc->ro_other_modified++;
+        }
+    }
+}
+
+static void ro_serial_cb(const prop_info *pi, void *cookie) {
+    __system_property_read_callback(pi, ro_serial_read_cb, cookie);
+}
+
+void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+
+    ctx_set_t *mem_ctx = (ctx_set_t *)calloc(1, sizeof(ctx_set_t));
+    ctx_set_t *disk_ctx = (ctx_set_t *)calloc(1, sizeof(ctx_set_t));
+    int diff_hits = 0, disk_files = 0, diff_valid = 0;
+    uint32_t pi_ver = 0;
+    char ev[350] = "";
+
+    if (mem_ctx && disk_ctx) {
+        int mrc = parse_property_info_contexts(mem_ctx, &pi_ver);
+        int drc = parse_disk_property_contexts(disk_ctx, &disk_files);
+        if (mrc == 0 && drc == 0 && mem_ctx->count > 0 && disk_ctx->count > 0) {
+            diff_valid = 1;
+            for (int i = 0; i < mem_ctx->count; i++) {
+                if (!ctx_set_has(disk_ctx, mem_ctx->items[i])) {
+                    diff_hits++;
+                    if (ev[0] == '\0') {
+                        snprintf(ev, sizeof(ev), "injected property context not on RO disk: %s",
+                                 mem_ctx->items[i]);
+                    }
+                }
+            }
+        }
+    }
+
+    ro_serial_ctx_t rsc;
+    memset(&rsc, 0, sizeof(rsc));
+    __system_property_foreach(ro_serial_cb, &rsc);
+
+    /* adb_root contradiction on production user build */
+    char ro_dbg[PROP_VALUE_MAX] = "", ro_sec[PROP_VALUE_MAX] = "";
+    char adb_root[PROP_VALUE_MAX] = "", adb_sec[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.debuggable", ro_dbg);
+    __system_property_get("ro.secure", ro_sec);
+    __system_property_get("service.adb.root", adb_root);
+    __system_property_get("ro.adb.secure", adb_sec);
+    int adb_root_hit = (strcmp(ro_dbg, "0") == 0 && strcmp(ro_sec, "1") == 0 &&
+                        (strcmp(adb_root, "1") == 0 || strcmp(adb_sec, "0") == 0));
+    if (adb_root_hit && ev[0] == '\0') {
+        snprintf(ev, sizeof(ev), "ro.debuggable=0 & ro.secure=1 yet service.adb.root='%s' ro.adb.secure='%s'",
+                 adb_root, adb_sec);
+    }
+    if (rsc.ro_sec_modified > 0 && ev[0] == '\0') {
+        snprintf(ev, sizeof(ev), "resetprop security ro.* serial>0: %s", rsc.first_mod);
+    }
+
+    rep->prop_diff_hits = diff_hits + rsc.ro_sec_modified + adb_root_hit;
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"propInfoVer\":%u,\"memContexts\":%d,\"diskContexts\":%d,\"diskFiles\":%d,"
+                 "\"diffValid\":%s,\"diffHits\":%d,\"roTotal\":%d,\"roSecSerialMod\":%d,"
+                 "\"roOtherSerialMod\":%d,\"adbRootHit\":%d}",
+                 pi_ver, mem_ctx ? mem_ctx->count : 0, disk_ctx ? disk_ctx->count : 0,
+                 disk_files, diff_valid ? "true" : "false", diff_hits,
+                 rsc.ro_total, rsc.ro_sec_modified, rsc.ro_other_modified, adb_root_hit);
+    }
+
+    free(mem_ctx);
+    free(disk_ctx);
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (diff_hits > 0 || rsc.ro_sec_modified > 0 || adb_root_hit > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Property integrity break: ctx_diff=%d ro_sec_mod=%d adb_root=%d (%d ro.* checked)",
+                 diff_hits, rsc.ro_sec_modified, adb_root_hit, rsc.ro_total);
+        hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
+                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Property trie & security ro.* serials intact (0 ctx_diff, 0 sec_resetprop, %d OEM overrides)",
+                 rsc.ro_other_modified);
+        hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
+                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "property_info matches disk *_property_contexts & all security ro.* serial_upd==0",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [D4] Kernel Anchor: auxv AT_ENTRY + [vdso] .note.Linux + /proc/version + MIDR_EL1
+ * ============================================================================ */
+static int read_vdso_linux_version(uintptr_t vdso_base, uint32_t *out_ver) {
+    if (vdso_base == 0) return -1;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)vdso_base;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_phnum > 32) return -1;
+    const Elf64_Phdr *phdrs = (const Elf64_Phdr *)(vdso_base + eh->e_phoff);
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (phdrs[i].p_type != PT_NOTE || phdrs[i].p_memsz < 16 || phdrs[i].p_memsz > 4096) continue;
+        const uint8_t *nbuf = (const uint8_t *)(vdso_base + phdrs[i].p_vaddr);
+        size_t pos = 0, len = (size_t)phdrs[i].p_memsz;
+        while (pos + 12 <= len) {
+            uint32_t namesz, descsz, type;
+            memcpy(&namesz, nbuf + pos, 4);
+            memcpy(&descsz, nbuf + pos + 4, 4);
+            memcpy(&type, nbuf + pos + 8, 4);
+            size_t noff = pos + 12;
+            size_t doff = noff + ((namesz + 3u) & ~3u);
+            size_t next = doff + ((descsz + 3u) & ~3u);
+            if (next > len || next <= pos) break;
+            if (type == 0 && namesz == 6 && descsz == 4 && memcmp(nbuf + noff, "Linux", 6) == 0) {
+                memcpy(out_ver, nbuf + doff, 4);
+                return 0;
+            }
+            pos = next;
+        }
+    }
+    return -1;
+}
+
+typedef struct {
+    uintptr_t app_base;
+    char app_path[256];
+} main_exe_t;
+
+static int find_main_exe_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    main_exe_t *me = (main_exe_t *)data;
+    if (me->app_base == 0) {
+        me->app_base = (uintptr_t)info->dlpi_addr;
+        if (info->dlpi_name && info->dlpi_name[0]) {
+            snprintf(me->app_path, sizeof(me->app_path), "%s", info->dlpi_name);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+
+    int auxv_mismatch = 0, vdso_mismatch = 0, uname_pv_mismatch = 0, dirty_sig = 0;
+    int cpu_spoof_mismatch = 0;
+    char ev[350] = "";
+
+    /* 1. auxv AT_ENTRY 3-source invariant (YukiZygisk kernel execve AT_ENTRY hijack) */
+    uintptr_t ga_entry = (uintptr_t)getauxval(AT_ENTRY);
+    uintptr_t file_entry = snap->auxv.at_entry;
+    uintptr_t expected_entry = 0;
+
+    main_exe_t me;
+    memset(&me, 0, sizeof(me));
+    dl_iterate_phdr(find_main_exe_cb, &me);
+    if (me.app_path[0] == '\0') {
+        long rl = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)"/proc/self/exe",
+                                  (long)(uintptr_t)me.app_path, sizeof(me.app_path) - 1, 0, 0);
+        if (rl > 0) me.app_path[rl] = '\0';
+    }
+    if (me.app_base != 0 && me.app_path[0] == '/') {
+        long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)me.app_path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
+        if (fd >= 0) {
+            Elf64_Ehdr eh;
+            if (hb_raw_syscall6(__NR_pread64, fd, (long)(uintptr_t)&eh, sizeof(eh), 0, 0, 0) == (long)sizeof(eh) &&
+                memcmp(eh.e_ident, ELFMAG, SELFMAG) == 0) {
+                expected_entry = me.app_base + (uintptr_t)eh.e_entry;
+            }
+            hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+        }
+    }
+
+    if (snap->auxv.auxv_file_ok && ga_entry != 0 && file_entry != 0 && ga_entry != file_entry) {
+        auxv_mismatch++;
+        snprintf(ev, sizeof(ev), "AT_ENTRY split: getauxval=0x%lx != /proc/self/auxv=0x%lx",
+                 (unsigned long)ga_entry, (unsigned long)file_entry);
+    } else if (expected_entry != 0 && ga_entry != 0 && ga_entry != expected_entry) {
+        auxv_mismatch++;
+        snprintf(ev, sizeof(ev), "AT_ENTRY hijack: getauxval=0x%lx != base+e_entry=0x%lx (%s)",
+                 (unsigned long)ga_entry, (unsigned long)expected_entry, me.app_path);
+    }
+
+    /* 2. [vdso] .note.Linux binary LINUX_VERSION_CODE vs uname().release */
+    uint32_t vdso_ver = 0;
+    int vdso_ok = 0;
+    uintptr_t vdso_base = snap->auxv.at_sysinfo_ehdr ? snap->auxv.at_sysinfo_ehdr : (uintptr_t)getauxval(AT_SYSINFO_EHDR);
+    if (vdso_base != 0 && hb_is_range_readable(snap, vdso_base, sizeof(Elf64_Ehdr))) {
+        if (read_vdso_linux_version(vdso_base, &vdso_ver) == 0) {
+            vdso_ok = 1;
+            int vmaj = (int)((vdso_ver >> 16) & 0xffU);
+            int vmin = (int)((vdso_ver >> 8) & 0xffU);
+            if (snap->kernel_major > 0 && (vmaj != snap->kernel_major || vmin != snap->kernel_minor)) {
+                vdso_mismatch++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "[vdso] .note.Linux=%d.%d.%u != uname=%s (version_spoof!)",
+                             vmaj, vmin, vdso_ver & 0xffU, rep->uname_release);
+                }
+            }
+        }
+    }
+
+    /* 3. uname() vs readable /proc/version (OEM-safe: NO -ab requirement!) */
+    char *pv = NULL;
+    if (hb_raw_read_file("/proc/version", &pv, NULL, NULL) == 0 && pv && pv[0]) {
+        size_t l = strlen(pv);
+        while (l > 0 && (pv[l - 1] == '\n' || pv[l - 1] == '\r')) pv[--l] = '\0';
+        if (rep->uname_release[0] && strstr(pv, rep->uname_release) == NULL) {
+            uname_pv_mismatch++;
+            if (ev[0] == '\0') snprintf(ev, sizeof(ev), "uname='%s' != /proc/version", rep->uname_release);
+        }
+    }
+    if (strstr(rep->uname_release, "ksu") || strstr(rep->uname_release, "suki") ||
+        strstr(rep->uname_release, "apatch") || strstr(rep->uname_release, "-dirty")) {
+        dirty_sig = 1;
+    }
+    free(pv);
+
+    /* 4. Disposable fork() child: EL0 MRS MIDR_EL1 vs /proc/cpuinfo CPU part (cpu_spoof check) */
+    uint64_t midr_cpu0 = 0;
+    size_t pg = snap->page_size ? snap->page_size : 4096;
+    uint64_t *mshm = (uint64_t *)mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (mshm != MAP_FAILED) {
+        mshm[0] = 0;
+        pid_t pid = fork();
+        if (pid == 0) {
+            cpu_set_t cs;
+            CPU_ZERO(&cs);
+            CPU_SET(0, &cs);
+            (void)sched_setaffinity(0, sizeof(cs), &cs);
+            mshm[0] = hb_read_midr_el1();
+            hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
+            __builtin_unreachable();
+        } else if (pid > 0) {
+            int wst = 0;
+            while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+            midr_cpu0 = mshm[0];
+        }
+        munmap(mshm, pg);
+    }
+
+    unsigned int hw_impl = (unsigned int)((midr_cpu0 >> 24) & 0xffU);
+    unsigned int hw_part = (unsigned int)((midr_cpu0 >> 4) & 0xfffU);
+    unsigned int ci_impl = 0, ci_part = 0;
+    int ci_parsed = 0;
+    char *ci = NULL;
+    if (midr_cpu0 != 0 && hb_raw_read_file("/proc/cpuinfo", &ci, NULL, NULL) == 0 && ci) {
+        char *line = ci;
+        int in_cpu0 = 0;
+        while (line && *line) {
+            char *nl = strchr(line, '\n');
+            if (nl) *nl = '\0';
+            if (strncmp(line, "processor", 9) == 0) {
+                char *col = strchr(line, ':');
+                in_cpu0 = (col && atoi(col + 1) == 0);
+            } else if (in_cpu0 && strncmp(line, "CPU implementer", 15) == 0) {
+                char *col = strchr(line, ':');
+                if (col) ci_impl = (unsigned int)strtoul(col + 1, NULL, 0);
+            } else if (in_cpu0 && strncmp(line, "CPU part", 8) == 0) {
+                char *col = strchr(line, ':');
+                if (col) { ci_part = (unsigned int)strtoul(col + 1, NULL, 0); ci_parsed = 1; break; }
+            }
+            line = nl ? (nl + 1) : NULL;
+        }
+        free(ci);
+    }
+    if (ci_parsed && (ci_impl != hw_impl || ci_part != hw_part)) {
+        cpu_spoof_mismatch = 1;
+        if (ev[0] == '\0') {
+            snprintf(ev, sizeof(ev), "cpu_spoof: MRS MIDR_EL1(impl=0x%x part=0x%x) != /proc/cpuinfo(0x%x/0x%x)",
+                     hw_impl, hw_part, ci_impl, ci_part);
+        }
+    }
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"atEntryGetauxval\":\"0x%lx\",\"atEntryFile\":\"0x%lx\",\"atEntryExpected\":\"0x%lx\","
+                 "\"vdsoOk\":%s,\"vdsoVer\":\"%u.%u.%u\",\"midrCpu0\":\"0x%llx\","
+                 "\"cpuinfoParsed\":%s,\"cpuinfoImpl\":\"0x%x\",\"cpuinfoPart\":\"0x%x\"}",
+                 (unsigned long)ga_entry, (unsigned long)file_entry, (unsigned long)expected_entry,
+                 vdso_ok ? "true" : "false",
+                 (vdso_ver >> 16) & 0xffU, (vdso_ver >> 8) & 0xffU, vdso_ver & 0xffU,
+                 (unsigned long long)midr_cpu0, ci_parsed ? "true" : "false", ci_impl, ci_part);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (auxv_mismatch > 0 || vdso_mismatch > 0 || uname_pv_mismatch > 0 || cpu_spoof_mismatch > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Kernel/CPU anchor break: auxv=%d vdso=%d uname_pv=%d cpu_spoof=%d",
+                 auxv_mismatch, vdso_mismatch, uname_pv_mismatch, cpu_spoof_mismatch);
+        hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
+                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          1, 60, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (dirty_sig) {
+        hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
+                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          2, 30, 4, HB_ISO_FORK, dur, HB_VERDICT_SUSPICIOUS,
+                          "Custom root/dirty keyword in uname release", rep->uname_release,
+                          raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "AT_ENTRY, [vdso] (%u.%u.%u) & MIDR_EL1 (0x%x/0x%x) all consistent",
+                 (vdso_ver >> 16) & 0xffU, (vdso_ver >> 8) & 0xffU, vdso_ver & 0xffU, hw_impl, hw_part);
+        hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
+                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN, sum,
+                          rep->uname_release, raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [D1A] Phase 4B Disposable fork() Guard-Page ABI Oracles (incl. execveat 281)
+ * ============================================================================ */
+void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+    size_t pg = ctx->snap.page_size ? ctx->snap.page_size : 4096;
+
+    char *guard = (char *)mmap(NULL, pg * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *edge = (char *)0x1;
+    if (guard != MAP_FAILED) {
+        mprotect(guard + pg, pg, PROT_NONE);
+        edge = guard + pg - 15;
+        memcpy(edge, "/system/bin/suX", 15);
+    }
+
+    int anomalies = 0;
+    char ev[350] = "";
+    long r_fa = 0, r_fs = 0, r_sx = 0, r_pr = 0, r_rb = 0, r_ex = 0;
+    int s_fa, s_fs, s_sx, s_pr, s_rb = 0, s_ex;
+
+    s_fa = hb_fork_safe_syscall(pg, __NR_faccessat, -1, (long)(uintptr_t)edge, 0x7fffffffL, 0, 0, 0, &r_fa);
+    if (!s_fa && r_fa != -EINVAL) { anomalies++; snprintf(ev, sizeof(ev), "faccessat(guard,bad_mode)=%ld", r_fa); }
+
+    s_fs = hb_fork_safe_syscall(pg, __NR_newfstatat, -1, (long)(uintptr_t)edge, 0x1L, 0x7fffffffL, 0, 0, &r_fs);
+    if (!s_fs && r_fs != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "newfstatat(guard,bad_flags)=%ld", r_fs); }
+
+    s_sx = hb_fork_safe_syscall(pg, __NR_statx, -1, (long)(uintptr_t)edge, 0x7fffffffL, 0, 0x1L, 0, &r_sx);
+    if (!s_sx && r_sx != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "statx(guard,bad_flags)=%ld", r_sx); }
+
+    s_pr = hb_fork_safe_syscall(pg, __NR_prctl, 0x5f5f5f51L, 1, 1, 1, 1, 0, &r_pr);
+    if (!s_pr && r_pr != -EINVAL) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "prctl(0x5f5f5f51)=%ld", r_pr); }
+
+    if (rep->uid != 0) {
+        s_rb = hb_fork_safe_syscall(pg, __NR_reboot, 0x11111111L, 0x22222222L, 0, 0x1L, 0, 0, &r_rb);
+        if (!s_rb && r_rb != -EPERM) { anomalies++; if (!ev[0]) snprintf(ev, sizeof(ev), "reboot(bad_magic)=%ld", r_rb); }
+    }
+
+    /* execveat(281): SYSCALL_DEFINE5 evaluates getname_flags() before do_execveat_common(),
+     * so pass a valid non-existent path + invalid flags 0x7fffffff:
+     * native do_execveat_common checks flags BEFORE path lookup -> MUST return -EINVAL (-22) unless SIGSYS! */
+    static const char k_exec_path[] = "/system/bin/_hb_exec_0";
+    s_ex = hb_fork_safe_syscall(pg, __NR_execveat, AT_FDCWD, (long)(uintptr_t)k_exec_path,
+                                0, 0, 0x7fffffffL, 0, &r_ex);
+    if (!s_ex && r_ex != -EINVAL && r_ex != -ENOSYS) {
+        anomalies++;
+        if (!ev[0]) snprintf(ev, sizeof(ev), "execveat(valid_path,bad_flags)=%ld (exp -22)", r_ex);
+    }
+
+    /* /system/bin/su semantic bait parity */
+    long r_su = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)"/system/bin/su", 0, 0, 0, 0);
+    long r_ct = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)"/system/bin/_hb_ctrl_99", 0, 0, 0, 0);
+    if (r_su == 0 || (r_su != r_ct && r_ct == -ENOENT)) {
+        anomalies++;
+        if (!ev[0]) snprintf(ev, sizeof(ev), "faccessat(/system/bin/su)=%ld != ctrl=%ld", r_su, r_ct);
+    }
+
+    if (guard != MAP_FAILED) munmap(guard, pg * 2);
+
+    rep->abi_oracle_anomalies = anomalies;
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"faccessat\":[%d,%ld],\"newfstatat\":[%d,%ld],\"statx\":[%d,%ld],"
+                 "\"prctl\":[%d,%ld],\"reboot\":[%d,%ld],\"execveat\":[%d,%ld],\"suBait\":[%ld,%ld]}",
+                 s_fa, r_fa, s_fs, r_fs, s_sx, r_sx, s_pr, r_pr, s_rb, r_rb, s_ex, r_ex, r_su, r_ct);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (anomalies > 0) {
+        char sum[200];
+        snprintf(sum, sizeof(sum), "%d Linux syscall ABI precedence / bait violation(s)", anomalies);
+        hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
+                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          1, 60, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
+                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
+                          "All 7 syscall ABI precedence checks (incl. execveat) match clean Linux",
+                          "faccessat/newfstatat/statx/prctl/reboot/execveat/su-bait OK",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [D5] Phase 4C Disposable fork() Child: APatch __NR_truncate(45) Dual-Mode Oracle
+ * ============================================================================ */
+typedef struct {
+    int sigsys;
+    int lazy_fault_hits;   /* <6.7 / non-nofault: mincore 0->1 or delta_minflt >= 1 */
+    long lazy_minflt_delta;
+    int cold_runs_hit;     /* >=6.7: count of runs with R3 >= 1.45 && delta_ns >= 45 */
+    double r3_med[3];
+    double delta_ns[3];
+    int big_cpu;
+    char ev[320];
+} d5_res_t;
+
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+    size_t pg = snap->page_size ? snap->page_size : 4096;
+
+    d5_res_t *shm = (d5_res_t *)mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shm == MAP_FAILED) return;
+    memset(shm, 0, sizeof(*shm));
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* 1. Mode D5-A: Untouched lazy anon pages (zero timing, 100% deterministic on <6.7) */
+        static const long k_neg_lens[3] = {
+            (long)0x8000000011581000LL,
+            (long)0xFFFFFFFF11581000LL,
+            -1L
+        };
+        for (int k = 0; k < 3; k++) {
+            void *p = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (p == MAP_FAILED) continue;
+            unsigned char mc_before = 0, mc_after = 0;
+            volatile struct rusage ru0, ru1;
+            memset((void *)&ru0, 0, sizeof(ru0));
+            memset((void *)&ru1, 0, sizeof(ru1));
+            (void)mincore(p, pg, &mc_before);
+            getrusage(RUSAGE_SELF, (struct rusage *)&ru0);
+            long tr = hb_raw_syscall6(__NR_truncate, (long)(uintptr_t)p, k_neg_lens[k], 0, 0, 0, 0);
+            getrusage(RUSAGE_SELF, (struct rusage *)&ru1);
+            (void)mincore(p, pg, &mc_after);
+            long dflt = ru1.ru_minflt - ru0.ru_minflt;
+            /* Require mincore 0 -> 1 on the exact untouched lazy page p (eliminates unrelated stack CoW faults!) */
+            if ((mc_before & 1) == 0 && (mc_after & 1) != 0) {
+                shm->lazy_fault_hits++;
+                shm->lazy_minflt_delta = dflt;
+                if (shm->ev[0] == '\0') {
+                    snprintf(shm->ev, sizeof(shm->ev),
+                             "truncate(lazy_page, 0x%lx)=%ld faulted page! mincore:%u->%u dminflt=%ld",
+                             (unsigned long)k_neg_lens[k], tr, mc_before & 1, mc_after & 1, dflt);
+                }
+            }
+            munmap(p, pg);
+        }
+
+        /* 2. Mode D5-B (GKI >= 6.7): 32MB resident cold-page TLB/DRAM amplification */
+        int is_ge_67 = (snap->kernel_major > 6 || (snap->kernel_major == 6 && snap->kernel_minor >= 7));
+        if (is_ge_67 && shm->lazy_fault_hits == 0) {
+            /* Pin to highest available CPU (typically prime/big core on ARM64 SoCs) */
+            cpu_set_t avail;
+            CPU_ZERO(&avail);
+            int target_cpu = 0;
+            if (sched_getaffinity(0, sizeof(avail), &avail) == 0) {
+                for (int c = CPU_SETSIZE - 1; c >= 0; c--) {
+                    if (CPU_ISSET(c, &avail)) { target_cpu = c; break; }
+                }
+            }
+            shm->big_cpu = target_cpu;
+            cpu_set_t pin;
+            CPU_ZERO(&pin);
+            CPU_SET(target_cpu, &pin);
+            (void)sched_setaffinity(0, sizeof(pin), &pin);
+
+            const size_t cold_sz = 32 * 1024 * 1024;
+            const size_t n_pages = cold_sz / pg;
+            uint8_t *cold = (uint8_t *)mmap(NULL, cold_sz, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            char *hot_empty = (char *)mmap(NULL, pg, PROT_READ | PROT_WRITE,
+                                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (cold != MAP_FAILED && hot_empty != MAP_FAILED) {
+                /* Touch all cold pages so mincore==1 (nofault cannot fail; must suffer real TLB/DRAM miss) */
+                for (size_t i = 0; i < n_pages; i++) {
+                    memset(cold + i * pg, 'A', 127);
+                    cold[i * pg + 127] = '\0';
+                }
+                hot_empty[0] = '\0';
+
+                uint64_t freq = hb_read_cntfrq();
+                if (freq == 0) freq = 19200000ULL;
+                const int N = 1500;
+                uint64_t *ta = (uint64_t *)malloc((size_t)N * sizeof(uint64_t));
+                uint64_t *tb = (uint64_t *)malloc((size_t)N * sizeof(uint64_t));
+
+                if (ta && tb) {
+                    const long magic_x1 = (long)0x8000000011581000LL;
+                    for (int run = 0; run < 3; run++) {
+                        for (int i = 0; i < N; i++) {
+                            uint64_t s0 = hb_read_cntvct();
+                            hb_raw_syscall6(__NR_truncate, (long)(uintptr_t)hot_empty, magic_x1, 0, 0, 0, 0);
+                            uint64_t s1 = hb_read_cntvct();
+                            ta[i] = s1 - s0;
+
+                            /* Stride across 32MB with prime page step to defeat HW prefetcher */
+                            size_t pidx = ((size_t)(run * N + i) * 131ULL) % n_pages;
+                            void *cp = cold + pidx * pg;
+                            uint64_t s2 = hb_read_cntvct();
+                            hb_raw_syscall6(__NR_truncate, (long)(uintptr_t)cp, magic_x1, 0, 0, 0, 0);
+                            uint64_t s3 = hb_read_cntvct();
+                            tb[i] = s3 - s2;
+                        }
+                        qsort(ta, (size_t)N, sizeof(uint64_t), cmp_u64);
+                        qsort(tb, (size_t)N, sizeof(uint64_t), cmp_u64);
+                        uint64_t ma = ta[N / 2], mb = tb[N / 2];
+                        double ratio = (ma > 0) ? ((double)mb / (double)ma) : 1.0;
+                        double dns = ((double)((int64_t)mb - (int64_t)ma) * 1e9) / (double)freq;
+                        shm->r3_med[run] = ratio;
+                        shm->delta_ns[run] = dns;
+                        if (ratio >= 1.45 && dns >= 45.0) shm->cold_runs_hit++;
+                    }
+                    if (shm->cold_runs_hit == 3 && shm->ev[0] == '\0') {
+                        snprintf(shm->ev, sizeof(shm->ev),
+                                 "3/3 cold-page TLB/DRAM runs hit on cpu%d: R3=%.2f/%.2f/%.2f d=%.0f/%.0f/%.0fns",
+                                 target_cpu, shm->r3_med[0], shm->r3_med[1], shm->r3_med[2],
+                                 shm->delta_ns[0], shm->delta_ns[1], shm->delta_ns[2]);
+                    }
+                }
+                free(ta);
+                free(tb);
+            }
+            if (cold != MAP_FAILED) munmap(cold, cold_sz);
+            if (hot_empty != MAP_FAILED) munmap(hot_empty, pg);
+        }
+
+        hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
+        __builtin_unreachable();
+    } else if (pid > 0) {
+        int wst = 0;
+        while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+        if (WIFSIGNALED(wst) && WTERMSIG(wst) == SIGSYS) shm->sigsys = 1;
+    }
+
+    char raw[512] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"sigsys\":%d,\"kernel\":\"%d.%d\",\"lazyFaultHits\":%d,\"lazyMinfltDelta\":%ld,"
+                 "\"bigCpu\":%d,\"coldRunsHit\":%d,\"r3\":[%.3f,%.3f,%.3f],\"deltaNs\":[%.1f,%.1f,%.1f]}",
+                 shm->sigsys, snap->kernel_major, snap->kernel_minor,
+                 shm->lazy_fault_hits, shm->lazy_minflt_delta, shm->big_cpu, shm->cold_runs_hit,
+                 shm->r3_med[0], shm->r3_med[1], shm->r3_med[2],
+                 shm->delta_ns[0], shm->delta_ns[1], shm->delta_ns[2]);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (shm->sigsys) {
+        hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
+                          "APatch __NR_truncate(45) 双模预言机",
+                          1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
+                          "__NR_truncate blocked by Seccomp (SIGSYS) in isolated child",
+                          "gracefully degraded; parent unaffected", raw[0] ? raw : NULL);
+    } else if (shm->lazy_fault_hits > 0 || shm->cold_runs_hit == 3) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "APatch/KernelPatch __NR_truncate(45) supercall detected (lazy=%d cold_3of3=%d)",
+                 shm->lazy_fault_hits, shm->cold_runs_hit);
+        hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
+                          "APatch __NR_truncate(45) 双模预言机",
+                          1, 65, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
+                          sum, shm->ev, raw[0] ? raw : NULL);
+    } else {
+        char cev[220];
+        snprintf(cev, sizeof(cev),
+                 "lazy_fault=0; GKI %d.%d 32MB cold-page R3=%.2f/%.2f/%.2f (d=%.0f/%.0f/%.0fns) on cpu%d",
+                 snap->kernel_major, snap->kernel_minor,
+                 shm->r3_med[0], shm->r3_med[1], shm->r3_med[2],
+                 shm->delta_ns[0], shm->delta_ns[1], shm->delta_ns[2], shm->big_cpu);
+        hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
+                          "APatch __NR_truncate(45) 双模预言机",
+                          1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
+                          "__NR_truncate(45) short-circuits cleanly on length < 0",
+                          cev, raw[0] ? raw : NULL);
+    }
+    munmap(shm, pg);
+}

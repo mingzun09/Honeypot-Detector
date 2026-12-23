@@ -1,0 +1,1257 @@
+#define _GNU_SOURCE
+#include "hb_internal.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <link.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
+#include <sys/vfs.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef AT_FDCWD
+#define AT_FDCWD -100
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+#ifndef HWCAP_PACA
+#define HWCAP_PACA (1UL << 30)
+#endif
+#ifndef HWCAP2_BTI
+#define HWCAP2_BTI (1UL << 17)
+#endif
+#ifndef HWCAP2_MTE
+#define HWCAP2_MTE (1UL << 18)
+#endif
+#ifndef HWCAP2_MTE3
+#define HWCAP2_MTE3 (1UL << 22)
+#endif
+
+uint64_t hb_monotonic_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000);
+}
+
+int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out_errno) {
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (out_errno) *out_errno = 0;
+
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) {
+        if (out_errno) *out_errno = (int)(-fd);
+        return -1;
+    }
+
+    size_t cap = 65536;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+        if (out_errno) *out_errno = ENOMEM;
+        return -1;
+    }
+
+    for (;;) {
+        if (len + 16384 + 1 > cap) {
+            size_t ncap = cap * 2;
+            if (ncap > 32 * 1024 * 1024) break; /* 32 MB safety cap */
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb) {
+                free(buf);
+                hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+                if (out_errno) *out_errno = ENOMEM;
+                return -1;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        long r = hb_raw_syscall6(__NR_read, fd, (long)(uintptr_t)(buf + len), 16384, 0, 0, 0);
+        if (r == -EINTR) continue;
+        if (r <= 0) break;
+        len += (size_t)r;
+    }
+
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    buf[len] = '\0';
+    if (out_buf) *out_buf = buf;
+    else free(buf);
+    if (out_len) *out_len = len;
+    return 0;
+}
+
+long hb_raw_statx(int dirfd, const char *path, int flags, unsigned int mask, hb_statx_t *stx) {
+    memset(stx, 0, sizeof(*stx));
+    return hb_raw_syscall6(__NR_statx, (long)dirfd, (long)(uintptr_t)path,
+                           (long)flags, (long)mask, (long)(uintptr_t)stx, 0);
+}
+
+/* ============================================================================
+ * OEM Structural Overlay Whitelist (Zero-Blacklist Semantic Filtering)
+ * ============================================================================ */
+static int hb_is_ro_oem_prefix(const char *p) {
+    static const char *const k_prefixes[] = {
+        "/system", "/system_ext", "/vendor", "/product", "/odm",
+        "/vendor_dlkm", "/system_dlkm", "/my_", "/mnt/vendor/my_",
+        "/mnt/vendor/mi_ext", "/mi_ext", "/mnt/opex",
+        "/prism", "/optics", "/carrier", "/omr", "/spu",
+        "/vgc", "/oem", "/cust", "/hw_product", "/version",
+        "/preas", "/preload", "/odm_ext", "/fsg", "/idd", "/xrom"
+    };
+    for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
+        size_t len = strlen(k_prefixes[i]);
+        if (strncmp(p, k_prefixes[i], len) == 0) return 1;
+    }
+    return 0;
+}
+
+int hb_is_legit_oem_overlay(const hb_mnt_t *m) {
+    if (!m || strstr(m->fs_type, "overlay") == NULL) return 0;
+    /* 1. Must be read-only */
+    if (!m->is_ro) return 0;
+    /* 2. Must NOT contain upperdir= or workdir= */
+    if (strstr(m->super_opts, "upperdir=") != NULL || strstr(m->super_opts, "workdir=") != NULL) return 0;
+    /* 3. Must NOT reference /data/, /cache/, /debug_ramdisk, /mnt/adb */
+    if (strstr(m->super_opts, "/data/") != NULL ||
+        strstr(m->super_opts, "/cache/") != NULL ||
+        strstr(m->super_opts, "/debug_ramdisk") != NULL ||
+        strstr(m->super_opts, "/mnt/adb") != NULL) return 0;
+
+    /* 4. Every colon-separated segment in lowerdir= must reside inside RO system/OEM prefixes */
+    const char *ld = strstr(m->super_opts, "lowerdir=");
+    if (!ld) return 0;
+    ld += 9;
+    const char *end = strchr(ld, ',');
+    size_t ld_len = end ? (size_t)(end - ld) : strlen(ld);
+    if (ld_len == 0 || ld_len >= 500) return 0;
+
+    char copy[512];
+    memcpy(copy, ld, ld_len);
+    copy[ld_len] = '\0';
+
+    int segs = 0;
+    char *saveptr = NULL;
+    for (char *tok = strtok_r(copy, ":", &saveptr); tok; tok = strtok_r(NULL, ":", &saveptr)) {
+        segs++;
+        if (!hb_is_ro_oem_prefix(tok)) return 0;
+    }
+    return segs > 0;
+}
+
+int hb_is_ro_system_partition(const char *mp) {
+    static const char *const k_roots[] = {
+        "/system", "/vendor", "/product", "/odm", "/system_ext",
+        "/vendor_dlkm", "/system_dlkm",
+        "/my_product", "/my_stock", "/my_region", "/my_preload",
+        "/my_heytap", "/my_engineering", "/my_bigball", "/my_carrier",
+        "/my_manifest", "/my_company",
+        "/mi_ext", "/mnt/vendor/mi_ext",
+        "/prism", "/optics", "/vgc", "/hw_product", "/cust", "/odm_ext"
+    };
+    for (size_t i = 0; i < sizeof(k_roots) / sizeof(k_roots[0]); i++) {
+        if (strcmp(mp, k_roots[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int hb_path_matches_mp(const char *path, const char *mp) {
+    size_t mplen = strlen(mp);
+    if (mplen == 1 && mp[0] == '/') return path[0] == '/';
+    if (strncmp(path, mp, mplen) != 0) return 0;
+    return (path[mplen] == '\0' || path[mplen] == '/');
+}
+
+const hb_mnt_t *hb_find_covering_mount(const hb_mnt_t *mnts, int n, const char *path) {
+    const hb_mnt_t *best = NULL;
+    size_t best_len = 0;
+    for (int i = 0; i < n; i++) {
+        if (hb_path_matches_mp(path, mnts[i].mp)) {
+            size_t len = strlen(mnts[i].mp);
+            if (len >= best_len) {
+                best_len = len;
+                best = &mnts[i];
+            }
+        }
+    }
+    return best;
+}
+
+/* ============================================================================
+ * VMA Binary Search (ARM64 TBI/MTE & XPACI Tag-Safe) & ART JIT Verifier
+ * ============================================================================ */
+const hb_vma_t *hb_find_vma(const hb_proc_snap_t *snap, uintptr_t raw_addr, int is_code) {
+    if (!snap || !snap->vmas || snap->vma_count <= 0) return NULL;
+    uintptr_t addr = is_code ? hb_strip_code_ptr(raw_addr) : hb_strip_data_ptr(raw_addr);
+    int lo = 0, hi = snap->vma_count - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (addr < snap->vmas[mid].start) hi = mid - 1;
+        else if (addr >= snap->vmas[mid].end) lo = mid + 1;
+        else return &snap->vmas[mid];
+    }
+    return NULL;
+}
+
+int hb_is_range_readable(const hb_proc_snap_t *snap, uintptr_t raw_addr, size_t len) {
+    uintptr_t addr = hb_strip_data_ptr(raw_addr);
+    if (addr == 0 || len == 0) return 0;
+    uintptr_t cur = addr;
+    uintptr_t end = addr + len;
+    if (end < addr) return 0;
+    while (cur < end) {
+        const hb_vma_t *v = hb_find_vma(snap, cur, 0);
+        if (!v || !v->r) return 0;
+        if (v->end >= end) return 1;
+        cur = v->end;
+    }
+    return 1;
+}
+
+/* Verified ART JIT check (Android 13-17):
+ * Real ART JIT exec mappings are MAP_SHARED (s=1) and share an inode with a
+ * paired /memfd:jit* or [anon_shmem:dalvik-*jit*] mapping; private (r-xp)
+ * fake "jit-cache" mappings are rejected! */
+int hb_is_verified_art_jit(const hb_proc_snap_t *snap, const hb_vma_t *v) {
+    if (!v || !v->path[0]) return 0;
+    int name_match = (strstr(v->path, "dalvik-jit-code-cache") != NULL ||
+                      strstr(v->path, "dalvik-zygote-jit-code-cache") != NULL ||
+                      strstr(v->path, "jit-zygote-cache") != NULL ||
+                      strstr(v->path, "jit-cache") != NULL);
+    if (!name_match) return 0;
+
+    /* Android 14-17 standard: MAP_SHARED (r-xs) with matching shmem inode */
+    if (v->s && v->inode != 0 && snap) {
+        for (int i = 0; i < snap->vma_count; i++) {
+            const hb_vma_t *o = &snap->vmas[i];
+            if (o != v && o->s && o->inode == v->inode &&
+                (strstr(o->path, "jit") != NULL)) {
+                return 1;
+            }
+        }
+        /* Even single shared jit-zygote-cache (e.g. if ro map omitted) is MAP_SHARED + dev 00:01 */
+        if (v->dev_major == 0 && (v->dev_minor == 1 || v->dev_minor == 0)) return 1;
+    }
+    /* Android 13 legacy fallback: [anon:dalvik-jit-code-cache] (no \x7fELF header) */
+    if (strncmp(v->path, "[anon:dalvik-jit-code-cache", 27) == 0 ||
+        strncmp(v->path, "[anon:dalvik-zygote-jit-code-cache", 34) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Strictly the 6 ELFs guaranteed preloaded before Zygote fork() */
+int hb_is_preloaded_core_elf(const char *path) {
+    if (!path || !path[0]) return 0;
+    const char *base = strrchr(path, '/');
+    base = base ? (base + 1) : path;
+    static const char *const k_pre[] = {
+        "app_process64", "libc.so", "libandroid_runtime.so",
+        "libart.so", "libbinder.so", "linker64"
+    };
+    for (size_t i = 0; i < sizeof(k_pre) / sizeof(k_pre[0]); i++) {
+        if (strcmp(base, k_pre[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Parse on-disk ELF PT_NOTE for GNU_PROPERTY_AARCH64_FEATURE_1_BTI (0xc0000000 bit 0x1) */
+int hb_elf_has_bti_note(const char *path) {
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) return -1;
+
+    Elf64_Ehdr eh;
+    if (hb_raw_syscall6(__NR_pread64, fd, (long)(uintptr_t)&eh, sizeof(eh), 0, 0, 0) != (long)sizeof(eh) ||
+        memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_phnum > 64) {
+        hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+
+    int has_bti = 0;
+    for (int i = 0; i < eh.e_phnum; i++) {
+        Elf64_Phdr ph;
+        long off = (long)(eh.e_phoff + (uint64_t)i * eh.e_phentsize);
+        if (hb_raw_syscall6(__NR_pread64, fd, (long)(uintptr_t)&ph, sizeof(ph), off, 0, 0) != (long)sizeof(ph)) {
+            continue;
+        }
+        if (ph.p_type != PT_NOTE || ph.p_filesz == 0 || ph.p_filesz > 8192) continue;
+        uint8_t nbuf[8192];
+        long nr = hb_raw_syscall6(__NR_pread64, fd, (long)(uintptr_t)nbuf, (long)ph.p_filesz, (long)ph.p_offset, 0, 0);
+        if (nr < 16) continue;
+
+        size_t pos = 0;
+        while (pos + 12 <= (size_t)nr) {
+            uint32_t namesz, descsz, type;
+            memcpy(&namesz, nbuf + pos, 4);
+            memcpy(&descsz, nbuf + pos + 4, 4);
+            memcpy(&type, nbuf + pos + 8, 4);
+            size_t name_off = pos + 12;
+            size_t desc_off = name_off + ((namesz + 3u) & ~3u);
+            size_t next_pos = desc_off + ((descsz + 3u) & ~3u);
+            if (next_pos > (size_t)nr || next_pos <= pos) break;
+
+            /* NT_GNU_PROPERTY_TYPE_0 == 5, name == "GNU\0" */
+            if (type == 5 && namesz == 4 && memcmp(nbuf + name_off, "GNU", 4) == 0) {
+                size_t dp = desc_off;
+                size_t dend = desc_off + descsz;
+                while (dp + 8 <= dend) {
+                    uint32_t pr_type, pr_datasz;
+                    memcpy(&pr_type, nbuf + dp, 4);
+                    memcpy(&pr_datasz, nbuf + dp + 4, 4);
+                    size_t dstart = dp + 8;
+                    size_t dnext = dstart + ((pr_datasz + 7u) & ~7u);
+                    if (dnext > dend || dnext <= dp) break;
+                    if (pr_type == 0xc0000000U && pr_datasz >= 4) {
+                        uint32_t feat = 0;
+                        memcpy(&feat, nbuf + dstart, 4);
+                        if (feat & 0x1U) has_bti = 1;
+                    }
+                    dp = dnext;
+                }
+            }
+            pos = next_pos;
+        }
+    }
+
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    return has_bti;
+}
+
+/* ============================================================================
+ * Phase 0a Frozen Process Snapshot Builders
+ * ============================================================================ */
+static void parse_smaps_buffer(hb_proc_snap_t *snap, char *buf, int is_smaps) {
+    snap->vma_cap = 4096;
+    snap->vmas = (hb_vma_t *)calloc((size_t)snap->vma_cap, sizeof(hb_vma_t));
+    snap->vma_count = 0;
+    if (!snap->vmas || !buf) return;
+
+    hb_vma_t *cur = NULL;
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+
+        /* Detect VMA header line: starts with hex addr and contains '-' */
+        if (isxdigit((unsigned char)line[0]) && strchr(line, '-') != NULL && strchr(line, ':') != NULL) {
+            unsigned long long s = 0, e = 0, off = 0, ino = 0;
+            unsigned int dmaj = 0, dmin = 0;
+            char perm[8] = "", path[256] = "";
+            int m = sscanf(line, "%llx-%llx %7s %llx %x:%x %llu %255[^\n]",
+                           &s, &e, perm, &off, &dmaj, &dmin, &ino, path);
+            if (m >= 7 && snap->vma_count < HB_MAX_VMAS) {
+                if (snap->vma_count >= snap->vma_cap) {
+                    int ncap = snap->vma_cap * 2;
+                    if (ncap > HB_MAX_VMAS) ncap = HB_MAX_VMAS;
+                    hb_vma_t *nv = (hb_vma_t *)realloc(snap->vmas, (size_t)ncap * sizeof(hb_vma_t));
+                    if (!nv) break;
+                    snap->vmas = nv;
+                    snap->vma_cap = ncap;
+                }
+                cur = &snap->vmas[snap->vma_count++];
+                memset(cur, 0, sizeof(*cur));
+                cur->start = (uintptr_t)s;
+                cur->end = (uintptr_t)e;
+                cur->offset = (unsigned long)off;
+                cur->dev_major = dmaj;
+                cur->dev_minor = dmin;
+                cur->inode = (uint64_t)ino;
+                cur->r = (perm[0] == 'r');
+                cur->w = (perm[1] == 'w');
+                cur->x = (perm[2] == 'x');
+                cur->p = (perm[3] == 'p');
+                cur->s = (perm[3] == 's');
+                cur->size_kb = (long)((e - s) / 1024ULL);
+                if (m >= 8) {
+                    char *p = path;
+                    while (*p == ' ' || *p == '\t') p++;
+                    snprintf(cur->path, sizeof(cur->path), "%s", p);
+                }
+                if (cur->path[0]) {
+                    if (strstr(cur->path, "adreno") || strstr(cur->path, "libGLES_mali") ||
+                        strstr(cur->path, "libvulkan_") || strstr(cur->path, "libIMGegl") ||
+                        strstr(cur->path, "libxclipse") || strstr(cur->path, "webviewchromium") ||
+                        strstr(cur->path, "monochrome") || strstr(cur->path, "trichrome") ||
+                        strstr(cur->path, "libxwebcore") || strstr(cur->path, "libflutter")) {
+                        snap->has_gpu_or_webview = 1;
+                    }
+                }
+            }
+        } else if (is_smaps && cur) {
+            if (strncmp(line, "Size:", 5) == 0) cur->size_kb = atol(line + 5);
+            else if (strncmp(line, "Rss:", 4) == 0) cur->rss_kb = atol(line + 4);
+            else if (strncmp(line, "Shared_Dirty:", 13) == 0) cur->shared_dirty_kb = atol(line + 13);
+            else if (strncmp(line, "Private_Dirty:", 14) == 0) cur->private_dirty_kb = atol(line + 14);
+            else if (strncmp(line, "Anonymous:", 10) == 0) cur->anon_kb = atol(line + 10);
+            else if (strncmp(line, "VmFlags:", 8) == 0) {
+                char *vf = line + 8;
+                /* Check space-delimited two-letter flags "bt" and "mt" */
+                char *saveptr = NULL;
+                for (char *t = strtok_r(vf, " \t", &saveptr); t; t = strtok_r(NULL, " \t", &saveptr)) {
+                    if (strcmp(t, "bt") == 0) cur->has_bt = 1;
+                    else if (strcmp(t, "mt") == 0) cur->has_mt = 1;
+                }
+            }
+        }
+        line = nl ? (nl + 1) : NULL;
+    }
+
+    /* Check libc.so BTI baseline */
+    for (int i = 0; i < snap->vma_count; i++) {
+        const hb_vma_t *v = &snap->vmas[i];
+        if (v->x && strstr(v->path, "/libc.so") != NULL) {
+            if (v->has_bt) snap->libc_has_bt = 1;
+        }
+    }
+}
+
+static int count_buf_lines(const char *buf, const char *prefix) {
+    if (!buf) return -1;
+    int n = 0;
+    size_t plen = prefix ? strlen(prefix) : 0;
+    const char *p = buf;
+    while (*p) {
+        if (!prefix || strncmp(p, prefix, plen) == 0) n++;
+        const char *nl = strchr(p, '\n');
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return n;
+}
+
+static void load_mounts_snapshot(hb_proc_snap_t *snap) {
+    snap->mnts = (hb_mnt_t *)calloc(HB_MAX_MOUNTS, sizeof(hb_mnt_t));
+    snap->mnt_count = 0;
+    snap->mountinfo_lines = -1;
+    snap->mounts_lines = -1;
+    snap->mountstats_lines = -1;
+    snap->mountstats_errno = 0;
+
+    char *mi_buf = NULL, *m_buf = NULL, *ms_buf = NULL;
+    int err = 0;
+
+    if (hb_raw_read_file("/proc/self/mountinfo", &mi_buf, NULL, &err) == 0 && mi_buf) {
+        snap->mountinfo_lines = count_buf_lines(mi_buf, NULL);
+        char *line = mi_buf;
+        while (line && *line && snap->mnts && snap->mnt_count < HB_MAX_MOUNTS) {
+            char *nl = strchr(line, '\n');
+            if (nl) *nl = '\0';
+
+            hb_mnt_t *m = &snap->mnts[snap->mnt_count];
+            memset(m, 0, sizeof(*m));
+            if (sscanf(line, "%d %d %u:%u %159s %223s %191s",
+                       &m->mnt_id, &m->parent_id, &m->major, &m->minor,
+                       m->root, m->mp, m->opts) == 7) {
+                m->is_ro = (strncmp(m->opts, "ro,", 3) == 0 || strcmp(m->opts, "ro") == 0 ||
+                            strstr(m->opts, ",ro,") != NULL ||
+                            (strlen(m->opts) >= 3 && strcmp(m->opts + strlen(m->opts) - 3, ",ro") == 0));
+                char *sep = strstr(line, " - ");
+                if (sep) {
+                    /* Optional fields sit between opts and " - " */
+                    *sep = '\0';
+                    if (strstr(line, " master:") != NULL) m->has_master = 1;
+                    if (strstr(line, " shared:") != NULL) m->has_shared = 1;
+                    sscanf(sep + 3, "%39s %159s %511[^\n]", m->fs_type, m->source, m->super_opts);
+                    /* Also check super_opts for ro if vfs opts omitted it */
+                    if (!m->is_ro && (strncmp(m->super_opts, "ro,", 3) == 0 || strcmp(m->super_opts, "ro") == 0)) {
+                        m->is_ro = 1;
+                    }
+                    m->is_oem_legit_ovl = hb_is_legit_oem_overlay(m);
+                }
+                snap->mnt_count++;
+            }
+            line = nl ? (nl + 1) : NULL;
+        }
+        free(mi_buf);
+    }
+
+    if (hb_raw_read_file("/proc/self/mounts", &m_buf, NULL, &err) == 0 && m_buf) {
+        snap->mounts_lines = count_buf_lines(m_buf, NULL);
+        free(m_buf);
+    }
+
+    if (hb_raw_read_file("/proc/self/mountstats", &ms_buf, NULL, &snap->mountstats_errno) == 0 && ms_buf) {
+        snap->mountstats_lines = count_buf_lines(ms_buf, "device ");
+        free(ms_buf);
+    }
+
+    struct stat dst;
+    if (lstat("/data", &dst) == 0) snap->data_dev = dst.st_dev;
+}
+
+static void load_auxv_snapshot(hb_proc_snap_t *snap) {
+    memset(&snap->auxv, 0, sizeof(snap->auxv));
+    char *buf = NULL;
+    size_t len = 0;
+    if (hb_raw_read_file("/proc/self/auxv", &buf, &len, NULL) == 0 && buf && len >= 16) {
+        snap->auxv.auxv_file_ok = 1;
+        size_t pairs = len / (2 * sizeof(uint64_t));
+        const uint64_t *p = (const uint64_t *)buf;
+        for (size_t i = 0; i < pairs; i++) {
+            uint64_t k = p[i * 2];
+            uint64_t v = p[i * 2 + 1];
+            if (k == 0) break;
+            switch (k) {
+                case AT_PHDR:         snap->auxv.at_phdr = (uintptr_t)v; break;
+                case AT_PHENT:        snap->auxv.at_phent = (uintptr_t)v; break;
+                case AT_PHNUM:        snap->auxv.at_phnum = (uintptr_t)v; break;
+                case AT_BASE:         snap->auxv.at_base = (uintptr_t)v; break;
+                case AT_ENTRY:        snap->auxv.at_entry = (uintptr_t)v; break;
+                case AT_SYSINFO_EHDR: snap->auxv.at_sysinfo_ehdr = (uintptr_t)v; break;
+                case AT_HWCAP:        snap->auxv.at_hwcap = (uintptr_t)v; break;
+                case AT_HWCAP2:       snap->auxv.at_hwcap2 = (uintptr_t)v; break;
+                default: break;
+            }
+        }
+        free(buf);
+    }
+}
+
+static int dl_collect_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    hb_proc_snap_t *snap = (hb_proc_snap_t *)data;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_X) || ph->p_memsz == 0) continue;
+        if (snap->dl_seg_count >= HB_MAX_DL_SEGS) break;
+        if (snap->dl_seg_count >= snap->dl_seg_cap) {
+            int ncap = snap->dl_seg_cap ? snap->dl_seg_cap * 2 : 512;
+            if (ncap > HB_MAX_DL_SEGS) ncap = HB_MAX_DL_SEGS;
+            hb_dl_exec_seg_t *ns = (hb_dl_exec_seg_t *)realloc(snap->dl_segs, (size_t)ncap * sizeof(*ns));
+            if (!ns) break;
+            snap->dl_segs = ns;
+            snap->dl_seg_cap = ncap;
+        }
+        hb_dl_exec_seg_t *seg = &snap->dl_segs[snap->dl_seg_count++];
+        memset(seg, 0, sizeof(*seg));
+        seg->base = (uintptr_t)info->dlpi_addr;
+        uintptr_t s = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+        uintptr_t e = s + (uintptr_t)ph->p_memsz;
+        /* Page-align down/up to match VMA ranges */
+        size_t pg = snap->page_size ? snap->page_size : 4096;
+        seg->start = s & ~(pg - 1);
+        seg->end   = (e + pg - 1) & ~(pg - 1);
+        snprintf(seg->name, sizeof(seg->name), "%s", info->dlpi_name ? info->dlpi_name : "");
+    }
+    return 0;
+}
+
+static void load_fds_snapshot(hb_proc_snap_t *snap) {
+    snap->fds = (hb_fd_entry_t *)calloc(HB_MAX_FDS, sizeof(hb_fd_entry_t));
+    snap->fd_count = 0;
+    if (!snap->fds) return;
+
+    long dirfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc/self/fd",
+                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dirfd < 0) return;
+
+    char dbuf[8192];
+    for (;;) {
+        long nread = hb_raw_syscall6(__NR_getdents64, dirfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+        if (nread <= 0) break;
+        long pos = 0;
+        while (pos < nread && snap->fd_count < HB_MAX_FDS) {
+            const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            pos += de->d_reclen;
+            if (!isdigit((unsigned char)de->d_name[0])) continue;
+            int fdnum = atoi(de->d_name);
+            if (fdnum == (int)dirfd) continue;
+
+            char target[320];
+            long rl = hb_raw_syscall6(__NR_readlinkat, dirfd, (long)(uintptr_t)de->d_name,
+                                      (long)(uintptr_t)target, sizeof(target) - 1, 0, 0);
+            if (rl <= 0) continue;
+            target[rl] = '\0';
+
+            hb_fd_entry_t *fe = &snap->fds[snap->fd_count++];
+            memset(fe, 0, sizeof(*fe));
+            fe->fd_num = fdnum;
+            fe->seals = -1;
+            fe->peer_uid = -1;
+            fe->peer_pid = -1;
+            snprintf(fe->target, sizeof(fe->target), "%s", target);
+
+            if (strncmp(target, "/memfd:", 7) == 0 || strstr(target, "memfd:") != NULL) {
+                long s = hb_raw_syscall6(__NR_fcntl, fdnum, F_GET_SEALS, 0, 0, 0, 0);
+                if (s >= 0) fe->seals = (int)s;
+            } else if (strncmp(target, "socket:[", 8) == 0) {
+                struct ucred uc;
+                socklen_t ulen = sizeof(uc);
+                if (getsockopt(fdnum, SOL_SOCKET, SO_PEERCRED, &uc, &ulen) == 0) {
+                    fe->peer_uid = (int)uc.uid;
+                    fe->peer_pid = (int)uc.pid;
+                }
+                struct sockaddr_storage ss;
+                socklen_t slen = sizeof(ss);
+                if (getpeername(fdnum, (struct sockaddr *)&ss, &slen) == 0 && ss.ss_family == AF_UNIX) {
+                    const struct sockaddr_un *su = (const struct sockaddr_un *)&ss;
+                    size_t plen = (slen > offsetof(struct sockaddr_un, sun_path))
+                                      ? (size_t)(slen - offsetof(struct sockaddr_un, sun_path))
+                                      : 0;
+                    if (plen > 0) {
+                        if (su->sun_path[0] == '\0' && plen > 1) {
+                            size_t c = plen - 1;
+                            if (c >= sizeof(fe->peer_addr) - 2) c = sizeof(fe->peer_addr) - 2;
+                            fe->peer_addr[0] = '@';
+                            memcpy(fe->peer_addr + 1, su->sun_path + 1, c);
+                            fe->peer_addr[c + 1] = '\0';
+                        } else {
+                            size_t c = plen;
+                            if (c >= sizeof(fe->peer_addr) - 1) c = sizeof(fe->peer_addr) - 1;
+                            memcpy(fe->peer_addr, su->sun_path, c);
+                            fe->peer_addr[c] = '\0';
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hb_raw_syscall6(__NR_close, dirfd, 0, 0, 0, 0, 0);
+}
+
+void hb_snapshot_init(hb_ctx_t *ctx) {
+    if (!ctx || ctx->snap.initialized) return;
+    hb_proc_snap_t *snap = &ctx->snap;
+    memset(snap, 0, sizeof(*snap));
+
+    long pg = sysconf(_SC_PAGESIZE);
+    snap->page_size = (pg > 0) ? (size_t)pg : 4096;
+
+    /* Parse kernel version (major.minor) */
+    struct utsname u;
+    if (uname(&u) == 0) {
+        sscanf(u.release, "%d.%d", &snap->kernel_major, &snap->kernel_minor);
+    }
+
+    unsigned long hwcap = getauxval(AT_HWCAP);
+    unsigned long hwcap2 = getauxval(AT_HWCAP2);
+    snap->has_paca = (hwcap & HWCAP_PACA) != 0;
+    snap->has_bti  = (hwcap2 & HWCAP2_BTI) != 0;
+    snap->has_mte  = (hwcap2 & (HWCAP2_MTE | HWCAP2_MTE3)) != 0;
+
+    /* 1. Freeze /proc/self/smaps FIRST (before any other snapshot reads/allocations) */
+    char *sm_buf = NULL;
+    if (hb_raw_read_file("/proc/self/smaps", &sm_buf, NULL, NULL) == 0 && sm_buf) {
+        snap->smaps_ok = 1;
+        parse_smaps_buffer(snap, sm_buf, 1);
+        free(sm_buf);
+    } else if (hb_raw_read_file("/proc/self/maps", &sm_buf, NULL, NULL) == 0 && sm_buf) {
+        snap->smaps_ok = 0;
+        parse_smaps_buffer(snap, sm_buf, 0);
+        free(sm_buf);
+    }
+
+    /* 2. Freeze auxv, mounts, fds, dl_iterate_phdr, CPU affinity */
+    load_auxv_snapshot(snap);
+    load_mounts_snapshot(snap);
+    load_fds_snapshot(snap);
+    dl_iterate_phdr(dl_collect_cb, snap);
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+        snap->init_affinity_cpus = CPU_COUNT(&set);
+    }
+
+    /* Mirror hardware capabilities into report */
+    if (ctx->rep) {
+        ctx->rep->page_size = snap->page_size;
+        ctx->rep->kernel_major = snap->kernel_major;
+        ctx->rep->kernel_minor = snap->kernel_minor;
+        ctx->rep->has_paca = snap->has_paca;
+        ctx->rep->has_bti = snap->has_bti;
+        ctx->rep->has_mte = snap->has_mte;
+        ctx->rep->has_gpu_or_webview = snap->has_gpu_or_webview;
+        ctx->rep->mountinfo_lines = snap->mountinfo_lines;
+        ctx->rep->mounts_lines = snap->mounts_lines;
+        ctx->rep->mountstats_lines = snap->mountstats_lines;
+        ctx->rep->mountstats_errno = snap->mountstats_errno;
+    }
+
+    snap->initialized = 1;
+}
+
+void hb_snapshot_free(hb_proc_snap_t *snap) {
+    if (!snap) return;
+    free(snap->vmas);
+    free(snap->mnts);
+    free(snap->dl_segs);
+    free(snap->fds);
+    memset(snap, 0, sizeof(*snap));
+}
+
+/* ============================================================================
+ * Phase 1 Consolidated Bounded Read-Only VFS Walk (Feeds C1, C3, C5, C2/C4 cands)
+ * ============================================================================ */
+static int hb_mntid_in_mountinfo(const hb_proc_snap_t *snap, uint32_t mnt_id) {
+    for (int i = 0; i < snap->mnt_count; i++) {
+        if ((uint32_t)snap->mnts[i].mnt_id == mnt_id) return 1;
+    }
+    return 0;
+}
+
+static unsigned long hb_expected_magic(const char *fs_type) {
+    if (strcmp(fs_type, "erofs") == 0) return EROFS_SUPER_MAGIC_V1;
+    if (strcmp(fs_type, "ext4") == 0)  return EXT4_SUPER_MAGIC;
+    if (strcmp(fs_type, "f2fs") == 0)  return F2FS_SUPER_MAGIC;
+    if (strcmp(fs_type, "tmpfs") == 0) return TMPFS_MAGIC;
+    if (strstr(fs_type, "overlay") != NULL) return OVERLAYFS_SUPER_MAGIC;
+    return 0;
+}
+
+static int hb_check_cursor_sig(uint64_t uoff) {
+    uint16_t hi16  = (uint16_t)((uoff >> 48) & 0xffffU);
+    uint16_t mid16 = (uint16_t)((uoff >> 32) & 0xffffU);
+    if (hi16 == 0x686dU || mid16 == 0x686dU) return 1; /* "hm" hybridmount */
+    if (hi16 == 0x6e6dU || mid16 == 0x6e6dU) return 2; /* "nm" NoMount */
+    return 0;
+}
+
+static void hb_record_c2_candidate(hb_vfs_walk_t *w, const char *path,
+                                   uint32_t maj, uint32_t min, uint64_t ino,
+                                   int is_erofs, int priority) {
+    if (!priority && w->c2_cand_count >= HB_MAX_SAMPLES) return;
+    /* Deduplicate */
+    for (int i = 0; i < w->c2_cand_count; i++) {
+        if (strcmp(w->c2_candidates[i], path) == 0) return;
+    }
+    int slot = (w->c2_cand_count < HB_MAX_SAMPLES) ? w->c2_cand_count++ : (HB_MAX_SAMPLES - 1);
+    snprintf(w->c2_candidates[slot], sizeof(w->c2_candidates[0]), "%s", path);
+    w->c2_cand_major[slot] = maj;
+    w->c2_cand_minor[slot] = min;
+    w->c2_cand_ino[slot] = ino;
+    w->c2_cand_is_erofs[slot] = is_erofs;
+}
+
+static void hb_walk_ro_dir(
+    hb_ctx_t *ctx,
+    const hb_mnt_t *part_mnt,
+    const char *dir_path,
+    int depth,
+    int max_depth,
+    int *part_scanned,
+    int part_limit
+) {
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_vfs_walk_t *w = &ctx->vfs;
+
+    if (depth > max_depth || *part_scanned >= part_limit) return;
+
+    const hb_mnt_t *dir_cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, dir_path);
+    if (!dir_cov) return;
+
+    /* If mountinfo explicitly shows a legitimate OEM read-only overlay covering this dir, skip it! */
+    if (dir_cov != part_mnt) {
+        if (dir_cov->is_oem_legit_ovl) return;
+        /* Non-OEM child mount under RO partition: let C5 mountinfo audit report it; do not mix FS baselines */
+        return;
+    }
+
+    hb_statx_t dstx;
+    if (hb_raw_statx(AT_FDCWD, dir_path, AT_SYMLINK_NOFOLLOW,
+                     HB_STATX_BASIC_STATS | HB_STATX_BTIME | HB_STATX_MNT_ID, &dstx) != 0) {
+        return;
+    }
+    if (!S_ISDIR(dstx.stx_mode)) return;
+
+    struct statfs dsfs;
+    if (statfs(dir_path, &dsfs) != 0) return;
+
+    /* Record (parent, child) dir pairs for Phase 3B C4 renameat2 oracle */
+    if (depth == 0 && w->c4_pair_count < HB_MAX_SAMPLES) {
+        int idx = w->c4_pair_count++;
+        snprintf(w->c4_parents[idx], sizeof(w->c4_parents[0]), "%s", part_mnt->mp);
+        snprintf(w->c4_children[idx], sizeof(w->c4_children[0]), "%s", dir_path);
+    }
+
+    w->total_dirs++;
+
+    unsigned long exp_magic = hb_expected_magic(part_mnt->fs_type);
+    int dir_is_erofs = (dsfs.f_type == EROFS_SUPER_MAGIC_V1 && exp_magic == EROFS_SUPER_MAGIC_V1);
+
+    /* C5 on directory itself: hidden mount / tmpfs skeleton / overlay over declared EROFS/EXT4 */
+    if (exp_magic != 0 && (unsigned long)dsfs.f_type != exp_magic) {
+        w->c5_hidden_dev_hits++;
+        if (w->c5_first_ev[0] == '\0') {
+            snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                     "dir %s: f_type=0x%lx != decl=%s(0x%lx) dev=%u:%u",
+                     dir_path, (unsigned long)dsfs.f_type, part_mnt->fs_type, exp_magic,
+                     dstx.stx_dev_major, dstx.stx_dev_minor);
+        }
+    }
+    if ((dstx.stx_mask & HB_STATX_MNT_ID) && (uint32_t)dstx.stx_mnt_id != (uint32_t)part_mnt->mnt_id) {
+        if (!hb_mntid_in_mountinfo(snap, (uint32_t)dstx.stx_mnt_id)) {
+            w->c5_ghost_mntid_hits++;
+        } else {
+            w->c5_hidden_dev_hits++;
+        }
+        if (w->c5_first_ev[0] == '\0') {
+            snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                     "dir %s: stx_mnt_id=%llu != part_mnt_id=%d",
+                     dir_path, (unsigned long long)dstx.stx_mnt_id, part_mnt->mnt_id);
+        }
+    }
+    if ((dstx.stx_attributes & HB_STATX_ATTR_MOUNT_ROOT) && strcmp(dir_path, part_mnt->mp) != 0) {
+        w->c5_hidden_mnt_root_hits++;
+        if (w->c5_first_ev[0] == '\0') {
+            snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                     "dir %s: hidden STATX_ATTR_MOUNT_ROOT set (decl part=%s)", dir_path, part_mnt->mp);
+        }
+    }
+
+    /* Check 64-bit STATX_MNT_ID_UNIQUE on directory */
+    hb_statx_t dstx64;
+    uint64_t dir_uniq_id = 0;
+    if (hb_raw_statx(AT_FDCWD, dir_path, AT_SYMLINK_NOFOLLOW, HB_STATX_MNT_ID_UNIQUE, &dstx64) == 0 &&
+        (dstx64.stx_mask & HB_STATX_MNT_ID_UNIQUE)) {
+        w->c5_statx_unique_supported = 1;
+        dir_uniq_id = dstx64.stx_mnt_id;
+    }
+
+    char dir_ctx[96] = "";
+    long dcl = hb_raw_syscall6(__NR_lgetxattr, (long)(uintptr_t)dir_path,
+                               (long)(uintptr_t)"security.selinux",
+                               (long)(uintptr_t)dir_ctx, sizeof(dir_ctx) - 1, 0, 0);
+    if (dcl > 0) dir_ctx[dcl] = '\0';
+
+    /* Open directory via raw syscall and iterate with raw getdents64 (for C3 physical invariants!) */
+    long dirfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)dir_path,
+                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dirfd < 0) return;
+
+    char subdirs[32][320];
+    int n_sub = 0;
+    int total_entries = 0;
+    int visible_dt_dirs = 0;
+    int dirent_eof_clean = 0;
+    char prev_name[256] = "";
+
+    /* Track distinct mnt_ids inside this directory for Magic Mount starburst detection */
+    uint32_t seen_mnts[8];
+    int seen_mnt_cnt = 0;
+    if (dstx.stx_mask & HB_STATX_MNT_ID) {
+        seen_mnts[seen_mnt_cnt++] = (uint32_t)dstx.stx_mnt_id;
+    }
+
+    char dbuf[8192];
+    for (;;) {
+        long nread = hb_raw_syscall6(__NR_getdents64, dirfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+        if (nread == 0) {
+            dirent_eof_clean = 1;
+            break;
+        }
+        if (nread < 0) break;
+
+        long pos = 0;
+        while (pos < nread) {
+            const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            pos += de->d_reclen;
+            total_entries++;
+
+            int is_dot = (de->d_name[0] == '.' &&
+                          (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0')));
+
+            /* C3: EROFS-strict getdents64 invariants (d_off upper bits / hm|nm sig / ASCII lex order) */
+            if (dir_is_erofs && !is_dot) {
+                uint64_t uoff = (uint64_t)de->d_off;
+                if (uoff != 0x7fffffffffffffffULL && uoff != 0xffffffffffffffffULL) {
+                    int csig = hb_check_cursor_sig(uoff);
+                    uint64_t max_erofs_off = ((dstx.stx_size + 4095ULL) & ~4095ULL) + 65536ULL;
+                    if (csig != 0) {
+                        w->c3_cursor_sig_hits++;
+                        if (w->c3_first_ev[0] == '\0') {
+                            snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                                     "%s/%s: VFS cursor sig %s in d_off=0x%llx (dir_sz=%llu)",
+                                     dir_path, de->d_name, csig == 1 ? "0x686D(hm)" : "0x6E6D(nm)",
+                                     (unsigned long long)uoff, (unsigned long long)dstx.stx_size);
+                        }
+                    } else if ((uoff >> 32) != 0 || uoff > max_erofs_off) {
+                        w->c3_doff_oob_hits++;
+                        if (w->c3_first_ev[0] == '\0') {
+                            snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                                     "%s/%s: EROFS d_off=0x%llx > dir_sz=%llu",
+                                     dir_path, de->d_name, (unsigned long long)uoff,
+                                     (unsigned long long)dstx.stx_size);
+                        }
+                    }
+                }
+                if (prev_name[0] != '\0' && strcmp(prev_name, de->d_name) >= 0) {
+                    w->c3_lex_order_hits++;
+                    if (w->c3_first_ev[0] == '\0') {
+                        snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                                 "%s: EROFS ASCII lex order break ('%s' >= '%s')",
+                                 dir_path, prev_name, de->d_name);
+                    }
+                }
+                snprintf(prev_name, sizeof(prev_name), "%s", de->d_name);
+            }
+
+            if (is_dot) continue;
+
+            char full[384];
+            snprintf(full, sizeof(full), "%s/%s", dir_path, de->d_name);
+
+            /* Check child covering mount in mountinfo BEFORE per-entry checks */
+            const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, full);
+            int is_declared_child_mnt = (cov && cov != part_mnt);
+
+            if (de->d_type == DT_DIR) {
+                visible_dt_dirs++;
+            } else if (de->d_type == DT_UNKNOWN) {
+                hb_statx_t tstx;
+                if (hb_raw_statx((int)dirfd, de->d_name, AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &tstx) == 0 &&
+                    S_ISDIR(tstx.stx_mode)) {
+                    visible_dt_dirs++;
+                }
+            }
+
+            if (is_declared_child_mnt) continue;
+            if (*part_scanned >= part_limit) continue;
+
+            hb_statx_t fstx;
+            if (hb_raw_statx((int)dirfd, de->d_name, AT_SYMLINK_NOFOLLOW,
+                             HB_STATX_BASIC_STATS | HB_STATX_BTIME | HB_STATX_MNT_ID, &fstx) != 0) {
+                continue;
+            }
+
+            /* Track mnt_id starburst inside directory */
+            if ((fstx.stx_mask & HB_STATX_MNT_ID) && seen_mnt_cnt < 8) {
+                uint32_t mid = (uint32_t)fstx.stx_mnt_id;
+                int exists = 0;
+                for (int k = 0; k < seen_mnt_cnt; k++) {
+                    if (seen_mnts[k] == mid) { exists = 1; break; }
+                }
+                if (!exists) seen_mnts[seen_mnt_cnt++] = mid;
+            }
+
+            /* C5: Ghost mnt_id / hidden mount root / 32-vs-64 split on ANY entry (dir/file/symlink!) */
+            if ((fstx.stx_mask & HB_STATX_MNT_ID) && (uint32_t)fstx.stx_mnt_id != (uint32_t)part_mnt->mnt_id) {
+                if (!hb_mntid_in_mountinfo(snap, (uint32_t)fstx.stx_mnt_id)) w->c5_ghost_mntid_hits++;
+                else w->c5_hidden_dev_hits++;
+                if (w->c5_first_ev[0] == '\0') {
+                    snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                             "%s: stx_mnt_id=%llu != dir_mnt_id=%d",
+                             full, (unsigned long long)fstx.stx_mnt_id, part_mnt->mnt_id);
+                }
+            }
+            if (fstx.stx_attributes & HB_STATX_ATTR_MOUNT_ROOT) {
+                w->c5_hidden_mnt_root_hits++;
+                if (w->c5_first_ev[0] == '\0') {
+                    snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                             "%s: unexpected STATX_ATTR_MOUNT_ROOT (not in mountinfo)", full);
+                }
+            }
+            if (dir_uniq_id != 0 && (*part_scanned < 48 || S_ISDIR(fstx.stx_mode))) {
+                hb_statx_t fstx64;
+                if (hb_raw_statx((int)dirfd, de->d_name, AT_SYMLINK_NOFOLLOW, HB_STATX_MNT_ID_UNIQUE, &fstx64) == 0 &&
+                    (fstx64.stx_mask & HB_STATX_MNT_ID_UNIQUE) &&
+                    fstx64.stx_mnt_id != dir_uniq_id) {
+                    w->c5_mntid_32_64_split_hits++;
+                    if (w->c5_first_ev[0] == '\0') {
+                        snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                                 "%s: mnt_id_unique=%llu != dir_unique=%llu",
+                                 full, (unsigned long long)fstx64.stx_mnt_id,
+                                 (unsigned long long)dir_uniq_id);
+                    }
+                }
+            }
+
+            /* C4: Rebuilt symlink in tmpfs skeleton (under RO EROFS/EXT4, major==0 && st_blocks==0) */
+            if (S_ISLNK(fstx.stx_mode)) {
+                if (fstx.stx_dev_major == 0 && dstx.stx_dev_major != 0) {
+                    w->c4_tmpfs_skeleton_hits++;
+                    if (w->c4_skel_ev[0] == '\0') {
+                        snprintf(w->c4_skel_ev, sizeof(w->c4_skel_ev),
+                                 "symlink %s: anon dev=0:%u blk=%llu under block dev=%u:%u",
+                                 full, fstx.stx_dev_minor, (unsigned long long)fstx.stx_blocks,
+                                 dstx.stx_dev_major, dstx.stx_dev_minor);
+                    }
+                }
+                continue;
+            }
+
+            if (S_ISDIR(fstx.stx_mode)) {
+                if (depth < max_depth && n_sub < 32) {
+                    snprintf(subdirs[n_sub++], sizeof(subdirs[0]), "%s", full);
+                }
+                continue;
+            }
+
+            if (!S_ISREG(fstx.stx_mode)) continue;
+
+            (*part_scanned)++;
+            w->total_files++;
+            if (dir_is_erofs) w->erofs_files++;
+            else w->ext4_files++;
+
+            /* C5: Device / magic / RO flag contradiction */
+            int dev_diff = (fstx.stx_dev_major != dstx.stx_dev_major || fstx.stx_dev_minor != dstx.stx_dev_minor);
+            struct statfs fsfs;
+            int has_sfs = (statfs(full, &fsfs) == 0);
+            int magic_diff = (has_sfs && exp_magic != 0 && (unsigned long)fsfs.f_type != exp_magic);
+            int rw_diff = (has_sfs && part_mnt->is_ro && !(fsfs.f_flags & ST_RDONLY));
+
+            if (dev_diff || magic_diff || rw_diff) {
+                w->c5_hidden_dev_hits++;
+                if (w->c5_first_ev[0] == '\0') {
+                    snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                             "%s: dev=%u:%u(dir=%u:%u) magic=0x%lx(decl=%s) ro=%d",
+                             full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                             dstx.stx_dev_major, dstx.stx_dev_minor,
+                             has_sfs ? (unsigned long)fsfs.f_type : 0UL, part_mnt->fs_type,
+                             has_sfs ? ((fsfs.f_flags & ST_RDONLY) ? 1 : 0) : -1);
+                }
+                hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                       fstx.stx_ino, dir_is_erofs, 1);
+                continue;
+            }
+
+            /* C3: d_ino vs stx_ino mismatch (when same dev & not mount root) */
+            if (dir_is_erofs && de->d_ino != 0 && de->d_ino != fstx.stx_ino) {
+                w->c3_dino_mismatch_hits++;
+                if (w->c3_first_ev[0] == '\0') {
+                    snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                             "%s: getdents64 d_ino=%llu != statx stx_ino=%llu",
+                             full, (unsigned long long)de->d_ino, (unsigned long long)fstx.stx_ino);
+                }
+                hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                       fstx.stx_ino, dir_is_erofs, 1);
+            }
+
+            /* C3: O_PATH d_path leak (on first 120 files per partition for speed) */
+            if (*part_scanned <= 120) {
+                long pfd = hb_raw_syscall6(__NR_openat, (long)dirfd, (long)(uintptr_t)de->d_name,
+                                           O_PATH | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+                if (pfd >= 0) {
+                    char fdlink[64], resolved[384];
+                    snprintf(fdlink, sizeof(fdlink), "/proc/self/fd/%ld", pfd);
+                    long rl = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)fdlink,
+                                              (long)(uintptr_t)resolved, sizeof(resolved) - 1, 0, 0);
+                    if (rl > 0) {
+                        resolved[rl] = '\0';
+                        if (strcmp(resolved, full) != 0) {
+                            w->c3_dpath_leak_hits++;
+                            if (w->c3_first_ev[0] == '\0') {
+                                snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                                         "%s -> O_PATH d_path=%s", full, resolved);
+                            }
+                        }
+                    }
+                    hb_raw_syscall6(__NR_close, pfd, 0, 0, 0, 0, 0);
+                }
+            }
+
+            /* C1: Strict EROFS statx driver metadata invariants (immune to touch + chcon!) */
+            if (dir_is_erofs) {
+                uint64_t fs_mask = fstx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
+                int attr_mask_bad = (fs_mask != (HB_STATX_ATTR_COMPRESSED | HB_STATX_ATTR_IMMUTABLE));
+                int no_immut = ((fstx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0);
+                int has_btime = ((fstx.stx_mask & HB_STATX_BTIME) != 0);
+                int has_enc = ((fstx.stx_attributes & HB_STATX_ATTR_ENCRYPTED) != 0);
+
+                if (attr_mask_bad) w->c1_attr_mask_hits++;
+                if (no_immut) w->c1_no_immutable_hits++;
+                if (has_btime || has_enc) w->c1_btime_hits++;
+
+                /* Unforgeable st_ctime anchor (defeats utimensat/touch!) */
+                int ctime_live = 0;
+                if (dstx.stx_ctime.tv_nsec == 0 && fstx.stx_ctime.tv_nsec != 0) {
+                    int64_t dt_c = fstx.stx_ctime.tv_sec - dstx.stx_ctime.tv_sec;
+                    if (dt_c > 86400LL || dt_c < -86400LL) {
+                        ctime_live = 1;
+                        w->c1_ctime_live_hits++;
+                    }
+                }
+
+                /* Legacy sub-second mtime + SELinux mismatch corroboration */
+                int legacy_hit = 0;
+                char fctx[96] = "";
+                if (dstx.stx_mtime.tv_nsec == 0 && fstx.stx_mtime.tv_nsec != 0) {
+                    int64_t dt_m = fstx.stx_mtime.tv_sec - dstx.stx_mtime.tv_sec;
+                    if (dt_m > 86400LL || dt_m < -86400LL) {
+                        long fcl = hb_raw_syscall6(__NR_lgetxattr, (long)(uintptr_t)full,
+                                                   (long)(uintptr_t)"security.selinux",
+                                                   (long)(uintptr_t)fctx, sizeof(fctx) - 1, 0, 0);
+                        if (fcl > 0) fctx[fcl] = '\0';
+                        if (fctx[0] && dir_ctx[0] && strcmp(fctx, dir_ctx) != 0) {
+                            legacy_hit = 1;
+                            w->c1_legacy_erofs_hits++;
+                        }
+                    }
+                }
+
+                if (attr_mask_bad || no_immut || has_btime || has_enc || ctime_live || legacy_hit) {
+                    if (w->c1_first_ev[0] == '\0') {
+                        snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                                 "%s: attr=0x%llx mask=0x%llx(fs=0x%llx) btime=%d ctime_ns=%u ino=%llu ctx=%s",
+                                 full, (unsigned long long)fstx.stx_attributes,
+                                 (unsigned long long)fstx.stx_attributes_mask,
+                                 (unsigned long long)fs_mask, has_btime,
+                                 fstx.stx_ctime.tv_nsec, (unsigned long long)fstx.stx_ino,
+                                 fctx[0] ? fctx : "?");
+                        snprintf(w->c1_sample_path, sizeof(w->c1_sample_path), "%s", full);
+                    }
+                    hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                           fstx.stx_ino, 1, 1);
+                } else if (fstx.stx_size >= 64 && w->c2_cand_count < 8 && (*part_scanned % 25 == 1)) {
+                    /* Sample clean baseline files for Phase 3B C2 mmap+W_OK check */
+                    hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                           fstx.stx_ino, 1, 0);
+                }
+            } else if (fstx.stx_size >= 64 && w->c2_cand_count < 8 && (*part_scanned % 25 == 1)) {
+                hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                       fstx.stx_ino, 0, 0);
+            }
+        }
+    }
+    hb_raw_syscall6(__NR_close, dirfd, 0, 0, 0, 0, 0);
+
+    /* Post-directory checks */
+    if (seen_mnt_cnt >= 2) {
+        w->c5_starburst_dir_hits++;
+        if (w->c5_first_ev[0] == '\0') {
+            snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                     "dir %s: mnt_id starburst (%d distinct mnt_ids inside single RO dir)",
+                     dir_path, seen_mnt_cnt);
+        }
+    }
+
+    /* C4: tmpfs skeleton directory BOGO_DIRENT_SIZE (40 + 20 * N_non_dot_entries) */
+    if (dsfs.f_type == TMPFS_MAGIC && dstx.stx_dev_major == 0 && dstx.stx_blocks == 0) {
+        uint64_t expected_bogo = (uint64_t)total_entries * 20ULL;
+        w->c4_tmpfs_skeleton_hits++;
+        if (w->c4_skel_ev[0] == '\0') {
+            snprintf(w->c4_skel_ev, sizeof(w->c4_skel_ev),
+                     "tmpfs skeleton dir %s: st_blocks=0 st_size=%llu (bogo_est=%llu entries=%d)",
+                     dir_path, (unsigned long long)dstx.stx_size,
+                     (unsigned long long)expected_bogo, total_entries);
+        }
+    }
+
+    /* C3: EROFS directory st_nlink == 2 + visible_DT_DIR (only when clean EOF & non-overlay!) */
+    if (dir_is_erofs && dirent_eof_clean) {
+        uint32_t expected_nlink = (uint32_t)(2 + visible_dt_dirs);
+        if (dstx.stx_nlink != expected_nlink) {
+            w->c3_nlink_mismatch_hits++;
+            if (w->c3_first_ev[0] == '\0') {
+                snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                         "dir %s: EROFS st_nlink=%u != 2+subdirs(%u)",
+                         dir_path, dstx.stx_nlink, expected_nlink);
+            }
+        }
+    }
+
+    for (int i = 0; i < n_sub && *part_scanned < part_limit; i++) {
+        hb_walk_ro_dir(ctx, part_mnt, subdirs[i], depth + 1, max_depth, part_scanned, part_limit);
+    }
+}
+
+void hb_vfs_walk_init(hb_ctx_t *ctx) {
+    if (!ctx || ctx->vfs.initialized) return;
+    hb_snapshot_init(ctx);
+    memset(&ctx->vfs, 0, sizeof(ctx->vfs));
+
+    static const char *const k_subs[] = {
+        "etc", "firmware", "bin", "lib64", "framework", "fonts", "overlay", "app", "priv-app"
+    };
+
+    for (int i = 0; i < ctx->snap.mnt_count; i++) {
+        const hb_mnt_t *m = &ctx->snap.mnts[i];
+        if (!m->is_ro) continue;
+        if (strcmp(m->fs_type, "erofs") != 0 && strcmp(m->fs_type, "ext4") != 0) continue;
+        if (!hb_is_ro_system_partition(m->mp)) continue;
+
+        int part_scanned = 0;
+        const int part_limit = 400;
+        for (size_t s = 0; s < sizeof(k_subs) / sizeof(k_subs[0]) && part_scanned < part_limit; s++) {
+            char sub[280];
+            snprintf(sub, sizeof(sub), "%s/%s", m->mp, k_subs[s]);
+            hb_walk_ro_dir(ctx, m, sub, 0, 2, &part_scanned, part_limit);
+        }
+    }
+
+    if (ctx->rep) {
+        ctx->rep->ro_files_scanned    = ctx->vfs.total_files;
+        ctx->rep->ro_dirs_scanned     = ctx->vfs.total_dirs;
+        ctx->rep->hidden_mount_hits   = ctx->vfs.c5_hidden_dev_hits + ctx->vfs.c5_ghost_mntid_hits +
+                                        ctx->vfs.c5_mntid_32_64_split_hits + ctx->vfs.c5_starburst_dir_hits +
+                                        ctx->vfs.c5_hidden_mnt_root_hits;
+        ctx->rep->erofs_redirect_hits = ctx->vfs.c1_attr_mask_hits + ctx->vfs.c1_no_immutable_hits +
+                                        ctx->vfs.c1_btime_hits + ctx->vfs.c1_ctime_live_hits +
+                                        ctx->vfs.c1_legacy_erofs_hits;
+        ctx->rep->dpath_leak_hits     = ctx->vfs.c3_dpath_leak_hits;
+        ctx->rep->dirent_anomaly_hits = ctx->vfs.c3_doff_oob_hits + ctx->vfs.c3_cursor_sig_hits +
+                                        ctx->vfs.c3_lex_order_hits + ctx->vfs.c3_nlink_mismatch_hits +
+                                        ctx->vfs.c3_dino_mismatch_hits;
+    }
+
+    ctx->vfs.initialized = 1;
+}
+
+/* ============================================================================
+ * Disposable fork() Safe Syscall Runner (Dynamic g_pg + SIGSYS Trap)
+ * ============================================================================ */
+typedef struct {
+    volatile int sigsys;
+    volatile long ret;
+} hb_fork_shm_t;
+
+static volatile hb_fork_shm_t *g_fork_shm = NULL;
+
+static void hb_fork_sigsys_handler(int sig, siginfo_t *info, void *uctx) {
+    (void)sig; (void)info; (void)uctx;
+    if (g_fork_shm) g_fork_shm->sigsys = 1;
+    hb_raw_syscall6(__NR_exit_group, 99, 0, 0, 0, 0, 0);
+}
+
+int hb_fork_safe_syscall(size_t page_size, long nr, long a0, long a1, long a2,
+                         long a3, long a4, long a5, long *out_ret) {
+    size_t pg = page_size ? page_size : 4096;
+    hb_fork_shm_t *shm = (hb_fork_shm_t *)mmap(
+        NULL, pg, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0
+    );
+    if (shm == MAP_FAILED) return -1;
+    shm->sigsys = 0;
+    shm->ret = 0;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        g_fork_shm = shm;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = hb_fork_sigsys_handler;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGSYS, &sa, NULL);
+        shm->ret = hb_raw_syscall6(nr, a0, a1, a2, a3, a4, a5);
+        hb_raw_syscall6(__NR_exit_group, 0, 0, 0, 0, 0, 0);
+        __builtin_unreachable();
+    } else if (pid > 0) {
+        int wst = 0;
+        while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) {}
+        if (WIFSIGNALED(wst) && WTERMSIG(wst) == SIGSYS) shm->sigsys = 1;
+    }
+
+    int is_sigsys = shm->sigsys;
+    if (out_ret) *out_ret = shm->ret;
+    munmap(shm, pg);
+    return is_sigsys;
+}

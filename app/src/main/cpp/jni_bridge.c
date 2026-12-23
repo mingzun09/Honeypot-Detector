@@ -1,0 +1,120 @@
+#define _GNU_SOURCE
+#include <jni.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include "hb_probe.h"
+#include "hb_syscall_arm64.h"
+
+static jstring run_scan_internal(JNIEnv *env, const hb_scan_options_t *opts) {
+    hb_native_report_t *rep = (hb_native_report_t *)calloc(1, sizeof(hb_native_report_t));
+    if (!rep) {
+        return (*env)->NewStringUTF(env, "{\"error\":\"out of memory\"}");
+    }
+
+    hb_run_native_scan_ex(opts, rep);
+    char *json = hb_native_report_to_json_alloc(rep);
+    jstring result = (*env)->NewStringUTF(env, json ? json : "{\"error\":\"json alloc failed\"}");
+
+    free(json);
+    hb_report_free(rep);
+    free(rep);
+    return result;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunHoneyBadger(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    hb_scan_options_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.flags = HB_OPT_RAW_EVIDENCE;
+    opts.worker_tid = (int)syscall(SYS_gettid);
+    return run_scan_internal(env, &opts);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunScanEx(
+    JNIEnv *env, jobject thiz,
+    jstring jProbeCsv, jint phaseMask, jint flags
+) {
+    (void)thiz;
+    hb_scan_options_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.phase_mask = (uint32_t)phaseMask;
+    opts.flags = (uint32_t)flags;
+    opts.worker_tid = (int)syscall(SYS_gettid);
+
+    if (jProbeCsv != NULL) {
+        const char *csv = (*env)->GetStringUTFChars(env, jProbeCsv, NULL);
+        if (csv) {
+            if (csv[0] != '\0') {
+                if (hb_parse_probe_csv(csv, &opts.probe_mask) != 0) {
+                    (*env)->ReleaseStringUTFChars(env, jProbeCsv, csv);
+                    return (*env)->NewStringUTF(env, "{\"error\":\"invalid probe csv\"}");
+                }
+            }
+            (*env)->ReleaseStringUTFChars(env, jProbeCsv, csv);
+        }
+    }
+    return run_scan_internal(env, &opts);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeListProbes(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *cat = hb_list_probes_json_alloc();
+    jstring res = (*env)->NewStringUTF(env, cat ? cat : "[]");
+    free(cat);
+    return res;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunProbeB2(
+    JNIEnv *env, jobject thiz, jstring jLibA, jstring jLibB
+) {
+    (void)thiz;
+    const char *la = jLibA ? (*env)->GetStringUTFChars(env, jLibA, NULL) : NULL;
+    const char *lb = jLibB ? (*env)->GetStringUTFChars(env, jLibB, NULL) : NULL;
+    char *json = hb_run_b2_probe_json_alloc(la, lb);
+    if (la) (*env)->ReleaseStringUTFChars(env, jLibA, la);
+    if (lb) (*env)->ReleaseStringUTFChars(env, jLibB, lb);
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{}");
+    free(json);
+    return res;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunAppZygoteProbe(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *json = hb_run_appzygote_probe_json_alloc();
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{}");
+    free(json);
+    return res;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunIsolatedViewProbe(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *json = hb_run_isolated_view_json_alloc();
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{}");
+    free(json);
+    return res;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunKeystoreBinderProbe(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *json = hb_run_keystore_binder_json_alloc();
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{}");
+    free(json);
+    return res;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeGetPriorityUser(JNIEnv *env, jobject thiz, jint uid) {
+    (void)env; (void)thiz;
+    long r = hb_raw_syscall6(__NR_getpriority, PRIO_USER, (long)uid, 0, 0, 0, 0);
+    return (jint)r;
+}

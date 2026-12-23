@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Zero special/root permissions: runs strictly in standard untrusted_app sandbox -->
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.SideChannelDetector"
+        android:zygotePreloadName="com.scdetector.app.HbZygotePreload">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Batch 2: Short-lived UI-less process for B2 LinkerBlockAllocator LIFO probe -->
+        <service
+            android:name=".ProbeB2Service"
+            android:exported="false"
+            android:process=":probe_b2" />
+
+        <!-- Batch 2: AppZygote-backed isolated service for D1 (selinuxfs) & D2 (cross-process diff) -->
+        <service
+            android:name=".ProbeIsolatedService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:useAppZygote="true"
+            android:process=":probe_iso" />
+    </application>
+
+</manifest>

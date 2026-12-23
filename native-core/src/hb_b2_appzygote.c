@@ -1,0 +1,693 @@
+#define _GNU_SOURCE
+#include "hb_internal.h"
+
+#include <ctype.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <link.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#ifndef AT_FDCWD
+#define AT_FDCWD -100
+#endif
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100
+#endif
+
+/* ============================================================================
+ * [B2] LinkerBlockAllocator LIFO Hole + Pure UI-less Closed-Loop Audit
+ * Runs inside short-lived UI-less process (:probe_b2) or CLI fork() child.
+ * ============================================================================ */
+typedef struct {
+    int count;
+    unsigned long long adds;
+    unsigned long long subs;
+    uintptr_t libc_base;
+    char linker_path[256];
+    uintptr_t linker_base;
+} dl_stats_t;
+
+static int b2_dl_stats_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    dl_stats_t *st = (dl_stats_t *)data;
+    st->count++;
+    st->adds = info->dlpi_adds;
+    st->subs = info->dlpi_subs;
+    if (info->dlpi_name) {
+        if (strstr(info->dlpi_name, "/libc.so") != NULL) {
+            st->libc_base = (uintptr_t)info->dlpi_addr;
+        }
+        if (strstr(info->dlpi_name, "/linker64") != NULL) {
+            snprintf(st->linker_path, sizeof(st->linker_path), "%s", info->dlpi_name);
+            st->linker_base = (uintptr_t)info->dlpi_addr;
+        }
+    }
+    return 0;
+}
+
+static int find_elf_sym_addr(const char *path, uintptr_t base, const char *sym, uintptr_t *out) {
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat((int)fd, &st) != 0 || st.st_size < (off_t)sizeof(Elf64_Ehdr)) {
+        hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+    uint8_t *m = (uint8_t *)mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, (int)fd, 0);
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    if (m == MAP_FAILED) return -1;
+
+    int rc = -1;
+    const Elf64_Ehdr *eh = (const Elf64_Ehdr *)m;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 &&
+        eh->e_shoff > 0 && eh->e_shnum > 0 && eh->e_shnum < 256 &&
+        eh->e_shoff + (uint64_t)eh->e_shnum * eh->e_shentsize <= (uint64_t)st.st_size) {
+        const Elf64_Shdr *shdrs = (const Elf64_Shdr *)(m + eh->e_shoff);
+        for (int i = 0; i < eh->e_shnum; i++) {
+            if (shdrs[i].sh_type != SHT_SYMTAB || shdrs[i].sh_link >= eh->e_shnum) continue;
+            const Elf64_Shdr *str_sh = &shdrs[shdrs[i].sh_link];
+            if (shdrs[i].sh_offset + shdrs[i].sh_size > (uint64_t)st.st_size) continue;
+            if (str_sh->sh_offset + str_sh->sh_size > (uint64_t)st.st_size) continue;
+            const Elf64_Sym *syms = (const Elf64_Sym *)(m + shdrs[i].sh_offset);
+            size_t n = shdrs[i].sh_size / sizeof(Elf64_Sym);
+            const char *strs = (const char *)(m + str_sh->sh_offset);
+            size_t strsz = str_sh->sh_size;
+            for (size_t j = 0; j < n; j++) {
+                if (syms[j].st_name >= strsz || syms[j].st_value == 0) continue;
+                const char *nm = strs + syms[j].st_name;
+                if (strcmp(nm, sym) == 0) {
+                    *out = base + (uintptr_t)syms[j].st_value;
+                    rc = 0;
+                    break;
+                }
+            }
+            if (rc == 0) break;
+        }
+    }
+    munmap(m, (size_t)st.st_size);
+    return rc;
+}
+
+/* Dynamically discover soinfo::next and soinfo::base offsets by verifying libc_base in solist! */
+typedef struct {
+    int verified;
+    uintptr_t solist_head;
+    size_t next_off;
+    size_t base_off;
+    int node_count;
+    uintptr_t min_node;
+    uintptr_t max_node;
+    uintptr_t tail_node;
+} solist_walk_t;
+
+static int try_walk_solist(const hb_proc_snap_t *snap, uintptr_t head, uintptr_t libc_base,
+                           size_t next_off, size_t base_off, solist_walk_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->solist_head = head;
+    out->next_off = next_off;
+    out->base_off = base_off;
+
+    uintptr_t cur = head;
+    int found_libc = 0;
+    int steps = 0;
+    while (cur != 0 && steps < 1024) {
+        uintptr_t c = hb_strip_data_ptr(cur);
+        if (!hb_is_range_readable(snap, c, 256)) return 0;
+        const hb_vma_t *v = hb_find_vma(snap, c, 0);
+        if (!v || (strstr(v->path, "linker_alloc") == NULL &&
+                   strstr(v->path, "linker64") == NULL &&
+                   strcmp(v->path, "[anon:.bss]") != 0)) {
+            if (steps > 0) return 0;
+        }
+        if (steps > 0) {
+            if (out->min_node == 0 || c < out->min_node) out->min_node = c;
+            if (c > out->max_node) out->max_node = c;
+        }
+        uintptr_t bval = *(const uintptr_t *)(c + base_off);
+        if (libc_base != 0 && bval == libc_base) found_libc = 1;
+        out->tail_node = c;
+        out->node_count++;
+        steps++;
+        uintptr_t nxt = *(const uintptr_t *)(c + next_off);
+        if (nxt == cur) return 0;
+        cur = nxt;
+    }
+    if (found_libc && steps >= 3 && steps < 1024) {
+        out->verified = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void probe_solist_layout(const hb_proc_snap_t *snap, uintptr_t solist_sym_addr,
+                                uintptr_t libc_base, solist_walk_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!hb_is_range_readable(snap, solist_sym_addr, sizeof(uintptr_t))) return;
+    uintptr_t head = *(const uintptr_t *)solist_sym_addr;
+    if (!head || !hb_is_range_readable(snap, head, 256)) return;
+
+    /* Common AOSP ARM64 LP64 soinfo field offsets:
+     * base is typically at offset 0x10 (after phdr, phnum), next is at 0x28 or 0x20 or 0x30 */
+    static const size_t k_base_offs[] = { 0x10, 0x18, 0x08 };
+    static const size_t k_next_offs[] = { 0x28, 0x20, 0x30, 0x38, 0x40, 0x48, 0x50, 0x58, 0x60 };
+    for (size_t bi = 0; bi < sizeof(k_base_offs) / sizeof(k_base_offs[0]); bi++) {
+        for (size_t ni = 0; ni < sizeof(k_next_offs) / sizeof(k_next_offs[0]); ni++) {
+            if (try_walk_solist(snap, head, libc_base, k_next_offs[ni], k_base_offs[bi], out)) {
+                return;
+            }
+        }
+    }
+}
+
+static uintptr_t find_soinfo_by_base(const hb_proc_snap_t *snap, const solist_walk_t *sw, uintptr_t target_base) {
+    if (!sw->verified || target_base == 0) return 0;
+    uintptr_t cur = sw->solist_head;
+    for (int steps = 0; cur != 0 && steps < 1024; steps++) {
+        uintptr_t c = hb_strip_data_ptr(cur);
+        if (!hb_is_range_readable(snap, c, 256)) break;
+        if (*(const uintptr_t *)(c + sw->base_off) == target_base) return c;
+        cur = *(const uintptr_t *)(c + sw->next_off);
+    }
+    return 0;
+}
+
+typedef struct {
+    const char *needle;
+    uintptr_t found_base;
+} find_lib_base_t;
+
+static int find_lib_base_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    find_lib_base_t *fl = (find_lib_base_t *)data;
+    if (info->dlpi_name && strstr(info->dlpi_name, fl->needle) != NULL) {
+        fl->found_base = (uintptr_t)info->dlpi_addr;
+        return 1;
+    }
+    return 0;
+}
+
+char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t dummy_rep;
+    memset(&dummy_rep, 0, sizeof(dummy_rep));
+    hb_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.rep = &dummy_rep;
+
+    /* 1. Freeze clean Phase 0a snapshot inside UI-less :probe_b2 BEFORE dlopen! */
+    hb_snapshot_init(&ctx);
+
+    /* Count linker_alloc VMAs & dirty pages BEFORE dlopen */
+    int la_vmas_before = 0;
+    long la_ro_pd_before = 0;
+    for (int i = 0; i < ctx.snap.vma_count; i++) {
+        const hb_vma_t *v = &ctx.snap.vmas[i];
+        if (strcmp(v->path, "[anon:linker_alloc]") == 0) {
+            la_vmas_before++;
+            if (v->r && !v->w && !v->x) la_ro_pd_before += v->private_dirty_kb;
+        }
+    }
+
+    /* Check pure UI-less B4 (unregistered anon exec pages when hasGpuOrWebview==0!) */
+    int pure_anon_exec = 0, pure_anon_elf = 0;
+    char pure_ev[240] = "";
+    for (int i = 0; i < ctx.snap.vma_count; i++) {
+        const hb_vma_t *v = &ctx.snap.vmas[i];
+        if (v->r && (v->end - v->start) >= sizeof(Elf64_Ehdr) &&
+            v->start != ctx.snap.auxv.at_sysinfo_ehdr &&
+            (v->path[0] == '\0' || (v->x && strncmp(v->path, "/memfd:", 7) == 0))) {
+            const Elf64_Ehdr *eh = (const Elf64_Ehdr *)v->start;
+            if (eh->e_ident[0] == 0x7f && eh->e_ident[1] == 'E' &&
+                eh->e_ident[2] == 'L' && eh->e_ident[3] == 'F' &&
+                eh->e_ident[EI_CLASS] == ELFCLASS64 && eh->e_machine == EM_AARCH64) {
+                pure_anon_elf++;
+                if (!pure_ev[0]) snprintf(pure_ev, sizeof(pure_ev), "UI-less anon \\x7fELF at 0x%lx", (unsigned long)v->start);
+            }
+        }
+        if (!v->x) continue;
+        if (strcmp(v->path, "[vdso]") == 0 || v->start == ctx.snap.auxv.at_sysinfo_ehdr) continue;
+        if (hb_is_verified_art_jit(&ctx.snap, v)) continue;
+        int in_dl = 0;
+        for (int k = 0; k < ctx.snap.dl_seg_count; k++) {
+            if (v->start >= ctx.snap.dl_segs[k].start && v->start < ctx.snap.dl_segs[k].end) {
+                in_dl = 1; break;
+            }
+        }
+        if (in_dl) continue;
+        if (v->path[0] == '/' && strstr(v->path, "(deleted)") == NULL &&
+            strncmp(v->path, "/memfd:", 7) != 0 &&
+            (strstr(v->path, ".odex") || strstr(v->path, ".oat") || strstr(v->path, ".vdex") ||
+             strstr(v->path, ".apk") || strstr(v->path, "/bin/"))) {
+            continue;
+        }
+        pure_anon_exec++;
+        if (!pure_ev[0]) {
+            snprintf(pure_ev, sizeof(pure_ev), "UI-less unregistered exec VMA 0x%lx (%ldkB) %s",
+                     (unsigned long)v->start, v->size_kb, v->path[0] ? v->path : "<unnamed>");
+        }
+    }
+
+    /* 2. Collect dl_iterate_phdr baseline BEFORE active dlopen */
+    dl_stats_t s0, s1, s2;
+    memset(&s0, 0, sizeof(s0));
+    memset(&s1, 0, sizeof(s1));
+    memset(&s2, 0, sizeof(s2));
+    dl_iterate_phdr(b2_dl_stats_cb, &s0);
+
+    /* Resolve linker64 solist symbol (if present in .symtab) */
+    uintptr_t solist_sym = 0;
+    solist_walk_t sw_before;
+    memset(&sw_before, 0, sizeof(sw_before));
+    if (s0.linker_path[0]) {
+        static const char *const k_solist_syms[] = {
+            "__dl__ZL11solist_head", "_ZL11solist_head",
+            "__dl__ZL6solist", "_ZL6solist", "solist"
+        };
+        for (size_t k = 0; k < sizeof(k_solist_syms) / sizeof(k_solist_syms[0]); k++) {
+            if (find_elf_sym_addr(s0.linker_path, s0.linker_base, k_solist_syms[k], &solist_sym) == 0) {
+                probe_solist_layout(&ctx.snap, solist_sym, s0.libc_base, &sw_before);
+                if (sw_before.verified) break;
+            }
+        }
+    }
+
+    /* 3. Active LIFO provocation: dlopen canary A, then canary B */
+    const char *pa = (lib_a && lib_a[0]) ? lib_a : "libhb_dummy_a.so";
+    const char *pb = (lib_b && lib_b[0]) ? lib_b : "libhb_dummy_b.so";
+    void *ha = dlopen(pa, RTLD_NOW | RTLD_LOCAL);
+    dl_iterate_phdr(b2_dl_stats_cb, &s1);
+    void *hb = dlopen(pb, RTLD_NOW | RTLD_LOCAL);
+    dl_iterate_phdr(b2_dl_stats_cb, &s2);
+
+    /* Re-read maps so new soinfo pointers are readable in hb_find_vma */
+    hb_snapshot_free(&ctx.snap);
+    hb_snapshot_init(&ctx);
+
+    uintptr_t base_a = 0, base_b = 0, si_a = 0, si_b = 0;
+    if (ha) {
+        find_lib_base_t fa = { "hb_dummy_a", 0 };
+        dl_iterate_phdr(find_lib_base_cb, &fa);
+        base_a = fa.found_base;
+        if (sw_before.verified) si_a = find_soinfo_by_base(&ctx.snap, &sw_before, base_a);
+    }
+    if (hb) {
+        find_lib_base_t fb = { "hb_dummy_b", 0 };
+        dl_iterate_phdr(find_lib_base_cb, &fb);
+        base_b = fb.found_base;
+        if (sw_before.verified) si_b = find_soinfo_by_base(&ctx.snap, &sw_before, base_b);
+    }
+
+    /* Evaluate deterministic B2 invariants */
+    int counter_mismatch = 0;
+    if (s0.adds >= s0.subs) {
+        unsigned long long expected = s0.adds - s0.subs;
+        /* In Bionic, dlpi_adds counts loaded objects; minor delta <= 2 can occur for vdso/linker itself */
+        if ((unsigned long long)s0.count > expected + 2ULL || expected > (unsigned long long)s0.count + 4ULL) {
+            counter_mismatch = 1;
+        }
+    }
+
+    int lifo_hole_hit = 0;
+    long long delta_ab = 0;
+    if (sw_before.verified && si_a != 0 && si_b != 0) {
+        delta_ab = (long long)si_b - (long long)si_a;
+        long long abs_d = delta_ab >= 0 ? delta_ab : -delta_ab;
+        /* LIFO hole pop: A1 landed strictly inside historical live range (far below previous max_node)
+         * AND A1 & A2 are non-adjacent (> 1 page apart, proving A1 popped a freed historical slot!) */
+        if (si_a > sw_before.min_node && si_a + ctx.snap.page_size < sw_before.max_node &&
+            abs_d > (long long)ctx.snap.page_size) {
+            lifo_hole_hit = 1;
+        }
+    }
+
+    int pid = (int)getpid();
+    int uid = (int)getuid();
+    uint64_t dur = hb_monotonic_us() - t0;
+
+    char *out = (char *)malloc(4096);
+    if (out) {
+        snprintf(out, 4096,
+            "{"
+            "\"pid\":%d,\"uid\":%d,\"durationUs\":%llu,\"hasGpuOrWebview\":%s,"
+            "\"dlCount0\":%d,\"adds0\":%llu,\"subs0\":%llu,"
+            "\"dlCount1\":%d,\"adds1\":%llu,\"subs1\":%llu,"
+            "\"dlCount2\":%d,\"adds2\":%llu,\"subs2\":%llu,"
+            "\"haOk\":%s,\"hbOk\":%s,"
+            "\"solistVerified\":%s,\"solistNodes0\":%d,"
+            "\"minNode0\":\"0x%lx\",\"maxNode0\":\"0x%lx\","
+            "\"siA\":\"0x%lx\",\"siB\":\"0x%lx\",\"deltaAB\":%lld,"
+            "\"laVmasBefore\":%d,\"laRoDirtyBeforeKb\":%ld,"
+            "\"counterMismatch\":%d,\"lifoHoleHit\":%d,"
+            "\"pureAnonElf\":%d,\"pureAnonExec\":%d,\"pureEv\":\"%s\""
+            "}",
+            pid, uid, (unsigned long long)dur,
+            ctx.snap.has_gpu_or_webview ? "true" : "false",
+            s0.count, s0.adds, s0.subs,
+            s1.count, s1.adds, s1.subs,
+            s2.count, s2.adds, s2.subs,
+            ha ? "true" : "false", hb ? "true" : "false",
+            sw_before.verified ? "true" : "false", sw_before.node_count,
+            (unsigned long)sw_before.min_node, (unsigned long)sw_before.max_node,
+            (unsigned long)si_a, (unsigned long)si_b, delta_ab,
+            la_vmas_before, la_ro_pd_before,
+            counter_mismatch, lifo_hole_hit,
+            pure_anon_elf, pure_anon_exec, pure_ev);
+    }
+
+    hb_snapshot_free(&ctx.snap);
+    return out;
+}
+
+/* ============================================================================
+ * [D1 + D2] AppZygote (u:r:app_zygote:s0, UID 90xxx) SELinux Policy Oracle
+ *           & IsolatedApp (u:r:isolated_app:s0, UID 99xxx) View Probe
+ * ============================================================================ */
+static void probe_selinux_access_av(
+    const char *sctx, const char *tctx, int tclass,
+    int *out_rc, int *out_err, uint32_t *out_allowed, uint32_t *out_flags
+) {
+    *out_rc = -1;
+    *out_err = 0;
+    *out_allowed = 0;
+    *out_flags = 0;
+
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/access",
+                              O_RDWR | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) {
+        *out_err = (int)(-fd);
+        return;
+    }
+    char req[256];
+    int rlen = snprintf(req, sizeof(req), "%s %s %d", sctx, tctx, tclass);
+    long w = write((int)fd, req, (size_t)rlen);
+    if (w < 0) {
+        *out_rc = -1;
+        *out_err = errno;
+    } else {
+        *out_rc = (int)w;
+        char resp[128] = "";
+        long r = read((int)fd, resp, sizeof(resp) - 1);
+        if (r > 0) {
+            resp[r] = '\0';
+            unsigned int allowed = 0, decided = 0, aa = 0, ad = 0, seq = 0, fl = 0;
+            if (sscanf(resp, "%x %x %x %x %u %x", &allowed, &decided, &aa, &ad, &seq, &fl) >= 1) {
+                *out_allowed = allowed;
+                *out_flags = fl;
+            }
+        }
+    }
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+}
+
+static uint32_t hash_ro_mountinfo(const char *buf, int *out_lines, int *out_ro_lines, int *out_debugfs) {
+    uint32_t h = 2166136261u;
+    int lines = 0, ro_lines = 0, dbg = 0;
+    if (buf) {
+        const char *p = buf;
+        while (*p) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            lines++;
+            char tmp[512];
+            if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, p, len);
+            tmp[len] = '\0';
+            int mid = 0, pid = 0;
+            unsigned maj = 0, min = 0;
+            char root[96] = "", mp[160] = "", opts[96] = "";
+            if (sscanf(tmp, "%d %d %u:%u %95s %159s %95s", &mid, &pid, &maj, &min, root, mp, opts) == 7) {
+                char *sep = strstr(tmp, " - ");
+                char fs[40] = "";
+                if (sep) sscanf(sep + 3, "%39s", fs);
+                if (strcmp(fs, "debugfs") == 0 && strncmp(mp, "/sys/kernel/debug", 17) != 0) dbg++;
+                if (strncmp(mp, "/system", 7) == 0 || strncmp(mp, "/vendor", 7) == 0 ||
+                    strncmp(mp, "/product", 8) == 0 || strncmp(mp, "/odm", 4) == 0 ||
+                    strncmp(mp, "/my_", 4) == 0) {
+                    ro_lines++;
+                    /* Hash canonical (mp + fs + maj:min), independent of mnt_id */
+                    char canon[220];
+                    int cl = snprintf(canon, sizeof(canon), "%s|%s|%u:%u", mp, fs, maj, min);
+                    for (int k = 0; k < cl; k++) {
+                        h ^= (uint8_t)canon[k];
+                        h *= 16777619u;
+                    }
+                }
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    if (out_lines) *out_lines = lines;
+    if (out_ro_lines) *out_ro_lines = ro_lines;
+    if (out_debugfs) *out_debugfs = dbg;
+    return h;
+}
+
+struct az_se_status_t {
+    uint32_t version;
+    uint32_t sequence;
+    uint32_t enforcing;
+    uint32_t policyload;
+    uint32_t deny_unknown;
+};
+
+char *hb_run_appzygote_probe_json_alloc(void) {
+    uint64_t t0 = hb_monotonic_us();
+    long pg_l = sysconf(_SC_PAGESIZE);
+    size_t pg = (pg_l > 0) ? (size_t)pg_l : 4096;
+
+    int pid = (int)getpid();
+    int uid = (int)getuid();
+    char se_ctx[128] = "";
+    char *cbuf = NULL;
+    size_t clen = 0;
+    if (hb_raw_read_file("/proc/self/attr/current", &cbuf, &clen, NULL) == 0 && cbuf) {
+        while (clen > 0 && (cbuf[clen - 1] == '\n' || cbuf[clen - 1] == '\0')) cbuf[--clen] = '\0';
+        snprintf(se_ctx, sizeof(se_ctx), "%s", cbuf);
+        free(cbuf);
+    }
+
+    /* 1. DirtySepolicy / selinuxfs compute_av bitmask oracle (0 FP on stock AOSP user build!
+     * Stock user plat_sepolicy.cil DOES define empty (type su) with allowed=0x4, flags=0;
+     * real KernelSU/SukiSU/Magisk policy injection grants allowed==0xffffffff and/or permissive flags&1!) */
+    int acc_su_rc = -1, acc_su_err = 0;
+    uint32_t acc_su_allow = 0, acc_su_flags = 0;
+    probe_selinux_access_av("u:r:su:s0", "u:r:init:s0", 2,
+                            &acc_su_rc, &acc_su_err, &acc_su_allow, &acc_su_flags);
+
+    int acc_ksu_rc = -1, acc_ksu_err = 0;
+    uint32_t acc_ksu_allow = 0, acc_ksu_flags = 0;
+    probe_selinux_access_av("u:r:ksu:s0", "u:r:init:s0", 2,
+                            &acc_ksu_rc, &acc_ksu_err, &acc_ksu_allow, &acc_ksu_flags);
+
+    int acc_mag_rc = -1, acc_mag_err = 0;
+    uint32_t acc_mag_allow = 0, acc_mag_flags = 0;
+    probe_selinux_access_av("u:r:magisk:s0", "u:r:init:s0", 2,
+                            &acc_mag_rc, &acc_mag_err, &acc_mag_allow, &acc_mag_flags);
+
+    int acc_base_rc = -1, acc_base_err = 0;
+    uint32_t acc_base_allow = 0, acc_base_flags = 0;
+    probe_selinux_access_av("u:r:untrusted_app:s0", "u:r:init:s0", 2,
+                            &acc_base_rc, &acc_base_err, &acc_base_allow, &acc_base_flags);
+
+    /* 2. /sys/fs/selinux/status ABI & fake_status penetration oracle */
+    int st_open_err = 0, st_rd_ok = 0, st_mm_ok = 0, st_mm_err = 0;
+    int st_mm_off_err = 0, st_mm_2pg_err = 0, st_mprot_err = 0;
+    int st_fstat_mismatch = 0, st_fdlink_mismatch = 0;
+    int st_vmflags_ok = -1;
+    char st_vmflags[96] = "";
+    char st_fdlink[160] = "";
+    struct az_se_status_t rs, ms;
+    memset(&rs, 0, sizeof(rs));
+    memset(&ms, 0, sizeof(ms));
+
+    long sfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/status",
+                               O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (sfd < 0) {
+        st_open_err = (int)(-sfd);
+    } else {
+        struct stat pst, fst;
+        if (stat("/sys/fs/selinux/status", &pst) == 0 && fstat((int)sfd, &fst) == 0) {
+            if (pst.st_dev != fst.st_dev || pst.st_ino != fst.st_ino) st_fstat_mismatch = 1;
+        }
+        char fdp[64];
+        snprintf(fdp, sizeof(fdp), "/proc/self/fd/%ld", sfd);
+        long rl = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)fdp,
+                                  (long)(uintptr_t)st_fdlink, sizeof(st_fdlink) - 1, 0, 0);
+        if (rl > 0) {
+            st_fdlink[rl] = '\0';
+            if (strcmp(st_fdlink, "/sys/fs/selinux/status") != 0) st_fdlink_mismatch = 1;
+        }
+
+        if (read((int)sfd, &rs, sizeof(rs)) == (ssize_t)sizeof(rs)) st_rd_ok = 1;
+
+        void *p = mmap(NULL, pg, PROT_READ, MAP_SHARED, (int)sfd, 0);
+        if (p != MAP_FAILED) {
+            memcpy(&ms, p, sizeof(ms));
+            st_mm_ok = 1;
+
+            /* Inspect VmFlags in /proc/self/smaps for this exact mapping!
+             * Native selinuxfs sel_mmap_status sets VM_IO|VM_PFNMAP|VM_DONTEXPAND|VM_DONTDUMP and clears VM_MAYWRITE. */
+            char *sm = NULL;
+            if (hb_raw_read_file("/proc/self/smaps", &sm, NULL, NULL) == 0 && sm) {
+                char hex_start[32];
+                snprintf(hex_start, sizeof(hex_start), "%lx-", (unsigned long)(uintptr_t)p);
+                char *hit = strstr(sm, hex_start);
+                if (hit) {
+                    char *vf = strstr(hit, "VmFlags:");
+                    if (vf) {
+                        vf += 8;
+                        while (*vf == ' ' || *vf == '\t') vf++;
+                        char *nl = strchr(vf, '\n');
+                        size_t vl = nl ? (size_t)(nl - vf) : strlen(vf);
+                        if (vl >= sizeof(st_vmflags)) vl = sizeof(st_vmflags) - 1;
+                        memcpy(st_vmflags, vf, vl);
+                        st_vmflags[vl] = '\0';
+                        int has_io = (strstr(st_vmflags, "io") != NULL);
+                        int has_pf = (strstr(st_vmflags, "pf") != NULL);
+                        int has_de = (strstr(st_vmflags, "de") != NULL);
+                        int has_dd = (strstr(st_vmflags, "dd") != NULL);
+                        int has_mw = (strstr(st_vmflags, "mw") != NULL);
+                        st_vmflags_ok = (has_io && has_pf && has_de && has_dd && !has_mw) ? 1 : 0;
+                    }
+                }
+                free(sm);
+            }
+
+            /* mprotect(PROT_READ|PROT_WRITE) MUST fail with EACCES (13) on native status page */
+            if (mprotect(p, pg, PROT_READ | PROT_WRITE) == 0) st_mprot_err = 0;
+            else st_mprot_err = errno;
+
+            munmap(p, pg);
+        } else {
+            st_mm_err = errno;
+        }
+
+        /* Native selinuxfs ABI: non-zero offset (pg) and size > 1 page (2*pg) MUST return -EIO (5)! */
+        void *p_off = mmap(NULL, pg, PROT_READ, MAP_SHARED, (int)sfd, (off_t)pg);
+        if (p_off != MAP_FAILED) { st_mm_off_err = 0; munmap(p_off, pg); }
+        else st_mm_off_err = errno;
+
+        void *p_2pg = mmap(NULL, pg * 2, PROT_READ, MAP_SHARED, (int)sfd, 0);
+        if (p_2pg != MAP_FAILED) { st_mm_2pg_err = 0; munmap(p_2pg, pg * 2); }
+        else st_mm_2pg_err = errno;
+
+        hb_raw_syscall6(__NR_close, sfd, 0, 0, 0, 0, 0);
+    }
+
+    /* 3. Mountinfo summary for D2 cross-process diff */
+    char *mibuf = NULL;
+    int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
+    uint32_t ro_hash = 0;
+    if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
+        ro_hash = hash_ro_mountinfo(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        free(mibuf);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    char *out = (char *)malloc(4096);
+    if (out) {
+        snprintf(out, 4096,
+            "{"
+            "\"role\":\"app_zygote\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
+            "\"accSu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
+            "\"accKsu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
+            "\"accMagisk\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
+            "\"accBase\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
+            "\"statusOpenErr\":%d,\"fstatMismatch\":%d,\"fdlinkMismatch\":%d,\"fdlink\":\"%s\","
+            "\"rdOk\":%d,\"rdSeq\":%u,\"rdEnf\":%u,\"rdPl\":%u,"
+            "\"mmOk\":%d,\"mmErr\":%d,\"mmSeq\":%u,\"mmEnf\":%u,\"mmPl\":%u,"
+            "\"mmOffErr\":%d,\"mm2PgErr\":%d,\"mprotErr\":%d,"
+            "\"vmFlagsOk\":%d,\"vmFlags\":\"%s\","
+            "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\",\"nonStdDebugfs\":%d"
+            "}",
+            pid, uid, se_ctx, (unsigned long long)dur,
+            acc_su_rc, acc_su_err, acc_su_allow, acc_su_flags,
+            acc_ksu_rc, acc_ksu_err, acc_ksu_allow, acc_ksu_flags,
+            acc_mag_rc, acc_mag_err, acc_mag_allow, acc_mag_flags,
+            acc_base_rc, acc_base_err, acc_base_allow, acc_base_flags,
+            st_open_err, st_fstat_mismatch, st_fdlink_mismatch, st_fdlink,
+            st_rd_ok, rs.sequence, rs.enforcing, rs.policyload,
+            st_mm_ok, st_mm_err, ms.sequence, ms.enforcing, ms.policyload,
+            st_mm_off_err, st_mm_2pg_err, st_mprot_err,
+            st_vmflags_ok, st_vmflags,
+            mi_lines, ro_lines, ro_hash, dbg_cnt);
+    }
+    return out;
+}
+
+char *hb_run_isolated_view_json_alloc(void) {
+    uint64_t t0 = hb_monotonic_us();
+    int pid = (int)getpid();
+    int uid = (int)getuid();
+    char se_ctx[128] = "";
+    char *cbuf = NULL;
+    size_t clen = 0;
+    if (hb_raw_read_file("/proc/self/attr/current", &cbuf, &clen, NULL) == 0 && cbuf) {
+        while (clen > 0 && (cbuf[clen - 1] == '\n' || cbuf[clen - 1] == '\0')) cbuf[--clen] = '\0';
+        snprintf(se_ctx, sizeof(se_ctx), "%s", cbuf);
+        free(cbuf);
+    }
+
+    char *mibuf = NULL;
+    int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
+    uint32_t ro_hash = 0;
+    if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
+        ro_hash = hash_ro_mountinfo(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        free(mibuf);
+    }
+
+    /* Quick EROFS statx check on /vendor/etc/display + /system/etc to spot umount/NoMount leaks in 99xxx */
+    int erofs_anom = 0;
+    static const char *const k_dirs[] = { "/vendor/etc/display", "/system/etc" };
+    for (size_t i = 0; i < 2; i++) {
+        struct statfs sfs;
+        if (statfs(k_dirs[i], &sfs) != 0 || (unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1) continue;
+        long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_dirs[i],
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+        if (dfd < 0) continue;
+        char dbuf[4096];
+        long nr = hb_raw_syscall6(__NR_getdents64, dfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+        int checked = 0;
+        for (long pos = 0; pos < nr && checked < 64; ) {
+            const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            pos += de->d_reclen;
+            if (de->d_name[0] == '.') continue;
+            hb_statx_t stx;
+            if (hb_raw_statx((int)dfd, de->d_name, AT_SYMLINK_NOFOLLOW,
+                             HB_STATX_BASIC_STATS | HB_STATX_BTIME, &stx) == 0 && S_ISREG(stx.stx_mode)) {
+                checked++;
+                uint64_t fsm = stx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
+                if (fsm != (HB_STATX_ATTR_COMPRESSED | HB_STATX_ATTR_IMMUTABLE) ||
+                    (stx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0 ||
+                    (stx.stx_mask & HB_STATX_BTIME) != 0) {
+                    erofs_anom++;
+                }
+            }
+        }
+        hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    char *out = (char *)malloc(1024);
+    if (out) {
+        snprintf(out, 1024,
+            "{"
+            "\"role\":\"isolated_app\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
+            "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
+            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d"
+            "}",
+            pid, uid, se_ctx, (unsigned long long)dur,
+            mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom);
+    }
+    return out;
+}

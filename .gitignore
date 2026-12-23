@@ -1,0 +1,29 @@
+# Gradle & Android build outputs
+.gradle/
+.kotlin/
+.cxx/
+build/
+app/build/
+build-cli/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local SDK paths & release signing secrets (NEVER commit)
+local.properties
+keystore/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Personal device test dumps & screenshots (NEVER commit)
+data/
