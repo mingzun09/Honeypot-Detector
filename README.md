@@ -9,7 +9,7 @@
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
 [![Sandbox](https://img.shields.io/badge/Sandbox-Non--Root%20%C2%B7%20Seccomp%3D2-0B57D0?style=flat-square)](#一整体架构与零污染流水线)
 [![UI](https://img.shields.io/badge/UI-Material%203%20Expressive%20%C2%B7%20EN%2FZH%20%C2%B7%20DayNight-D97706?style=flat-square)](#三客户端体验与结构化分析报告)
-[![Probes](https://img.shields.io/badge/Probes-41%20Deterministic%20Invariants-126B56?style=flat-square)](#二4-大技术域与-41-项探针全景矩阵)
+[![Probes](https://img.shields.io/badge/Probes-42%20Deterministic%20Invariants-126B56?style=flat-square)](#二4-大技术域与-42-项探针全景矩阵)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 [![Attribution](https://img.shields.io/badge/Generated%20by-Gemini%20Neon%20(Research%20Only)-8B5CF6?style=flat-square)](#重要免责与来源声明)
 
@@ -26,9 +26,9 @@
 ## 项目亮点
 
 - **零特权沙盒边界**：严格运行在普通 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、零网络权限、零特殊权限）中，全部系统调用与接口均为 Android 13–18 公开允许路径，兼容 4KB / 16KB 页大小与 ARMv8–v9（PAC/TBI/MTE/BTI）。
-- **确定性蜜罐不变量（41 项全取证探针）**：彻底摒弃脆弱包名/路径黑名单与高噪声全局计时微基准，覆盖 **TEE/KeyMint/RKP/CRL**、**Zygisk Next 1.5.x / LSPosed v2.2.x / Bionic / HMA**、**VFS / EROFS / 元模块**、以及 **KernelSU 越狱模式（`late-load` / `selinux_hide` / `prop_area`）** 4 大技术域，每项探针均输出完整 `rawEvidence` JSON。
+- **确定性蜜罐不变量（42 项全取证探针）**：彻底摒弃脆弱包名/路径黑名单与高噪声全局计时微基准，覆盖 **TEE/KeyMint/RKP/CRL/OMK**、**Zygisk Next 1.5.x / LSPosed v2.2.x / Bionic / HMA**、**VFS / EROFS / 元模块**、以及 **KernelSU 越狱模式（`late-load` / `selinux_hide` / `prop_area`）** 4 大技术域，每项探针均输出完整 `rawEvidence` JSON。
 - **离线证书链深度校验**：内置 2016–2026 Google 官方硬件根（含 PQC CA1）与 **1,822 条 Google 官方 CRL 离线快照**，支持零依赖 RFC 8949 CBOR 解码 RKP `ProvisioningInfo (OID .30)`、Android 16/17 API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)` 密码学闭环，以及 **`NATIVE_GREEN` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)`** 六态工程判别。
-- **现代 Material 3 Expressive 客户端**：全新蜜罐矢量自适应图标（含 Android 13–18 Material You 单色主题图标）、紧凑折叠卡片 + 展开全量原始取证、自动跟随系统中英双语（116 组界面资源 + 41 项探针全双语）、三档深浅色切换（跟随系统 / 浅色 / 深色 + 顶栏一键翻转 + 动态取色开关），以及 **`FileProvider` 结构化 `.md` 分析报告一键导出**。
+- **现代 Material 3 Expressive 客户端**：全新蜜罐矢量自适应图标（含 Android 13–18 Material You 单色主题图标）、紧凑折叠卡片 + 展开全量原始取证、自动跟随系统中英双语（116 组界面资源 + 42 项探针全双语）、三档深浅色切换（跟随系统 / 浅色 / 深色 + 顶栏一键翻转 + 动态取色开关），以及 **`FileProvider` 结构化 `.md` 分析报告一键导出**。
 
 ---
 
@@ -42,7 +42,7 @@ flowchart TD
     P1["Phase 1 归拢式·只读系统分区有界 VFS 遍历<br/>单次 getdents64 + statx(ALL|MNT_ID|MNT_ID_UNIQUE) + statfs + O_PATH<br/>消费 C1(EROFS statx)/C3(getdents64)/C5(OEM Overlay+时间箭头倒置)"]
     P2["Phase 2 归拢式·KeyMint 矩阵 & RKP/CRL & ART/PMS 只读审计<br/>消费 A1/A2(含 StrongBox 活体)/A3(KeyInfo+Tag701/705)/A7(双向+跨安全级RoT)/A8(RKP CBOR+1822 CRL+API36 MODULE_HASH)<br/>及 B7(Settings↔adbd)/B8(含 LSP-A1 Resources 构造器审计)"]
     P3["Phase 3 分段式·中低副作用单点校验<br/>A4(Native libbinder_ndk AIDL) | B11(@lsp_dex2oat 抽象 Socket 预言机) | C2(fork mmap+W_OK)<br/>C4(renameat2) | B6(setpriority -20 + 锚点 UID) | D2S(DAC世界可读 selinuxfs MAC 旁路蜜罐)"]
-    P4["Phase 4 分段式·高副作用强隔离<br/>A6(0/128/129/512/4096B+OAEP+ORIGIN_IMPORTED) -> A5(StrongBox 禁区算法与槽位回收)<br/>D4(MIDR_EL1)/D1A(哨兵页+execveat)/D5(__NR_truncate) 各自独立 fork() 子进程"]
+    P4["Phase 4 分段式·高副作用强隔离<br/>A6(0/128/129/512/4096B+OAEP+ORIGIN_IMPORTED) -> A5(StrongBox 禁区算法与槽位回收) -> A9(OMK 合成句柄/异常链/16B延迟地板)<br/>D4(MIDR_EL1)/D1A(哨兵页+execveat)/D5(__NR_truncate) 各自独立 fork() 子进程"]
     P5["Phase 5 分段式·跨进程隔离对照<br/>B2 短命无 UI 进程 (:probe_b2) dlopen LIFO<br/>B9/D1/D2 AppZygote(u:r:app_zygote) 动态 SEPolicy + 5维 status ABI + 三进程(10xxx↔90xxx↔99xxx)哈希闭环"]
 
     P0 --> P1 --> P2 --> P3 --> P4 --> P5
@@ -50,11 +50,11 @@ flowchart TD
 
 ---
 
-## 二、4 大技术域与 41 项探针全景矩阵
+## 二、4 大技术域与 42 项探针全景矩阵
 
 > 完整逐项原理、内核源码依据、逆向分析实证与降级边界详见：[docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md)。
 
-### 域 A：TEE / KeyMint / Keystore2 证书链（`A1–A8`，11 项探针）
+### 域 A：TEE / KeyMint / Keystore2 证书链（`A1–A9`，12 项探针）
 
 | 编号 | 探针 ID | 阶段 | 核心不变量与蜜罐原理 |
 | :--- | :--- | :---: | :--- |
@@ -64,8 +64,9 @@ flowchart TD
 | **A4** | `att_binder_aidl` | P3 | `libbinder_ndk` 直连 `IKeystoreService/default` 与 TEE/StrongBox 句柄 Stable AIDL 元事务版本/SHA-1 哈希同源及单例一致 |
 | **A5** | `att_strongbox_limits` | P4 | StrongBox 禁区算法（P-384 / RSA-4096 / X25519）负向挑衅与 8 路并发 `Signature.initSign()` LRU 槽位观测（`finally` 排空回收） |
 | **A6** | `att_keymint_bounds` | P4 | `0B`/`128B`/`129B`/`512B`/`4096B` Challenge 边界、`setMaxUsageCount(1)`、`RSA-OAEP`+`MGF1`、`X25519`/`Ed25519` 与 `ORIGIN_IMPORTED` 导入边界 |
-| **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` `vbk==vbh` 碰撞与香农熵、双向 `ro.boot.*` 矛盾、TEE↔StrongBox/EC↔RSA 跨密钥 `RootOfTrust` 对齐、同分区 SPL 与持久化哨兵密钥 `hb_sentinel_v2` |
-| **A8** | `att_rkp_crl_egreen` | P2 | 零依赖 CBOR 解码 RKP `ProvisioningInfo (OID .30)` `vb_state`/`attested_entity`、1,822 条 Google 官方 CRL 离线核验（含 `f92009e853b6b045` 豁免）、API 36+ `KeyStoreManager MODULE_HASH` 闭环、`Serial/Subject` 回显蜜罐与 **6 态 `NATIVE_GREEN / eGreen / fOrange` 判别** |
+| **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` `vbk==vbh` 碰撞与香农熵、双向 `ro.boot.*` 矛盾、TEE↔StrongBox/EC↔RSA 跨密钥 `RootOfTrust` 对齐、同分区 SPL、ROM 编译时间因果律（`ro.build.date.utc` vs 证书补丁）、OMK `sys.usb.adb.disabled` 单空格残痕与持久化哨兵密钥 `hb_sentinel_v2` |
+| **A8** | `att_rkp_crl_egreen` | P2 | 零依赖 CBOR 解码 RKP `ProvisioningInfo (OID .30)` `vb_state`/`attested_entity`、1,822 条 Google 官方 CRL 离线核验（含 `f92009e853b6b045` 豁免）、离线 `local_rkp` 无 VINTF 交叉、API 36+ `KeyStoreManager MODULE_HASH` 闭环、`Serial/Subject` 回显蜜罐与 **6 态 `NATIVE_GREEN / eGreen / fOrange` 判别** |
+| **A9** | `att_omk_binder_oracle` | P4 | 直连 `libbinder_ndk` 蜜罐预言机：合成 `IKeystoreOperation` `abort()->finish()` 空异常体短路（`OMK-1`）、`EX_SERVICE_SPECIFIC` 异源指纹（`keystore2/src/db.rs` / `Update failed for AppUid(` / `alias_present=...blob_present=`，`OMK-2`）、15×16B `AES-GCM update()` 人工延迟地板（`OMK-4`）及高通 QTI SoC 门控 17 槽与 `MIN_SECONDS_BETWEEN_OPS` 差分（`OMK-5`） |
 
 ### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / HMA-OSS（`B1–B11`，15 项探针）
 
@@ -100,8 +101,8 @@ flowchart TD
 ## 三、客户端体验与结构化分析报告
 
 - **紧凑 MD3E 卡片与零截断取证**：主页默认全部卡片折叠保持清爽一屏密度；点击任意探针卡片展开后，无截断展示完整结论摘要、元数据胶囊、核心证据串与按 2 列等宽表格自动排版的全部 `rawEvidence` 字段（支持自由选择与一键复制）。
-- **双语跟随系统与三档深浅色**：原生 `values/strings.xml` + `values-zh/strings.xml` 搭配 `ProbeLocalizer` 实现 100% 界面与全部 41 项探针标题双语自适应；顶栏一键翻转亮暗，设置页提供「跟随系统 / 浅色 / 深色」三档开关与 Android 12+ Material You 动态取色开关，状态栏与冷启动底色实时同步。
-- **结构化 `.md` 分析报告导出**：通过 `FileProvider` 一键导出规范 Markdown（`.md`）分析文件（含总览环境表、分域汇总、硬件认证遥测、置顶异常详情、41 项全量总览矩阵与按技术域折叠的原始取证附录），亦保留原始 JSON 一键复制。
+- **双语跟随系统与三档深浅色**：原生 `values/strings.xml` + `values-zh/strings.xml` 搭配 `ProbeLocalizer` 实现 100% 界面与全部 42 项探针标题双语自适应；顶栏一键翻转亮暗，设置页提供「跟随系统 / 浅色 / 深色」三档开关与 Android 12+ Material You 动态取色开关，状态栏与冷启动底色实时同步。
+- **结构化 `.md` 分析报告导出**：通过 `FileProvider` 一键导出规范 Markdown（`.md`）分析文件（含总览环境表、分域汇总、硬件认证遥测、置顶异常详情、42 项全量总览矩阵与按技术域折叠的原始取证附录），亦保留原始 JSON 一键复制。
 
 ---
 

@@ -4,7 +4,7 @@ import android.content.res.Configuration
 import com.scdetector.app.HoneyBadgerFinding
 
 /**
- * Provides clean bilingual (English / Simplified Chinese) localization for all 37 probe titles
+ * Provides clean bilingual (English / Simplified Chinese) localization for all 42 probe titles
  * and user-facing probe summaries, automatically following the active system Locale while keeping
  * raw forensic evidence strings intact.
  */
@@ -28,6 +28,7 @@ object ProbeLocalizer {
         "att_keymint_bounds" to "KeyMint Protocol Bounds (128B/129B/4KB · Single-Use · OAEP/X25519/Ed25519)",
         "att_strongbox_limits" to "StrongBox Forbidden Algorithms & Concurrent Slot/LRU Eviction",
         "att_rkp_crl_egreen" to "RKP ProvisioningInfo / Google CRL / eGreen vs fOrange & API 36 MODULE_HASH",
+        "att_omk_binder_oracle" to "Keystore2 Synthetic Handle & Exception Chain Honeypot Oracle (OhMyKeymint)",
 
         // Domain B: Zygisk / Bionic / ART / HMA-OSS
         "zygisk_smaps" to "Core ELF smaps CoW Dirty Pages / PT_GNU_RELRO / ARMv9 BTI",
@@ -78,6 +79,7 @@ object ProbeLocalizer {
         "att_keymint_bounds" to "128B/129B challenge bounds, single-use enforcement, and X25519/Ed25519 checks passed.",
         "att_strongbox_limits" to "StrongBox rejected all forbidden algorithms with normal concurrent hardware slot behavior.",
         "att_rkp_crl_egreen" to "RKP ProvisioningInfo, Google CRL (1,822 entries), API 36 MODULE_HASH, and boot-state classification verified.",
+        "att_omk_binder_oracle" to "Keystore2 operation handle lifecycle, Binder exception provenance, and 16B AES-GCM latency match native hardware.",
         "zygisk_linker_lifo" to "UI-less isolated process LinkerBlockAllocator and anonymous executable mappings are clean.",
         "hma_settings_install_src" to "SettingsProvider, Bionic init.svc.adbd, and read-only system InstallSource signatures align.",
         "hma_multiservice_matrix" to "PMS equivalence classes, WebView service, and core system UID anchors are consistent.",

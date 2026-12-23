@@ -362,3 +362,633 @@ char *hb_run_keystore_binder_json_alloc(void) {
     }
     return out;
 }
+
+/* ============================================================================
+ * [A9] OhMyKeymint / Keystore2 Binder Honeypot Oracle (OMK-1 / OMK-2 / OMK-4 / OMK-5)
+ *
+ * Strictly non-root u:r:untrusted_app (Seccomp=2) direct libbinder_ndk probe:
+ *  - OMK-1: Synthetic IKeystoreOperation abort() -> finish() empty exception body
+ *  - OMK-2: EX_SERVICE_SPECIFIC exception chain forensic markers across 5 RPCs
+ *           (db.rs, "Update failed for AppUid(", "alias_present=...blob_present=",
+ *            rsbinder ResponseCode/ErrorCode formatting)
+ *  - OMK-4: Direct Binder 15x 16B AES-128-GCM update() artificial delay floor
+ *  - OMK-5: QTI SoC-gated 17-op concurrent slot prune + TAG_MIN_SECONDS_BETWEEN_OPS
+ * ============================================================================ */
+
+#define HB_A9_TX_GET_KEY_ENTRY       2u
+#define HB_A9_TX_DELETE_KEY          5u
+#define HB_A9_TX_SL_CREATE_OP        1u
+#define HB_A9_TX_SL_GENERATE_KEY     2u
+#define HB_A9_TX_SL_IMPORT_WRAPPED   4u
+#define HB_A9_TX_OP_UPDATE_AAD       1u
+#define HB_A9_TX_OP_UPDATE           2u
+#define HB_A9_TX_OP_FINISH           3u
+#define HB_A9_TX_OP_ABORT            4u
+
+typedef int32_t (*fn_AParcel_getDataPosition)(const AParcel *);
+typedef binder_status_t (*fn_AParcel_setDataPosition)(const AParcel *, int32_t);
+typedef int32_t (*fn_AParcel_getDataSize)(const AParcel *);
+typedef binder_status_t (*fn_AParcel_writeInt64)(AParcel *, int64_t);
+typedef binder_status_t (*fn_AParcel_writeBool)(AParcel *, bool);
+typedef binder_status_t (*fn_AParcel_writeString)(AParcel *, const char *, int32_t);
+typedef binder_status_t (*fn_AParcel_writeByteArray)(AParcel *, const int8_t *, int32_t);
+
+typedef struct {
+    binder_api_t               base;
+    fn_AParcel_getDataPosition getPos;
+    fn_AParcel_setDataPosition setPos;
+    fn_AParcel_getDataSize     getDataSize;
+    fn_AParcel_writeInt64      writeInt64;
+    fn_AParcel_writeBool       writeBool;
+    fn_AParcel_writeString     writeString;
+    fn_AParcel_writeByteArray  writeBytes;
+} a9_bapi_t;
+
+typedef struct {
+    char buf[2048];
+    int32_t len;
+} a9_sbuf_t;
+
+static bool a9_str_alloc(void *data, int32_t len, char **out) {
+    a9_sbuf_t *s = (a9_sbuf_t *)data;
+    if (len < 0) {
+        s->buf[0] = '\0';
+        s->len = 0;
+        *out = NULL;
+        return true;
+    }
+    if ((size_t)len >= sizeof(s->buf)) {
+        return false;
+    }
+    s->len = len;
+    *out = s->buf;
+    return true;
+}
+
+typedef struct {
+    int32_t tag;
+    int32_t union_idx;
+    int64_t val;
+    const uint8_t *blob;
+    int32_t blob_len;
+} a9_kp_t;
+
+static void a9_write_key_desc(const a9_bapi_t *a, AParcel *p, int32_t domain, int64_t nspace, const char *alias) {
+    a->base.writeInt32(p, 1);
+    int32_t start = a->getPos(p);
+    a->base.writeInt32(p, 0);
+    a->base.writeInt32(p, domain);
+    a->writeInt64(p, nspace);
+    if (alias) a->writeString(p, alias, (int32_t)strlen(alias));
+    else a->writeString(p, NULL, -1);
+    a->writeBytes(p, NULL, -1);
+    int32_t end = a->getPos(p);
+    a->setPos(p, start);
+    a->base.writeInt32(p, end - start);
+    a->setPos(p, end);
+}
+
+static void a9_write_key_param(const a9_bapi_t *a, AParcel *p, const a9_kp_t *k) {
+    a->base.writeInt32(p, 1);
+    int32_t start = a->getPos(p);
+    a->base.writeInt32(p, 0);
+    a->base.writeInt32(p, k->tag);
+    /* KeyParameterValue AIDL union inside parcelable: non-null(1) + union_tag + payload */
+    a->base.writeInt32(p, 1);
+    a->base.writeInt32(p, k->union_idx);
+    if (k->union_idx == 10) a->writeBool(p, k->val != 0);
+    else if (k->union_idx == 12 || k->union_idx == 13) a->writeInt64(p, k->val);
+    else if (k->union_idx == 14) a->writeBytes(p, (const int8_t *)k->blob, k->blob_len);
+    else a->base.writeInt32(p, (int32_t)k->val);
+    int32_t end = a->getPos(p);
+    a->setPos(p, start);
+    a->base.writeInt32(p, end - start);
+    a->setPos(p, end);
+}
+
+static void a9_write_kp_array(const a9_bapi_t *a, AParcel *p, const a9_kp_t *arr, int n) {
+    a->base.writeInt32(p, n);
+    for (int i = 0; i < n; i++) a9_write_key_param(a, p, &arr[i]);
+}
+
+static void a9_json_escape(const char *src, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0) return;
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] != '\0' && j + 2 < dst_cap; i++) {
+            unsigned char c = (unsigned char)src[i];
+            if (c == '\n' || c == '\r') {
+                dst[j++] = '|';
+            } else if (c == '"' || c == '\\') {
+                if (j + 3 >= dst_cap) break;
+                dst[j++] = '\\';
+                dst[j++] = (char)c;
+            } else if (c >= 0x20 && c < 0x7f) {
+                dst[j++] = (char)c;
+            }
+        }
+    }
+    dst[j] = '\0';
+}
+
+static int a9_read_status_exc(const a9_bapi_t *a, const AParcel *out,
+                              int32_t *out_exc, int32_t *out_serr, int32_t *out_psz,
+                              int *out_str_ok, int32_t *out_raw_len,
+                              char *out_msg, size_t msg_cap) {
+    *out_exc = -999;
+    *out_serr = 0;
+    if (out_psz) *out_psz = (out && a->getDataSize) ? a->getDataSize(out) : -1;
+    if (out_str_ok) *out_str_ok = 0;
+    if (out_raw_len) *out_raw_len = -1;
+    if (out_msg && msg_cap > 0) out_msg[0] = '\0';
+    if (!out) return -1;
+    if (a->base.readInt32(out, out_exc) != 0) return -1;
+    if (*out_exc == 0) {
+        if (out_str_ok) *out_str_ok = 1;
+        if (out_raw_len) *out_raw_len = 0;
+        return 0;
+    }
+    a9_sbuf_t s;
+    memset(&s, 0, sizeof(s));
+    s.len = -1;
+    binder_status_t rst = a->base.readString(out, &s, a9_str_alloc);
+    if (rst == 0) {
+        if (out_str_ok) *out_str_ok = 1;
+        if (out_raw_len) *out_raw_len = (int32_t)strlen(s.buf);
+        if (out_msg && msg_cap > 0) {
+            size_t j = 0;
+            for (size_t i = 0; s.buf[i] != '\0' && j + 1 < msg_cap; i++) {
+                char c = s.buf[i];
+                out_msg[j++] = (c == '\n' || c == '\r') ? '|' : c;
+            }
+            out_msg[j] = '\0';
+        }
+    }
+    if (*out_exc == -8) {
+        int32_t hdr = 0;
+        if (a->base.readInt32(out, &hdr) == 0) {
+            if (hdr == 0) a->base.readInt32(out, out_serr);
+            else *out_serr = hdr;
+        }
+    }
+    return 0;
+}
+
+static void a9_del_key(const a9_bapi_t *a, AIBinder *svc, const char *alias,
+                       int32_t *out_exc, int32_t *out_serr, int32_t *out_psz,
+                       char *msg, size_t mcap) {
+    AParcel *in = NULL, *out = NULL;
+    if (a->base.prepareTx(svc, &in) != 0) return;
+    a9_write_key_desc(a, in, 0, -1, alias);
+    binder_status_t st = a->base.transact(svc, HB_A9_TX_DELETE_KEY, &in, &out, 0);
+    if (out_exc && out_serr) {
+        if (st == 0 && out) a9_read_status_exc(a, out, out_exc, out_serr, out_psz, NULL, NULL, msg, mcap);
+        else { *out_exc = st; *out_serr = st; if (out_psz) *out_psz = -1; if (msg && mcap) msg[0] = '\0'; }
+    }
+    if (out) a->base.delParcel(out);
+}
+
+static int a9_gen_key(const a9_bapi_t *a, AIBinder *sl, const char *alias,
+                      const a9_kp_t *kps, int nkp,
+                      int32_t *out_exc, int32_t *out_serr, char *msg, size_t mcap) {
+    AParcel *in = NULL, *out = NULL;
+    if (a->base.prepareTx(sl, &in) != 0) { *out_exc = -1; *out_serr = -1; return -1; }
+    a9_write_key_desc(a, in, 0, -1, alias);
+    a->base.writeInt32(in, 0); /* null attestationKey */
+    a9_write_kp_array(a, in, kps, nkp);
+    a->base.writeInt32(in, 0); /* flags */
+    int8_t empty[1] = {0};
+    a->writeBytes(in, empty, 0); /* non-null empty entropy */
+    binder_status_t st = a->base.transact(sl, HB_A9_TX_SL_GENERATE_KEY, &in, &out, 0);
+    if (st == 0 && out) a9_read_status_exc(a, out, out_exc, out_serr, NULL, NULL, NULL, msg, mcap);
+    else { *out_exc = st; *out_serr = st; if (msg && mcap) msg[0] = '\0'; }
+    if (out) a->base.delParcel(out);
+    return (*out_exc == 0) ? 0 : -1;
+}
+
+static AIBinder *a9_create_op(const a9_bapi_t *a, AIBinder *sl, const char *alias,
+                              const a9_kp_t *kps, int nkp,
+                              int32_t *out_exc, int32_t *out_serr) {
+    AParcel *in = NULL, *out = NULL;
+    AIBinder *op = NULL;
+    if (a->base.prepareTx(sl, &in) != 0) { *out_exc = -1; *out_serr = -1; return NULL; }
+    a9_write_key_desc(a, in, 0, -1, alias);
+    a9_write_kp_array(a, in, kps, nkp);
+    a->writeBool(in, false);
+    binder_status_t st = a->base.transact(sl, HB_A9_TX_SL_CREATE_OP, &in, &out, 0);
+    if (st == 0 && out) {
+        a9_read_status_exc(a, out, out_exc, out_serr, NULL, NULL, NULL, NULL, 0);
+        if (*out_exc == 0) {
+            int32_t nn = 0, p2 = 0;
+            if (a->base.readInt32(out, &nn) == 0 && nn == 1) {
+                a->base.readInt32(out, &p2);
+                a->base.readBinder(out, &op);
+            }
+        }
+    } else {
+        *out_exc = st; *out_serr = st;
+    }
+    if (out) a->base.delParcel(out);
+    return op;
+}
+
+static void a9_op_abort(const a9_bapi_t *a, AIBinder *op) {
+    if (!op) return;
+    AParcel *in = NULL, *out = NULL;
+    if (a->base.prepareTx(op, &in) != 0) return;
+    a->base.transact(op, HB_A9_TX_OP_ABORT, &in, &out, 0);
+    if (out) a->base.delParcel(out);
+}
+
+static int a9_cmp_u64(const void *x, const void *y) {
+    uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
+    return (a > b) - (a < b);
+}
+
+char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
+    uint64_t t0 = hb_monotonic_us();
+
+    int avail = 0;
+    int32_t get_miss_exc = -1, get_miss_serr = 0, get_miss_psz = -1, get_miss_raw_len = -1;
+    int32_t del_miss_exc = -1, del_miss_serr = 0, del_miss_psz = -1;
+    int32_t aad_exc = -1, aad_serr = 0;
+    int32_t faa_tx_st = -1, faa_exc = -1, faa_serr = 0, faa_psz = -1, faa_raw_len = -1;
+    int faa_str_ok = 0;
+    int32_t wrap_exc = -1, wrap_serr = 0;
+    int32_t ch256_exc = -1, ch256_serr = 0;
+
+    int aes_ok_cnt = 0;
+    uint64_t aes_min = 0, aes_p50 = 0, aes_avg = 0, aes_max = 0, aes_spread = 0;
+    int aes_in_band = 0;
+
+    int qti_probed = 0;
+    int32_t msbo_gen_exc = -99, msbo_gen_serr = 0;
+    int slot17_opened = 0;
+    int32_t slot17_op0_exc = -99, slot17_op0_serr = 0;
+
+    char get_miss_msg[384] = "";
+    char del_miss_msg[384] = "";
+    char aad_msg[384] = "";
+    char faa_msg[384] = "";
+    char wrap_msg[384] = "";
+    char ch256_msg[384] = "";
+
+    /* Hard & corroborating boolean indicators computed directly from full raw messages */
+    int hit_db_rs = 0;
+    int hit_app_uid_aad = 0;
+    int hit_wrap_redacted = 0;
+    int hit_faa_empty = 0;
+    int hit_rsbinder_fmt = 0;
+    int hit_ch256_omk_fmt = 0;
+
+    void *lib = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_LOCAL);
+    if (lib) {
+        a9_bapi_t api;
+        memset(&api, 0, sizeof(api));
+        api.base.checkService   = (fn_AServiceManager_checkService)dlsym(lib, "AServiceManager_checkService");
+        api.base.defineClass    = (fn_AIBinder_Class_define)dlsym(lib, "AIBinder_Class_define");
+        api.base.associateClass = (fn_AIBinder_associateClass)dlsym(lib, "AIBinder_associateClass");
+        api.base.prepareTx      = (fn_AIBinder_prepareTransaction)dlsym(lib, "AIBinder_prepareTransaction");
+        api.base.transact       = (fn_AIBinder_transact)dlsym(lib, "AIBinder_transact");
+        api.base.decStrong      = (fn_AIBinder_decStrong)dlsym(lib, "AIBinder_decStrong");
+        api.base.writeInt32     = (fn_AParcel_writeInt32)dlsym(lib, "AParcel_writeInt32");
+        api.base.readInt32      = (fn_AParcel_readInt32)dlsym(lib, "AParcel_readInt32");
+        api.base.readBinder     = (fn_AParcel_readStrongBinder)dlsym(lib, "AParcel_readStrongBinder");
+        api.base.readString     = (fn_AParcel_readString)dlsym(lib, "AParcel_readString");
+        api.base.delParcel      = (fn_AParcel_delete)dlsym(lib, "AParcel_delete");
+        api.getPos              = (fn_AParcel_getDataPosition)dlsym(lib, "AParcel_getDataPosition");
+        api.setPos              = (fn_AParcel_setDataPosition)dlsym(lib, "AParcel_setDataPosition");
+        api.getDataSize         = (fn_AParcel_getDataSize)dlsym(lib, "AParcel_getDataSize");
+        api.writeInt64          = (fn_AParcel_writeInt64)dlsym(lib, "AParcel_writeInt64");
+        api.writeBool           = (fn_AParcel_writeBool)dlsym(lib, "AParcel_writeBool");
+        api.writeString         = (fn_AParcel_writeString)dlsym(lib, "AParcel_writeString");
+        api.writeBytes          = (fn_AParcel_writeByteArray)dlsym(lib, "AParcel_writeByteArray");
+
+        if (api.base.checkService && api.base.defineClass && api.base.associateClass &&
+            api.base.prepareTx && api.base.transact && api.base.decStrong &&
+            api.base.writeInt32 && api.base.readInt32 && api.base.readBinder &&
+            api.base.readString && api.base.delParcel && api.getPos && api.setPos &&
+            api.getDataSize && api.writeInt64 && api.writeBool && api.writeString && api.writeBytes) {
+
+            static AIBinder_Class *s_a9_svc = NULL;
+            static AIBinder_Class *s_a9_sl  = NULL;
+            static AIBinder_Class *s_a9_op  = NULL;
+            if (!s_a9_svc) {
+                s_a9_svc = api.base.defineClass("android.system.keystore2.IKeystoreService",
+                                                hb_dummy_onCreate, hb_dummy_onDestroy, hb_dummy_onTransact);
+            }
+            if (!s_a9_sl) {
+                s_a9_sl = api.base.defineClass("android.system.keystore2.IKeystoreSecurityLevel",
+                                               hb_dummy_onCreate, hb_dummy_onDestroy, hb_dummy_onTransact);
+            }
+            if (!s_a9_op) {
+                s_a9_op = api.base.defineClass("android.system.keystore2.IKeystoreOperation",
+                                               hb_dummy_onCreate, hb_dummy_onDestroy, hb_dummy_onTransact);
+            }
+
+            AIBinder *svc = api.base.checkService("android.system.keystore2.IKeystoreService/default");
+            if (svc && s_a9_svc && s_a9_sl && s_a9_op) {
+                (void)api.base.associateClass(svc, s_a9_svc);
+                int32_t sl_tx = -1, sl_exc = -1;
+                AIBinder *sl = binder_get_security_level(&api.base, svc, 1 /*TEE*/, &sl_tx, &sl_exc);
+                if (sl) {
+                    avail = 1;
+                    (void)api.base.associateClass(sl, s_a9_sl);
+
+                    /* 1. [OMK-2a] getKeyEntry(nonexistent) */
+                    {
+                        char full_msg[1536] = "";
+                        AParcel *in = NULL, *out = NULL;
+                        if (api.base.prepareTx(svc, &in) == 0) {
+                            a9_write_key_desc(&api, in, 0, -1, "hb_a9_nonexistent_9f3a");
+                            binder_status_t st = api.base.transact(svc, HB_A9_TX_GET_KEY_ENTRY, &in, &out, 0);
+                            if (st == 0 && out) {
+                                int str_ok = 0;
+                                a9_read_status_exc(&api, out, &get_miss_exc, &get_miss_serr, &get_miss_psz,
+                                                   &str_ok, &get_miss_raw_len, full_msg, sizeof(full_msg));
+                            }
+                            if (out) api.base.delParcel(out);
+                        }
+                        if (strstr(full_msg, "keystore2/src/db.rs") != NULL) hit_db_rs = 1;
+                        if (strstr(full_msg, "Error::Rc(ResponseCode(") != NULL) hit_rsbinder_fmt = 1;
+                        snprintf(get_miss_msg, sizeof(get_miss_msg), "%s", full_msg);
+                    }
+
+                    /* 2. [OMK-2b] deleteKey(nonexistent) */
+                    {
+                        char full_msg[1536] = "";
+                        a9_del_key(&api, svc, "hb_a9_nonexistent_9f3a", &del_miss_exc, &del_miss_serr,
+                                   &del_miss_psz, full_msg, sizeof(full_msg));
+                        if (strstr(full_msg, "keystore2/src/db.rs") != NULL) hit_db_rs = 1;
+                        if (strstr(full_msg, "Error::Rc(ResponseCode(") != NULL) hit_rsbinder_fmt = 1;
+                        snprintf(del_miss_msg, sizeof(del_miss_msg), "%s", full_msg);
+                    }
+
+                    /* 3. [OMK-1 + OMK-2c] EC-P256 op -> updateAad() -> abort() -> finish() */
+                    const uint8_t payload16[16] = {
+                        0x48,0x42,0x41,0x39,0x01,0x02,0x03,0x04,
+                        0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c
+                    };
+                    a9_kp_t ec_gen[] = {
+                        { 0x10000002, 1, 3, NULL, 0 },     /* ALGORITHM = EC(3) */
+                        { 0x20000001, 7, 2, NULL, 0 },     /* PURPOSE = SIGN(2) */
+                        { 0x30000003, 11, 256, NULL, 0 },  /* KEY_SIZE = 256 */
+                        { 0x1000000a, 5, 1, NULL, 0 },     /* EC_CURVE = P_256(1) */
+                        { 0x20000005, 4, 4, NULL, 0 },     /* DIGEST = SHA_2_256(4) */
+                        { 0x700001f7, 10, 1, NULL, 0 },    /* NO_AUTH_REQUIRED = true */
+                    };
+                    a9_kp_t ec_op[] = {
+                        { 0x20000001, 7, 2, NULL, 0 },
+                        { 0x20000005, 4, 4, NULL, 0 },
+                    };
+
+                    a9_del_key(&api, svc, "hb_a9_ec", NULL, NULL, NULL, NULL, 0);
+                    int32_t ec_exc = -1, ec_serr = 0;
+                    if (a9_gen_key(&api, sl, "hb_a9_ec", ec_gen, 6, &ec_exc, &ec_serr, NULL, 0) == 0) {
+                        int32_t op_exc = -1, op_serr = 0;
+                        AIBinder *op = a9_create_op(&api, sl, "hb_a9_ec", ec_op, 2, &op_exc, &op_serr);
+                        if (op) {
+                            (void)api.base.associateClass(op, s_a9_op);
+
+                            /* [OMK-2c] updateAad on EC-SIGN op */
+                            {
+                                char full_msg[1536] = "";
+                                AParcel *in = NULL, *out = NULL;
+                                if (api.base.prepareTx(op, &in) == 0) {
+                                    api.writeBytes(in, (const int8_t *)payload16, 16);
+                                    binder_status_t st = api.base.transact(op, HB_A9_TX_OP_UPDATE_AAD, &in, &out, 0);
+                                    if (st == 0 && out) {
+                                        a9_read_status_exc(&api, out, &aad_exc, &aad_serr, NULL,
+                                                           NULL, NULL, full_msg, sizeof(full_msg));
+                                    }
+                                    if (out) api.base.delParcel(out);
+                                }
+                                if (strstr(full_msg, "Update failed for AppUid(") != NULL) hit_app_uid_aad = 1;
+                                if (strstr(full_msg, "Error::Km(ErrorCode(") != NULL) hit_rsbinder_fmt = 1;
+                                snprintf(aad_msg, sizeof(aad_msg), "%s", full_msg);
+                            }
+
+                            /* [OMK-1] abort() then finish() on the exact same IKeystoreOperation binder */
+                            a9_op_abort(&api, op);
+                            {
+                                char full_msg[1536] = "";
+                                AParcel *in = NULL, *out = NULL;
+                                if (api.base.prepareTx(op, &in) == 0) {
+                                    api.writeBytes(in, (const int8_t *)payload16, 16);
+                                    api.writeBytes(in, NULL, -1);
+                                    faa_tx_st = api.base.transact(op, HB_A9_TX_OP_FINISH, &in, &out, 0);
+                                    if (faa_tx_st == 0 && out) {
+                                        a9_read_status_exc(&api, out, &faa_exc, &faa_serr, &faa_psz,
+                                                           &faa_str_ok, &faa_raw_len, full_msg, sizeof(full_msg));
+                                    }
+                                    if (out) api.base.delParcel(out);
+                                }
+                                snprintf(faa_msg, sizeof(faa_msg), "%s", full_msg);
+                                /* Zero-FP guard: require keystore2 DOES emit normal error strings on this
+                                 * device (get_miss_raw_len >= 20), readString succeeded cleanly, and
+                                 * finish-after-abort returned bare EX_SERVICE_SPECIFIC(-28) with empty msg! */
+                                if (faa_tx_st == 0 && faa_exc == -8 && faa_serr == -28 &&
+                                    faa_str_ok && faa_raw_len == 0 && faa_psz > 0 && faa_psz <= 24 &&
+                                    get_miss_raw_len >= 20) {
+                                    hit_faa_empty = 1;
+                                }
+                            }
+                            api.base.decStrong(op);
+                        }
+
+                        /* 4. [OMK-2d] importWrappedKey with null blob */
+                        {
+                            char full_msg[1536] = "";
+                            AParcel *in = NULL, *out = NULL;
+                            if (api.base.prepareTx(sl, &in) == 0) {
+                                a9_write_key_desc(&api, in, 0, -1, "hb_a9_wrap");
+                                a9_write_key_desc(&api, in, 0, -1, "hb_a9_ec");
+                                api.writeBytes(in, (const int8_t *)payload16, 16);
+                                a9_write_kp_array(&api, in, ec_op, 2);
+                                api.base.writeInt32(in, 0); /* empty AuthenticatorSpec[] */
+                                binder_status_t st = api.base.transact(sl, HB_A9_TX_SL_IMPORT_WRAPPED, &in, &out, 0);
+                                if (st == 0 && out) {
+                                    a9_read_status_exc(&api, out, &wrap_exc, &wrap_serr, NULL,
+                                                       NULL, NULL, full_msg, sizeof(full_msg));
+                                }
+                                if (out) api.base.delParcel(out);
+                            }
+                            if (strstr(full_msg, "alias_present=") != NULL &&
+                                strstr(full_msg, "blob_present=") != NULL) {
+                                hit_wrap_redacted = 1;
+                            }
+                            if (strstr(full_msg, "Error::Km(ErrorCode(") != NULL) hit_rsbinder_fmt = 1;
+                            snprintf(wrap_msg, sizeof(wrap_msg), "%s", full_msg);
+                        }
+
+                        /* 5. [OMK-5] QTI SoC-gated 17-op concurrent slot prune + MIN_SECONDS_BETWEEN_OPS */
+                        if (run_qti_slots) {
+                            qti_probed = 1;
+                            AIBinder *bops[17];
+                            memset(bops, 0, sizeof(bops));
+                            for (int k = 0; k < 17; k++) {
+                                int32_t ke = -1, ks = 0;
+                                bops[k] = a9_create_op(&api, sl, "hb_a9_ec", ec_op, 2, &ke, &ks);
+                                if (!bops[k]) break;
+                                (void)api.base.associateClass(bops[k], s_a9_op);
+                                slot17_opened = k + 1;
+                            }
+                            if (slot17_opened == 17 && bops[0]) {
+                                AParcel *in = NULL, *out = NULL;
+                                if (api.base.prepareTx(bops[0], &in) == 0) {
+                                    api.writeBytes(in, (const int8_t *)payload16, 1);
+                                    if (api.base.transact(bops[0], HB_A9_TX_OP_UPDATE, &in, &out, 0) == 0 && out) {
+                                        a9_read_status_exc(&api, out, &slot17_op0_exc, &slot17_op0_serr,
+                                                           NULL, NULL, NULL, NULL, 0);
+                                    }
+                                    if (out) api.base.delParcel(out);
+                                }
+                            }
+                            for (int k = 0; k < 17; k++) {
+                                if (bops[k]) {
+                                    a9_op_abort(&api, bops[k]);
+                                    api.base.decStrong(bops[k]);
+                                }
+                            }
+
+                            /* TAG_MIN_SECONDS_BETWEEN_OPS = 5 (0x30000193) */
+                            a9_kp_t msbo_gen[7];
+                            memcpy(msbo_gen, ec_gen, sizeof(ec_gen));
+                            msbo_gen[6] = (a9_kp_t){ 0x30000193, 11, 5, NULL, 0 };
+                            a9_del_key(&api, svc, "hb_a9_msbo", NULL, NULL, NULL, NULL, 0);
+                            (void)a9_gen_key(&api, sl, "hb_a9_msbo", msbo_gen, 7,
+                                             &msbo_gen_exc, &msbo_gen_serr, NULL, 0);
+                            a9_del_key(&api, svc, "hb_a9_msbo", NULL, NULL, NULL, NULL, 0);
+                        }
+                    }
+                    a9_del_key(&api, svc, "hb_a9_ec", NULL, NULL, NULL, NULL, 0);
+
+                    /* 6. [OMK-2e] Oversized 256B ATTESTATION_CHALLENGE */
+                    {
+                        uint8_t bigch[256];
+                        memset(bigch, 0x41, sizeof(bigch));
+                        a9_kp_t big_gen[7];
+                        memcpy(big_gen, ec_gen, sizeof(ec_gen));
+                        big_gen[6] = (a9_kp_t){ 0x900002c4, 14, 0, bigch, 256 };
+                        char full_msg[1536] = "";
+                        a9_del_key(&api, svc, "hb_a9_ch256", NULL, NULL, NULL, NULL, 0);
+                        (void)a9_gen_key(&api, sl, "hb_a9_ch256", big_gen, 7,
+                                         &ch256_exc, &ch256_serr, full_msg, sizeof(full_msg));
+                        a9_del_key(&api, svc, "hb_a9_ch256", NULL, NULL, NULL, NULL, 0);
+                        if (strstr(full_msg, "While generating without a provided attestation key and parameter tags:") != NULL) {
+                            hit_ch256_omk_fmt = 1;
+                        }
+                        if (strstr(full_msg, "Error::Km(ErrorCode(") != NULL) hit_rsbinder_fmt = 1;
+                        snprintf(ch256_msg, sizeof(ch256_msg), "%s", full_msg);
+                    }
+
+                    /* 7. [OMK-4] AES-128-GCM 15x 16B direct Binder update() timing distribution */
+                    {
+                        a9_kp_t aes_gen[] = {
+                            { 0x10000002, 1, 32, NULL, 0 },    /* AES(32) */
+                            { 0x20000001, 7, 0, NULL, 0 },     /* ENCRYPT(0) */
+                            { 0x30000003, 11, 128, NULL, 0 },  /* KEY_SIZE = 128 */
+                            { 0x20000004, 2, 32, NULL, 0 },    /* BLOCK_MODE = GCM(32) */
+                            { 0x20000006, 3, 1, NULL, 0 },     /* PADDING = NONE(1) */
+                            { 0x30000008, 11, 128, NULL, 0 },  /* MIN_MAC_LENGTH = 128 */
+                            { 0x700001f7, 10, 1, NULL, 0 },    /* NO_AUTH_REQUIRED = true */
+                        };
+                        a9_kp_t aes_op[] = {
+                            { 0x20000001, 7, 0, NULL, 0 },
+                            { 0x20000004, 2, 32, NULL, 0 },
+                            { 0x20000006, 3, 1, NULL, 0 },
+                            { 0x300003eb, 11, 128, NULL, 0 },  /* MAC_LENGTH = 128 */
+                        };
+                        a9_del_key(&api, svc, "hb_a9_aes", NULL, NULL, NULL, NULL, 0);
+                        int32_t ag_exc = -1, ag_serr = 0;
+                        if (a9_gen_key(&api, sl, "hb_a9_aes", aes_gen, 7, &ag_exc, &ag_serr, NULL, 0) == 0) {
+                            int32_t ao_exc = -1, ao_serr = 0;
+                            AIBinder *aop = a9_create_op(&api, sl, "hb_a9_aes", aes_op, 4, &ao_exc, &ao_serr);
+                            if (aop) {
+                                (void)api.base.associateClass(aop, s_a9_op);
+                                uint64_t times[15];
+                                uint64_t sum = 0;
+                                for (int r = 0; r < 15; r++) {
+                                    uint64_t u0 = hb_monotonic_us();
+                                    AParcel *in = NULL, *out = NULL;
+                                    int32_t ue = -1, us = 0;
+                                    if (api.base.prepareTx(aop, &in) == 0) {
+                                        api.writeBytes(in, (const int8_t *)payload16, 16);
+                                        if (api.base.transact(aop, HB_A9_TX_OP_UPDATE, &in, &out, 0) == 0 && out) {
+                                            a9_read_status_exc(&api, out, &ue, &us, NULL, NULL, NULL, NULL, 0);
+                                        }
+                                        if (out) api.base.delParcel(out);
+                                    }
+                                    uint64_t udt = hb_monotonic_us() - u0;
+                                    if (ue == 0) {
+                                        times[aes_ok_cnt++] = udt;
+                                        sum += udt;
+                                        if (udt >= 8000ULL && udt <= 28000ULL) aes_in_band++;
+                                    }
+                                }
+                                if (aes_ok_cnt > 0) {
+                                    qsort(times, (size_t)aes_ok_cnt, sizeof(uint64_t), a9_cmp_u64);
+                                    aes_min = times[0];
+                                    aes_p50 = times[aes_ok_cnt / 2];
+                                    aes_max = times[aes_ok_cnt - 1];
+                                    aes_avg = sum / (uint64_t)aes_ok_cnt;
+                                    aes_spread = aes_max - aes_min;
+                                }
+                                a9_op_abort(&api, aop);
+                                api.base.decStrong(aop);
+                            }
+                        }
+                        a9_del_key(&api, svc, "hb_a9_aes", NULL, NULL, NULL, NULL, 0);
+                    }
+
+                    api.base.decStrong(sl);
+                }
+                api.base.decStrong(svc);
+            }
+        }
+        dlclose(lib);
+    }
+
+    char esc_get[512], esc_del[512], esc_aad[512], esc_faa[512], esc_wrap[512], esc_ch[512];
+    a9_json_escape(get_miss_msg, esc_get, sizeof(esc_get));
+    a9_json_escape(del_miss_msg, esc_del, sizeof(esc_del));
+    a9_json_escape(aad_msg, esc_aad, sizeof(esc_aad));
+    a9_json_escape(faa_msg, esc_faa, sizeof(esc_faa));
+    a9_json_escape(wrap_msg, esc_wrap, sizeof(esc_wrap));
+    a9_json_escape(ch256_msg, esc_ch, sizeof(esc_ch));
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    size_t cap = 8192;
+    char *out = (char *)malloc(cap);
+    if (out) {
+        snprintf(out, cap,
+            "{"
+            "\"durationUs\":%llu,\"avail\":%s,"
+            "\"hitFaaEmpty\":%s,\"hitDbRs\":%s,\"hitAppUidAad\":%s,\"hitWrapRedacted\":%s,"
+            "\"hitRsbinderFmt\":%s,\"hitCh256OmkFmt\":%s,"
+            "\"getMissExc\":%d,\"getMissSerr\":%d,\"getMissPsz\":%d,\"getMissRawLen\":%d,\"getMissMsg\":\"%s\","
+            "\"delMissExc\":%d,\"delMissSerr\":%d,\"delMissPsz\":%d,\"delMissMsg\":\"%s\","
+            "\"aadExc\":%d,\"aadSerr\":%d,\"aadMsg\":\"%s\","
+            "\"faaTxSt\":%d,\"faaExc\":%d,\"faaSerr\":%d,\"faaPsz\":%d,\"faaStrOk\":%s,\"faaRawLen\":%d,\"faaMsg\":\"%s\","
+            "\"wrapExc\":%d,\"wrapSerr\":%d,\"wrapMsg\":\"%s\","
+            "\"ch256Exc\":%d,\"ch256Serr\":%d,\"ch256Msg\":\"%s\","
+            "\"aesOkCnt\":%d,\"aesMinUs\":%llu,\"aesP50Us\":%llu,\"aesAvgUs\":%llu,\"aesMaxUs\":%llu,\"aesSpreadUs\":%llu,\"aesInBand\":%d,"
+            "\"qtiProbed\":%s,\"slot17Opened\":%d,\"slot17Op0Exc\":%d,\"slot17Op0Serr\":%d,\"msboGenExc\":%d,\"msboGenSerr\":%d"
+            "}",
+            (unsigned long long)dur, avail ? "true" : "false",
+            hit_faa_empty ? "true" : "false", hit_db_rs ? "true" : "false",
+            hit_app_uid_aad ? "true" : "false", hit_wrap_redacted ? "true" : "false",
+            hit_rsbinder_fmt ? "true" : "false", hit_ch256_omk_fmt ? "true" : "false",
+            get_miss_exc, get_miss_serr, get_miss_psz, get_miss_raw_len, esc_get,
+            del_miss_exc, del_miss_serr, del_miss_psz, esc_del,
+            aad_exc, aad_serr, esc_aad,
+            faa_tx_st, faa_exc, faa_serr, faa_psz, faa_str_ok ? "true" : "false", faa_raw_len, esc_faa,
+            wrap_exc, wrap_serr, esc_wrap,
+            ch256_exc, ch256_serr, esc_ch,
+            aes_ok_cnt, (unsigned long long)aes_min, (unsigned long long)aes_p50,
+            (unsigned long long)aes_avg, (unsigned long long)aes_max, (unsigned long long)aes_spread, aes_in_band,
+            qti_probed ? "true" : "false", slot17_opened, slot17_op0_exc, slot17_op0_serr,
+            msbo_gen_exc, msbo_gen_serr);
+    }
+    return out;
+}

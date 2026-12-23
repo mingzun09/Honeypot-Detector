@@ -21,14 +21,14 @@
 | **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH readlink` + `lgetxattr`），同时收集代表性只读样本供 Phase 3 复用 | `C1`, `C3`, `C5` |
 | **Phase 2** | 归拢式 | 一次生成标准 KeyMint 密钥矩阵（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）并执行只读 ART / PMS / Settings 审计 | `A1`, `A2`, `A3`, `A7`, `B7`, `B8` |
 | **Phase 3** | 分段式 | 低副作用单点挑衅：`A4`（Native `libbinder_ndk`）、`C2`（一次性 `fork()` 子进程内 `mmap` + `W_OK`）、`C4`（`renameat2`）、`B6`（`setpriority(-20)` + 锚点 UID）、`D2S`（SELinux 强制态） | `A4`, `C2`, `C4`, `B6`, `D2S` |
-| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `D4`, `D1A`, `D5` |
+| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5` 再 `A9`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `A9`, `D4`, `D1A`, `D5` |
 | **Phase 5** | 分段式 | 跨进程隔离：`B2` 在短命无 UI 进程 `:probe_b2` 中执行并在 `onUnbind` 退出；`D1`/`D2` 在系统合法的 `AppZygote`（`u:r:app_zygote:s0`）与 `IsolatedProcess`（`u:r:isolated_app:s0`）中执行 | `B2`, `D1`, `D2` |
 
 ---
 
 ## 二、4 大技术域探针原理解析
 
-### 域 A：TEE / KeyMint / Keystore2 完整性（`A1–A7`）
+### 域 A：TEE / KeyMint / Keystore2 完整性（`A1–A9`）
 
 - **`A1`（`PURPOSE_ATTEST_KEY` 双引擎一致性与跨级隔离）**：
   - 现代软件 TEE 模拟框架常采用混合架构（默认透传真实硬件生成普通密钥再重签，但遇到 `PURPOSE_ATTEST_KEY` 时因无法导出硬件私钥，被迫切入内置软件 `kmr-ta` 生成父/子密钥）。
@@ -47,15 +47,23 @@
 - **`A5` & `A6`（KeyMint 协议边界与 StrongBox 硬件约束）**：
   - `A6` 测试 `0B`/`128B`/`129B` Challenge 精确边界、`setMaxUsageCount(1)` 硬件防复用、`X25519`（`PURPOSE_AGREE_KEY` 不得置 `digitalSignature`）与 `Ed25519`；
   - `A5` 在 `A6` 之后测试 StrongBox 禁区算法（EC P-384 / RSA-4096 / X25519 必拒）与 8 路并发 `Signature.initSign()` 的硬件 LRU 驱逐现象并在 `finally` 中全部排空释放。
-- **`A7`（`RootOfTrust` 同源补丁与持久化哨兵 `K_sentinel`）**：
+- **`A7`（`RootOfTrust` 同源补丁、时间因果律与持久化哨兵 `K_sentinel`）**：
   - 同源核对 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`（绝不跨分区互比，规避 Vendor SPL 合法滞后 1–6 个月）；
+  - 新增时间因果律审计（`certOsPatch`/`certVendorPatch` 超前 `max(ro.build.date.utc, ro.vendor.build.date.utc)` 超过 90 天触发 Tier 2，反制 `resetprop` + 证书联手伪造未来安全补丁）及 `sys.usb.adb.disabled` 纯空白字符（单空格 `0x20`）检测（Tier 1 命中 OMK `service.sh` 残痕）；
   - 首次运行生成持久密钥 `hb_sentinel_v2` 锚定其证书链 SHA-256，后续会话读取比对，检测对既有硬件密钥证书链的静默修改。
 
 - **`A8`（RKP `ProvisioningInfo` CBOR + Google 官方 CRL + API 36 `MODULE_HASH` + 6 态 `eGreen`/`fOrange` 判别）**：
   - 零依赖 RFC 8949 CBOR Map 解码器解析 RKP 证书链 `ProvisioningInfo (OID 1.3.6.1.4.1.11129.2.1.30)` 的 `attested_entity (4)`、`vb_state (8)`、`certs_issued (1)`、`is_lost_device (6)`，克制「复用真机 RKP 中间证重签叶子」；
-  - 内置 1,822 条 Google 官方离线 CRL 快照（`assets/attestation_status_snapshot.json`），同时匹配 hex/decimal 序列号并遵守 `f92009e853b6b045` 非叶子过期豁免；
+  - 内置 1,822 条 Google 官方离线 CRL 快照（`assets/attestation_status_snapshot.json`），同时匹配 hex/decimal 序列号并遵守 `f92009e853b6b045` 非叶子过期豁免；结合 `vintfRkpTee == false` 时产出过期短周期 RKP 批次链检测静态 `omk-local-rkp` 离线 Keybox；
   - 在 Android 16/17（API 36+ & KeyMint ≥ 400）调用 `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)`，与证书 `Tag 724` 逐字节比对 SHA-256（解决无 Root 沙盒不可读 `/apex/apex-info-list.xml` 的痛点）；
   - 输出严谨的 6 态工程判别：`NATIVE_GREEN` / `SELF_SIGNED_YELLOW` / `NATIVE_ORANGE` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)` / `FAILED_RED`；同时在 `A2` 加入无证明 StrongBox 活体探测以兼容国行未预置 RKP StrongBox，在 `A1` 兼容联发科天玑 KeyMint 3.0 `K_attest` X.509 模板特异行为。
+
+- **`A9`（Keystore2 合成句柄与异常链蜜罐预言机 — `OMK-1`/`OMK-2`/`OMK-4`/`OMK-5`）**：
+  - 严格运行在无 Root `untrusted_app` 沙盒内，经 `libbinder_ndk` 直连 `IKeystoreService/default` 与 `IKeystoreSecurityLevel(TEE)`，并在 `A8` 之前运行以自动联动 `eGreen` 分类：
+  - **`OMK-1`（Tier 1）**：对 EC-P256 `IKeystoreOperation` 执行 `abort()` 后再次对同一句柄调用 `finish()`；OMK `injector` 合成载体直接短路返回空消息体的裸 `EX_SERVICE_SPECIFIC(-28)`（`psz <= 24 B`，而同设备 `getKeyEntry` 返回正常 Rust 上下文），原生 AOSP `KeystoreOperation::with_locked_operation` 恒返回非空 `anyhow` 调用栈；
+  - **`OMK-2`（Tier 1）**：主动向 `getKeyEntry`/`deleteKey`（不存在别名）、EC-SIGN 句柄 `updateAad()`、`importWrappedKey(blob=null)` 与 256B 超长 `challenge` 触发协议错误，提取 AOSP Android 12–18 历史上从未出现过的三类异源源码/结构体签名：`keystore2/src/db.rs`（AOSP 恒为 `database.rs`）、`Update failed for AppUid(` 与 `alias_present=... blob_present=...`；
+  - **`OMK-4`（Tier 2）**：绕过 Java 缓冲直连 15 次 16B `AES-128-GCM update()`，捕获 OMK 默认 `ta_operation_delay_ms = [9, 21]` 造成的 `min >= 7.5 ms / p50 >= 12 ms / spread >= 6 ms` 人工延迟地板；
+  - **`OMK-5`（Tier 2，高通 SoC 门控）**：仅在确认高通 `Vulkan GPU 0x5143` 且 `kmVer == 100` 时执行 17 路并发槽位与 `TAG_MIN_SECONDS_BETWEEN_OPS` 校验，识别 `kmr-ta`（32 槽 + 拒签 `-38`）与真实高通 QTI 硬件（16 槽 + 速率限制 `-54`）的差分。
 
 ### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 远端 `system_server`（`B1–B11`）
 

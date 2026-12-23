@@ -591,6 +591,14 @@ object KeyAttestationHoneyBadger {
         }
 
         // =====================================================================
+        // [A9] Phase 4A OMK / Keystore2 Native Binder Honeypot Oracle (OMK-1/2/4/5)
+        //      Runs BEFORE A8 so any T1 break automatically flags SPOOFED_GREEN (eGreen)
+        // =====================================================================
+        if (want("A9")) {
+            findings += runProbeA9OmkBinderOracle(binderJson, teeKmVer)
+        }
+
+        // =====================================================================
         // [A8] RKP ProvisioningInfo (OID .30) + Google Official CRL + API 36 MODULE_HASH + eGreen/fOrange
         // =====================================================================
         val a8Res = evaluateA8RkpCrlAndBootClass(
@@ -603,6 +611,7 @@ object KeyAttestationHoneyBadger {
             rot = rot,
             rootClass = rootClass,
             teeKmVer = teeKmVer,
+            vintfRkpTee = vintfInfo.hasRkpTee,
             propVbState = propVbState,
             propFlashLocked = propFlashLocked,
             propVbDevState = propVbDevState,
@@ -1562,10 +1571,34 @@ object KeyAttestationHoneyBadger {
             softIssues += "vendorPatchLevel mismatch: cert=$certVendorPatch != prop=$devVendorPatch"
         }
 
+        // [OMK-3a] OMK service.sh resetprop whitespace-only signature: sys.usb.adb.disabled == " " (0x20)
+        val rawAdbDisabled = readSysPropRaw("sys.usb.adb.disabled")
+        val rawAdbDisabledHex = rawAdbDisabled.toByteArray(Charsets.UTF_8).toHex()
+        if (rawAdbDisabled.isNotEmpty() && rawAdbDisabled.all { it == ' ' }) {
+            hardIssues += "OMK service.sh resetprop signature: sys.usb.adb.disabled is whitespace-only (len=${rawAdbDisabled.length}, hex=0x$rawAdbDisabledHex)"
+        }
+
+        // [OMK-3b] Temporal causality audit: cert security patch cannot lead ROM build timestamp by > 90 days
+        val buildDateUtc = readSysProp("ro.build.date.utc").toLongOrNull() ?: 0L
+        val vendorBuildDateUtc = readSysProp("ro.vendor.build.date.utc").toLongOrNull() ?: 0L
+        val maxBuildUtc = maxOf(buildDateUtc, vendorBuildDateUtc)
+        val certOsUtc = parsePatchDateUtcSec(certOsPatch)
+        val certVndUtc = parsePatchDateUtcSec(certVendorPatch)
+        val certMaxPatchUtc = listOfNotNull(certOsUtc, certVndUtc).maxOrNull() ?: 0L
+        val patchLeadDays = if (maxBuildUtc > 1_577_836_800L && certMaxPatchUtc > maxBuildUtc) {
+            (certMaxPatchUtc - maxBuildUtc) / 86_400L
+        } else {
+            0L
+        }
+        if (patchLeadDays > 90L) {
+            softIssues += "Temporal causality anomaly: cert SPL (os=$certOsPatch,vnd=$certVendorPatch) leads ROM build date by +${patchLeadDays}d (OMK/resetprop spoof?)"
+        }
+
         val ev = "locked=${rot?.deviceLocked} state=$vbStateName(prop=$propVbState/$propFlashLocked/$propVbDevState) " +
             "teeSbRot=$teeSbRotMatch ecRsaRot=$ecRsaRotMatch H(vbk=${String.format("%.2f", vbkEntropy)},vbh=${String.format("%.2f", vbhEntropy)}) " +
             "vbh=${vbhHex.take(16)}.. propVb=${propVbDigest.take(16)}.. " +
-            "patch(os=${hw?.osPatchLevel},boot=${hw?.bootPatchLevel},vnd=${hw?.vendorPatchLevel})" +
+            "patch(os=${hw?.osPatchLevel},boot=${hw?.bootPatchLevel},vnd=${hw?.vendorPatchLevel},lead=${patchLeadDays}d)" +
+            (if (rawAdbDisabled.isNotEmpty()) " adbDis=0x$rawAdbDisabledHex" else "") +
             (if (hardIssues.isNotEmpty()) " | HARD=${hardIssues.joinToString("; ")}" else "") +
             (if (softIssues.isNotEmpty()) " | SOFT=${softIssues.joinToString("; ")}" else "")
 
@@ -1589,6 +1622,11 @@ object KeyAttestationHoneyBadger {
             put("propBootPatch", propBootPatch)
             put("certVendorPatch", hw?.vendorPatchLevel ?: -1)
             put("propVendorPatch", propVendorPatch)
+            put("buildDateUtc", buildDateUtc)
+            put("vendorBuildDateUtc", vendorBuildDateUtc)
+            put("patchLeadDays", patchLeadDays)
+            put("rawAdbDisabledLen", rawAdbDisabled.length)
+            put("rawAdbDisabledHex", rawAdbDisabledHex)
         }.toString()
 
         val dur = (System.nanoTime() - t0) / 1000L
@@ -2785,6 +2823,164 @@ object KeyAttestationHoneyBadger {
         (m.invoke(null, key, "") as? String)?.trim().orEmpty()
     }.getOrDefault("")
 
+    private fun readSysPropRaw(key: String): String = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        val m = cls.getMethod("get", String::class.java, String::class.java)
+        (m.invoke(null, key, "") as? String).orEmpty()
+    }.getOrDefault("")
+
+    private fun parsePatchDateUtcSec(patchDigits: String): Long? {
+        val d = patchDigits.filter { it.isDigit() }
+        if (d.length < 6) return null
+        val y = d.substring(0, 4).toIntOrNull() ?: return null
+        val m = d.substring(4, 6).toIntOrNull() ?: return null
+        val day = if (d.length >= 8) (d.substring(6, 8).toIntOrNull() ?: 1) else 1
+        if (y !in 2018..2099 || m !in 1..12 || day !in 1..31) return null
+        return runCatching {
+            val cal = java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"))
+            cal.clear()
+            cal.set(y, m - 1, day, 0, 0, 0)
+            cal.timeInMillis / 1000L
+        }.getOrNull()
+    }
+
+    // =========================================================================
+    // [A9] OhMyKeymint / Keystore2 Native Binder Honeypot Oracle (OMK-1/2/4/5)
+    // =========================================================================
+    private fun runProbeA9OmkBinderOracle(
+        binderJson: JSONObject,
+        teeKmVer: Int,
+    ): HoneyBadgerFinding {
+        val t0 = System.nanoTime()
+        val gpuVendor = binderJson.optString("gpuVendorId", "")
+        // SoC-gated QTI check: only run 17-op slot + MIN_SECONDS_BETWEEN_OPS differential on QTI KeyMint v1
+        val runQtiSlots = gpuVendor.equals("0x5143", ignoreCase = true) && teeKmVer == 100
+        val raw = runCatching { ProbeBridge.nativeRunOmkBinderOracle(runQtiSlots) }.getOrElse { "{}" }
+        val j = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val dur = j.optLong("durationUs", (System.nanoTime() - t0) / 1000L)
+
+        if (!j.optBoolean("avail", false)) {
+            return HoneyBadgerFinding(
+                id = "att_omk_binder_oracle",
+                domain = "attestation",
+                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "libbinder_ndk Keystore2 TEE 通道不可达，跳过 OMK 蜜罐探针",
+                evidence = raw.take(260),
+                code = "A9",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+        }
+
+        val hitFaaEmpty = j.optBoolean("hitFaaEmpty", false)
+        val hitDbRs = j.optBoolean("hitDbRs", false)
+        val hitAppUidAad = j.optBoolean("hitAppUidAad", false)
+        val hitWrapRedacted = j.optBoolean("hitWrapRedacted", false)
+        val hitRsbinderFmt = j.optBoolean("hitRsbinderFmt", false)
+        val hitCh256OmkFmt = j.optBoolean("hitCh256OmkFmt", false)
+
+        val aesOkCnt = j.optInt("aesOkCnt", 0)
+        val aesMinUs = j.optLong("aesMinUs", 0L)
+        val aesP50Us = j.optLong("aesP50Us", 0L)
+        val aesMaxUs = j.optLong("aesMaxUs", 0L)
+        val aesSpreadUs = j.optLong("aesSpreadUs", 0L)
+        val aesInBand = j.optInt("aesInBand", 0)
+        val hitAesDelayFloor = aesOkCnt == 15 && aesMinUs >= 7500L && aesP50Us >= 12000L &&
+            aesSpreadUs >= 6000L && aesInBand >= 12
+
+        val qtiProbed = j.optBoolean("qtiProbed", false)
+        val slot17Opened = j.optInt("slot17Opened", 0)
+        val slot17Op0Exc = j.optInt("slot17Op0Exc", -99)
+        val msboGenExc = j.optInt("msboGenExc", -99)
+        val msboGenSerr = j.optInt("msboGenSerr", 0)
+        val hitQtiKmrTaMismatch = qtiProbed && slot17Opened == 17 && slot17Op0Exc == 0 &&
+            msboGenExc == -8 && msboGenSerr == -38
+
+        val hard = mutableListOf<String>()
+        val soft = mutableListOf<String>()
+
+        if (hitFaaEmpty) {
+            hard += "OMK-1 synthetic IKeystoreOperation carrier: abort()->finish() returned empty EX_SERVICE_SPECIFIC(-28) msg (psz=${j.optInt("faaPsz")}B vs getMissing=${j.optInt("getMissRawLen")}B)"
+        }
+        if (hitDbRs) {
+            hard += "OMK-2 non-AOSP Keystore2 source path leaked in Binder exception: system/security/keystore2/src/db.rs"
+        }
+        if (hitAppUidAad) {
+            hard += "OMK-2 exclusive Rust wrapper leaked in updateAad(): 'Update failed for AppUid(...)' (serr=${j.optInt("aadSerr")})"
+        }
+        if (hitWrapRedacted) {
+            hard += "OMK-2 custom importWrappedKey() format leaked: 'alias_present=... blob_present=...' (AOSP prints KeyDescriptor)"
+        }
+
+        if (hitAesDelayFloor) {
+            soft += "OMK-4 synthetic ta_operation_delay_ms floor on 15x16B AES-GCM update(): min=${aesMinUs}us p50=${aesP50Us}us max=${aesMaxUs}us spread=${aesSpreadUs}us ($aesInBand/15 in 8-28ms)"
+        }
+        if (hitQtiKmrTaMismatch) {
+            soft += "OMK-5 QTI kmVer=100 hardware mismatch: 17th concurrent op did NOT prune op[0] (kmr-ta 32-slot) AND MIN_SECONDS_BETWEEN_OPS rejected (-38)"
+        }
+        if (hitCh256OmkFmt && hitRsbinderFmt && hard.isEmpty()) {
+            soft += "OMK-2e rsbinder Debug format + custom generateKey error string observed (ErrorCode/ResponseCode numeric fmt)"
+        }
+
+        val ev = "faaEmpty=$hitFaaEmpty(psz=${j.optInt("faaPsz")},len=${j.optInt("faaRawLen")}) " +
+            "markers(dbRs=$hitDbRs,appUid=$hitAppUidAad,wrapRed=$hitWrapRedacted,rsb=$hitRsbinderFmt,ch256=$hitCh256OmkFmt) " +
+            "aes16B(ok=$aesOkCnt/15,min=${aesMinUs}us,p50=${aesP50Us}us,spread=${aesSpreadUs}us) " +
+            "qti(probed=$qtiProbed,s17op0=${slot17Op0Exc},msbo=${msboGenSerr})" +
+            (if (hard.isNotEmpty()) " | HARD=${hard.joinToString("; ")}" else "") +
+            (if (soft.isNotEmpty()) " | SOFT=${soft.joinToString("; ")}" else "")
+
+        return when {
+            hard.isNotEmpty() -> HoneyBadgerFinding(
+                id = "att_omk_binder_oracle",
+                domain = "attestation",
+                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                tier = 1,
+                score = 80,
+                verdict = "DETECTED",
+                summary = hard.first(),
+                evidence = ev,
+                code = "A9",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            soft.isNotEmpty() -> HoneyBadgerFinding(
+                id = "att_omk_binder_oracle",
+                domain = "attestation",
+                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                tier = 2,
+                score = 35,
+                verdict = "SUSPICIOUS",
+                summary = soft.first(),
+                evidence = ev,
+                code = "A9",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            else -> HoneyBadgerFinding(
+                id = "att_omk_binder_oracle",
+                domain = "attestation",
+                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "Keystore2 操作句柄生命周期、异常链来源与 16B AES-GCM 延迟分布均符合原生硬件实现",
+                evidence = ev,
+                code = "A9",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+        }
+    }
+
     private fun secLevelName(lvl: Int?): String = when (lvl) {
         0 -> "SOFTWARE"
         1 -> "TEE"
@@ -2821,6 +3017,7 @@ object KeyAttestationHoneyBadger {
         rot: ParsedRootOfTrust?,
         rootClass: String,
         teeKmVer: Int,
+        vintfRkpTee: Boolean,
         propVbState: String,
         propFlashLocked: String,
         propVbDevState: String,
@@ -2941,6 +3138,12 @@ object KeyAttestationHoneyBadger {
             }
         }
 
+        // [OMK-6] Static local_rkp keybox cross-check: expired short-lived RKP batch cert on device with no VINTF RKP HAL
+        val localRkpMismatch = activeRkp != null && !vintfRkpTee && expiryIssues.any { it.contains("expired") }
+        if (localRkpMismatch) {
+            softIssues += "Static local_rkp mismatch: expired RKP batch cert (${expiryIssues.joinToString(", ")}) without VINTF IRemotelyProvisionedComponent HAL"
+        }
+
         // 3. API 36+ KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH) cryptographic SHA-256 closure
         val certModHashHex = kd?.teeEnforced?.moduleHashHex?.ifEmpty { kd.swEnforced.moduleHashHex }.orEmpty()
         var suppModHashStatus = when {
@@ -3049,6 +3252,8 @@ object KeyAttestationHoneyBadger {
             put("crlHits", crlHits.joinToString("; "))
             put("legacyRootExpiryExempt", legacyRootExempt)
             put("certExpiryIssues", expiryIssues.joinToString("; "))
+            put("vintfRkpTee", vintfRkpTee)
+            put("localRkpMismatch", localRkpMismatch)
             put("api36SuppModHashStatus", suppModHashStatus)
             put("api36SuppModHashMatch", suppModHashMatch?.toString() ?: "n/a")
             put("api36SuppModHashCalcPrefix", suppModHashCalcHex.take(16))

@@ -22,5 +22,7 @@ object ProbeBridge {
 
     external fun nativeRunKeystoreBinderProbe(): String
 
+    external fun nativeRunOmkBinderOracle(runQtiSlots: Boolean): String
+
     external fun nativeGetPriorityUser(uid: Int): Int
 }

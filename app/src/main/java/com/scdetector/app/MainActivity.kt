@@ -312,7 +312,7 @@ private fun HoneypotApp(
                     val flags = if (includeRaw) ProbeBridge.OPT_RAW_EVIDENCE else 0
                     val probeTokens = probeCsv.trim().uppercase().split(',', ';', ' ').filter { it.isNotEmpty() }.toSet()
                     val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B2", "B9", "D1", "D2") }
-                    val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8") }
+                    val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9") }
                     val isHmaSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B6A", "B7", "B8") }
                     val isSingleNative = !isBatch2Single && !isAttSingle && !isHmaSingle && (probeCsv.isNotEmpty() || phaseMask != 0)
                     val nativeJson = when {

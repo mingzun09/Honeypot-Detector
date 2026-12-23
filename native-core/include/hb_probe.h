@@ -220,6 +220,7 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b);
 char *hb_run_appzygote_probe_json_alloc(void);
 char *hb_run_isolated_view_json_alloc(void);
 char *hb_run_keystore_binder_json_alloc(void);
+char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots);
 
 #ifdef __cplusplus
 }
