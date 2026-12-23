@@ -2878,7 +2878,6 @@ object KeyAttestationHoneyBadger {
 
         val hitFaaEmpty = j.optBoolean("hitFaaEmpty", false)
         val hitDbRs = j.optBoolean("hitDbRs", false)
-        val hitAppUidAad = j.optBoolean("hitAppUidAad", false)
         val hitWrapRedacted = j.optBoolean("hitWrapRedacted", false)
         val hitRsbinderFmt = j.optBoolean("hitRsbinderFmt", false)
         val hitCh256OmkFmt = j.optBoolean("hitCh256OmkFmt", false)
@@ -2909,9 +2908,6 @@ object KeyAttestationHoneyBadger {
         if (hitDbRs) {
             hard += "OMK-2 non-AOSP Keystore2 source path leaked in Binder exception: system/security/keystore2/src/db.rs"
         }
-        if (hitAppUidAad) {
-            hard += "OMK-2 exclusive Rust wrapper leaked in updateAad(): 'Update failed for AppUid(...)' (serr=${j.optInt("aadSerr")})"
-        }
         if (hitWrapRedacted) {
             hard += "OMK-2 custom importWrappedKey() format leaked: 'alias_present=... blob_present=...' (AOSP prints KeyDescriptor)"
         }
@@ -2927,7 +2923,7 @@ object KeyAttestationHoneyBadger {
         }
 
         val ev = "faaEmpty=$hitFaaEmpty(psz=${j.optInt("faaPsz")},len=${j.optInt("faaRawLen")}) " +
-            "markers(dbRs=$hitDbRs,appUid=$hitAppUidAad,wrapRed=$hitWrapRedacted,rsb=$hitRsbinderFmt,ch256=$hitCh256OmkFmt) " +
+            "markers(dbRs=$hitDbRs,wrapRed=$hitWrapRedacted,rsb=$hitRsbinderFmt,ch256=$hitCh256OmkFmt) " +
             "aes16B(ok=$aesOkCnt/15,min=${aesMinUs}us,p50=${aesP50Us}us,spread=${aesSpreadUs}us) " +
             "qti(probed=$qtiProbed,s17op0=${slot17Op0Exc},msbo=${msboGenSerr})" +
             (if (hard.isNotEmpty()) " | HARD=${hard.joinToString("; ")}" else "") +

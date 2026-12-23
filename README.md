@@ -66,7 +66,7 @@ flowchart TD
 | **A6** | `att_keymint_bounds` | P4 | `0B`/`128B`/`129B`/`512B`/`4096B` Challenge 边界、`setMaxUsageCount(1)`、`RSA-OAEP`+`MGF1`、`X25519`/`Ed25519` 与 `ORIGIN_IMPORTED` 导入边界 |
 | **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` `vbk==vbh` 碰撞与香农熵、双向 `ro.boot.*` 矛盾、TEE↔StrongBox/EC↔RSA 跨密钥 `RootOfTrust` 对齐、同分区 SPL、ROM 编译时间因果律（`ro.build.date.utc` vs 证书补丁）、OMK `sys.usb.adb.disabled` 单空格残痕与持久化哨兵密钥 `hb_sentinel_v2` |
 | **A8** | `att_rkp_crl_egreen` | P2 | 零依赖 CBOR 解码 RKP `ProvisioningInfo (OID .30)` `vb_state`/`attested_entity`、1,822 条 Google 官方 CRL 离线核验（含 `f92009e853b6b045` 豁免）、离线 `local_rkp` 无 VINTF 交叉、API 36+ `KeyStoreManager MODULE_HASH` 闭环、`Serial/Subject` 回显蜜罐与 **6 态 `NATIVE_GREEN / eGreen / fOrange` 判别** |
-| **A9** | `att_omk_binder_oracle` | P4 | 直连 `libbinder_ndk` 蜜罐预言机：合成 `IKeystoreOperation` `abort()->finish()` 空异常体短路（`OMK-1`）、`EX_SERVICE_SPECIFIC` 异源指纹（`keystore2/src/db.rs` / `Update failed for AppUid(` / `alias_present=...blob_present=`，`OMK-2`）、15×16B `AES-GCM update()` 人工延迟地板（`OMK-4`）及高通 QTI SoC 门控 17 槽与 `MIN_SECONDS_BETWEEN_OPS` 差分（`OMK-5`） |
+| **A9** | `att_omk_binder_oracle` | P4 | 直连 `libbinder_ndk` 蜜罐预言机：合成 `IKeystoreOperation` `abort()->finish()` 空异常体短路（`OMK-1`）、`EX_SERVICE_SPECIFIC` 异源指纹（`keystore2/src/db.rs` / `alias_present=...blob_present=`，`OMK-2`，已剔除 Android 16/17 原生 `AppUid` 文案）、15×16B `AES-GCM update()` 人工延迟地板（`OMK-4`）及高通 QTI SoC 门控 17 槽与 `MIN_SECONDS_BETWEEN_OPS` 差分（`OMK-5`） |
 
 ### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / HMA-OSS（`B1–B11`，15 项探针）
 

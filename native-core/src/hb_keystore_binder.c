@@ -635,7 +635,6 @@ char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
 
     /* Hard & corroborating boolean indicators computed directly from full raw messages */
     int hit_db_rs = 0;
-    int hit_app_uid_aad = 0;
     int hit_wrap_redacted = 0;
     int hit_faa_empty = 0;
     int hit_rsbinder_fmt = 0;
@@ -763,7 +762,6 @@ char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
                                     }
                                     if (out) api.base.delParcel(out);
                                 }
-                                if (strstr(full_msg, "Update failed for AppUid(") != NULL) hit_app_uid_aad = 1;
                                 if (strstr(full_msg, "Error::Km(ErrorCode(") != NULL) hit_rsbinder_fmt = 1;
                                 snprintf(aad_msg, sizeof(aad_msg), "%s", full_msg);
                             }
@@ -964,7 +962,7 @@ char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
         snprintf(out, cap,
             "{"
             "\"durationUs\":%llu,\"avail\":%s,"
-            "\"hitFaaEmpty\":%s,\"hitDbRs\":%s,\"hitAppUidAad\":%s,\"hitWrapRedacted\":%s,"
+            "\"hitFaaEmpty\":%s,\"hitDbRs\":%s,\"hitWrapRedacted\":%s,"
             "\"hitRsbinderFmt\":%s,\"hitCh256OmkFmt\":%s,"
             "\"getMissExc\":%d,\"getMissSerr\":%d,\"getMissPsz\":%d,\"getMissRawLen\":%d,\"getMissMsg\":\"%s\","
             "\"delMissExc\":%d,\"delMissSerr\":%d,\"delMissPsz\":%d,\"delMissMsg\":\"%s\","
@@ -977,7 +975,7 @@ char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
             "}",
             (unsigned long long)dur, avail ? "true" : "false",
             hit_faa_empty ? "true" : "false", hit_db_rs ? "true" : "false",
-            hit_app_uid_aad ? "true" : "false", hit_wrap_redacted ? "true" : "false",
+            hit_wrap_redacted ? "true" : "false",
             hit_rsbinder_fmt ? "true" : "false", hit_ch256_omk_fmt ? "true" : "false",
             get_miss_exc, get_miss_serr, get_miss_psz, get_miss_raw_len, esc_get,
             del_miss_exc, del_miss_serr, del_miss_psz, esc_del,

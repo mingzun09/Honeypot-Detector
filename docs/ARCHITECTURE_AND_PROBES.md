@@ -61,7 +61,7 @@
 - **`A9`（Keystore2 合成句柄与异常链蜜罐预言机 — `OMK-1`/`OMK-2`/`OMK-4`/`OMK-5`）**：
   - 严格运行在无 Root `untrusted_app` 沙盒内，经 `libbinder_ndk` 直连 `IKeystoreService/default` 与 `IKeystoreSecurityLevel(TEE)`，并在 `A8` 之前运行以自动联动 `eGreen` 分类：
   - **`OMK-1`（Tier 1）**：对 EC-P256 `IKeystoreOperation` 执行 `abort()` 后再次对同一句柄调用 `finish()`；OMK `injector` 合成载体直接短路返回空消息体的裸 `EX_SERVICE_SPECIFIC(-28)`（`psz <= 24 B`，而同设备 `getKeyEntry` 返回正常 Rust 上下文），原生 AOSP `KeystoreOperation::with_locked_operation` 恒返回非空 `anyhow` 调用栈；
-  - **`OMK-2`（Tier 1）**：主动向 `getKeyEntry`/`deleteKey`（不存在别名）、EC-SIGN 句柄 `updateAad()`、`importWrappedKey(blob=null)` 与 256B 超长 `challenge` 触发协议错误，提取 AOSP Android 12–18 历史上从未出现过的三类异源源码/结构体签名：`keystore2/src/db.rs`（AOSP 恒为 `database.rs`）、`Update failed for AppUid(` 与 `alias_present=... blob_present=...`；
+  - **`OMK-2`（Tier 1）**：主动向 `getKeyEntry`/`deleteKey`（不存在别名）、EC-SIGN 句柄 `updateAad()`、`importWrappedKey(blob=null)` 与 256B 超长 `challenge` 触发协议错误，提取 AOSP Android 12–18 历史上从未出现过的两类异源源码/脱敏签名：`keystore2/src/db.rs`（AOSP 恒为 `database.rs`）与 `alias_present=... blob_present=...`（AOSP 恒打印 `KeyDescriptor { ... }`；已基于一加 15 Android 17 实测剔除原生 `Update failed for AppUid(...)`）；
   - **`OMK-4`（Tier 2）**：绕过 Java 缓冲直连 15 次 16B `AES-128-GCM update()`，捕获 OMK 默认 `ta_operation_delay_ms = [9, 21]` 造成的 `min >= 7.5 ms / p50 >= 12 ms / spread >= 6 ms` 人工延迟地板；
   - **`OMK-5`（Tier 2，高通 SoC 门控）**：仅在确认高通 `Vulkan GPU 0x5143` 且 `kmVer == 100` 时执行 17 路并发槽位与 `TAG_MIN_SECONDS_BETWEEN_OPS` 校验，识别 `kmr-ta`（32 槽 + 拒签 `-38`）与真实高通 QTI 硬件（16 槽 + 速率限制 `-54`）的差分。
 
