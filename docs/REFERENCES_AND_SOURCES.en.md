@@ -29,6 +29,8 @@
      - `fs/namei.c` (`do_renameat2` evaluating `old_path.mnt != new_path.mnt -> -EXDEV` before `mnt_want_write -> -EROFS`);
      - `fs/exec.c` (`SYSCALL_DEFINE5(execveat)` running `getname_flags()` before `do_execveat_common()` flag checks);
      - `fs/proc/task_mmu.c` (`show_map_vma` reading kernel `vma->vm_file` inode and `VmFlags`);
+     - `fs/notify/fdinfo.c` & `fs/notify/inotify/inotify_user.c` (`inotify_show_fdinfo` printing `inode->i_sb->s_dev = (major << 20) | minor`, real `i_ino`, and `exportfs_encode_fh` `fhandle-bytes`);
+     - `kernel/cgroup/cgroup.c` (`cgroupfs` active child directory `st_nlink >= 3` layout);
      - `security/selinux/selinuxfs.c` & `security/selinux/status.c` (`sel_mmap_status` returning `-EIO` on non-zero offset/multi-page mappings, `VM_IO|VM_PFNMAP|VM_DONTEXPAND|VM_DONTDUMP|!VM_MAYWRITE`, `selinux_kernel_status_page()`, and VFS inode timestamps on `/sys/fs/selinux/enforce`);
      - `mm/shmem.c` (`tmpfs` directory `BOGO_DIRENT_SIZE = 20` and `st_blocks == 0`).
 
@@ -58,11 +60,12 @@ To understand modern Android VFS, Bionic Linker, Keystore2, and kernel interacti
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` hooking, dual-mode `kmr-ta` (Patch / Generation), `PURPOSE_ATTEST_KEY`, RKP / StrongBox, and `ReAttest` |
 | **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint) (and upstream `qwq233/OhMyKeymint`) | `/dev/binder` `injector` synthetic carriers, standalone `keymint` daemon, StrongBox masking, `ta_operation_delay_ms`, and `local_rkp` |
 | **Remote `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS) (and companion `aerath-stuff/fgetpriority`) | `system_server` filtering boundaries, `SettingsProvider` / `InstallSourceInfo`, AppData Isolation, and `find_user()` priority hooks |
+| **Kernel UID / Path Hiding** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | Kernel-mode `getpriority` / `find_user`, `stat` / `openat` / `getdents64` hiding, and `cgroupfs` / ART Profile cross-plane boundaries |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`, custom linker, anonymous mappings, `Atexit::scrubFingerprint()`, neutral `memfd` labels, and `CleanNs` |
 | **Zygisk / Bionic Linker** | [Rouyashiki/YukiZygisk](https://github.com/Rouyashiki/YukiZygisk) | Kernel `execve`/`AT_ENTRY` entry points, `YukiLinker`, `YukiPLT`, and child `.text` VMA remapping |
 | **VFS / Meta-Modules** | [maxsteeel/nomount](https://github.com/maxsteeel/nomount) | Host superblock virtual inodes, `statx` attribute passthrough, Direct Backing Fast Path, and directory cursors |
 | **VFS / Meta-Modules** | [Hybrid-Mount/meta-hybrid_mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) | OverlayFS + Magic Mount + VFS (`hybridmount.ko` `hm1` cursor) triple-backend routing and `extra_mount` |
-| **VFS / Meta-Modules** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) | `overlay` / `magic` / `kasumi` triple-backend architecture, VFS `mmap`, and `mnt_id` boundaries |
+| **VFS / Meta-Modules** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) & [Rouyashiki/Kasumi](https://github.com/Rouyashiki/Kasumi) | `overlay` / `magic` / `kasumi` (API 19) triple-backend, `kasumi_fop_override` `llseek`/`d_off`, `KASUMI_MAGIC_POS`, synthetic `ino`, `SPOOF`/`TARGET` scope splits, and `inotify` `fdinfo` |
 | **VFS / Meta-Modules** | [Tools-cx-app/meta-magic_mount-rs](https://github.com/Tools-cx-app/meta-magic_mount-rs) | Single-file bind mounts, `tmpfs` skeleton directories, symlink rebuilding, Zygote inherited maps, and `try_umount` |
 | **Kernel Root Base** | [tiann/KernelSU](https://github.com/tiann/KernelSU) | `sepolicy` injection, `late-load`, `selinux_hide` (`backup_sepolicy` / `fake_status`), `soft_reboot.rs`, `try_umount`, `resetprop`, and `app_zygote` |
 | **Kernel Root Base** | [SukiSU-Nova/SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) | `mount_hide`, `selinux_hide`, `fake_status`, `cpu_spoof`, `version_spoof`, and LKM feature flags |

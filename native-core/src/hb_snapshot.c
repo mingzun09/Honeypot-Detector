@@ -877,6 +877,23 @@ static int hb_check_cursor_sig(uint64_t uoff) {
     uint16_t mid16 = (uint16_t)((uoff >> 32) & 0xffffU);
     if (hi16 == 0x686dU || mid16 == 0x686dU) return 1; /* "hm" hybridmount */
     if (hi16 == 0x6e6dU || mid16 == 0x6e6dU) return 2; /* "nm" NoMount */
+    if (uoff >= 0x1000000000000000ULL && uoff < 0x1000000000100000ULL) return 3; /* KASUMI_MAGIC_POS */
+    return 0;
+}
+
+/* Kasumi API 19 hardcodes synthetic vnode inode numbers sequentially in [0xC0000000, 0xFFFFFF00)
+ * (core/kasumi_identity.c:13-14). Verify both the exact magic band AND physical FS impossibility
+ * (pure EROFS max nid = total_bytes/32 -> 2x margin /16; pure EXT4 max ino = f_files). */
+static int hb_is_kasumi_synthetic_ino(uint64_t ino, const struct statfs *sfs) {
+    if (ino < 0xC0000000ULL || ino >= 0xFFFFFF00ULL || !sfs) return 0;
+    if ((unsigned long)sfs->f_type == EROFS_SUPER_MAGIC_V1) {
+        if (sfs->f_blocks > 0 && sfs->f_bsize >= 4096) {
+            uint64_t max_nid_safe = ((uint64_t)sfs->f_blocks * (uint64_t)sfs->f_bsize) / 16ULL;
+            if (max_nid_safe > 0 && ino >= max_nid_safe) return 1;
+        }
+    } else if ((unsigned long)sfs->f_type == EXT4_SUPER_MAGIC) {
+        if (sfs->f_files > 0 && ino > (uint64_t)sfs->f_files) return 1;
+    }
     return 0;
 }
 
@@ -1050,9 +1067,11 @@ static void hb_walk_ro_dir(
                     if (csig != 0) {
                         w->c3_cursor_sig_hits++;
                         if (w->c3_first_ev[0] == '\0') {
+                            const char *sig_nm = (csig == 1) ? "0x686D(hm)" :
+                                                 (csig == 2) ? "0x6E6D(nm)" : "0x1000..00(ksm)";
                             snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
                                      "%s/%s: VFS cursor sig %s in d_off=0x%llx (dir_sz=%llu)",
-                                     dir_path, de->d_name, csig == 1 ? "0x686D(hm)" : "0x6E6D(nm)",
+                                     dir_path, de->d_name, sig_nm,
                                      (unsigned long long)uoff, (unsigned long long)dstx.stx_size);
                         }
                     } else if ((uoff >> 32) != 0 || uoff > max_erofs_off) {
@@ -1161,6 +1180,37 @@ static void hb_walk_ro_dir(
             }
 
             if (S_ISDIR(fstx.stx_mode)) {
+                /* KSM-T2/T3: Detect Kasumi synthetic dir vnode (0xC0000000+ or virtual-dir listxattr==0 && selinux>0) */
+                int dir_ksm_ino = hb_is_kasumi_synthetic_ino(fstx.stx_ino, &dsfs);
+                if (dir_ksm_ino) {
+                    w->c1_kasumi_ino_hits++;
+                    if (w->c1_first_ev[0] == '\0') {
+                        snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                                 "dir %s: Kasumi synthetic ino=0x%llx (> FS physical bound)",
+                                 full, (unsigned long long)fstx.stx_ino);
+                    }
+                }
+                if (dir_is_erofs) {
+                    uint64_t dfsm = fstx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
+                    if (dir_ksm_ino || dfsm == 0 || (fstx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0) {
+                        char xlbuf[256], sxbuf[96];
+                        long xlr = hb_raw_syscall6(__NR_llistxattr, (long)(uintptr_t)full,
+                                                   (long)(uintptr_t)xlbuf, sizeof(xlbuf), 0, 0, 0);
+                        long sxr = hb_raw_syscall6(__NR_lgetxattr, (long)(uintptr_t)full,
+                                                   (long)(uintptr_t)"security.selinux",
+                                                   (long)(uintptr_t)sxbuf, sizeof(sxbuf) - 1, 0, 0);
+                        if (xlr == 0 && sxr > 0) {
+                            w->c1_vdir_xattr_hits++;
+                            if (w->c1_first_ev[0] == '\0') {
+                                sxbuf[sxr] = '\0';
+                                snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                                         "vdir %s: listxattr==0 yet security.selinux='%s' (ino=0x%llx mask=0x%llx)",
+                                         full, sxbuf, (unsigned long long)fstx.stx_ino,
+                                         (unsigned long long)dfsm);
+                            }
+                        }
+                    }
+                }
                 if (depth < max_depth && n_sub < 32) {
                     snprintf(subdirs[n_sub++], sizeof(subdirs[0]), "%s", full);
                 }
@@ -1297,6 +1347,19 @@ static void hb_walk_ro_dir(
                 }
             }
 
+            /* KSM-T2: Kasumi synthetic inode [0xC0000000, 0xFFFFFF00) physical bound check (EROFS & EXT4!) */
+            if (hb_is_kasumi_synthetic_ino(fstx.stx_ino, &dsfs)) {
+                w->c1_kasumi_ino_hits++;
+                if (w->c1_first_ev[0] == '\0') {
+                    snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                             "%s: Kasumi synthetic ino=0x%llx (> FS physical bound, f_type=0x%lx)",
+                             full, (unsigned long long)fstx.stx_ino, (unsigned long)dsfs.f_type);
+                    snprintf(w->c1_sample_path, sizeof(w->c1_sample_path), "%s", full);
+                }
+                hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor,
+                                       fstx.stx_ino, dir_is_erofs, 1);
+            }
+
             /* C1: Strict EROFS statx driver metadata invariants (immune to touch + chcon!) */
             if (dir_is_erofs) {
                 uint64_t fs_mask = fstx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
@@ -1402,6 +1465,91 @@ static void hb_walk_ro_dir(
     }
 }
 
+/* Unthrottled high-value RO hotspot audit (immune to 160-file per-subdir quota starvation!) */
+static void hb_walk_ro_hotspots(hb_ctx_t *ctx) {
+    static const char *const k_hotspots[] = {
+        "/system/etc/hosts",
+        "/vendor/etc/vintf/manifest.xml",
+        "/system/etc/selinux/plat_property_contexts",
+        "/system/build.prop",
+        "/vendor/build.prop",
+        "/product/etc/build.prop",
+        "/system/bin/sh",
+        "/system/bin/app_process64",
+        "/system/lib64/libc.so",
+        "/system/lib64/libart.so",
+        "/system/lib64/libandroid_runtime.so",
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/framework/framework.jar"
+    };
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_vfs_walk_t *w = &ctx->vfs;
+
+    for (size_t i = 0; i < sizeof(k_hotspots) / sizeof(k_hotspots[0]); i++) {
+        const char *full = k_hotspots[i];
+        const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, full);
+        if (!cov || !cov->is_ro || cov->is_oem_legit_ovl) continue;
+        if (strcmp(cov->fs_type, "erofs") != 0 && strcmp(cov->fs_type, "ext4") != 0) continue;
+        if (!hb_is_ro_system_partition(cov->mp)) continue;
+
+        hb_statx_t fstx;
+        if (hb_raw_statx(AT_FDCWD, full, AT_SYMLINK_NOFOLLOW,
+                         HB_STATX_BASIC_STATS | HB_STATX_BTIME | HB_STATX_MNT_ID, &fstx) != 0) {
+            continue;
+        }
+        if (!S_ISREG(fstx.stx_mode)) continue;
+
+        struct statfs fsfs;
+        if (statfs(full, &fsfs) != 0) continue;
+        unsigned long exp_magic = hb_expected_magic(cov->fs_type);
+        int is_erofs = ((unsigned long)fsfs.f_type == EROFS_SUPER_MAGIC_V1 && exp_magic == EROFS_SUPER_MAGIC_V1);
+
+        if (exp_magic != 0 && (unsigned long)fsfs.f_type != exp_magic) {
+            w->c5_hidden_dev_hits++;
+            if (w->c5_first_ev[0] == '\0') {
+                snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                         "hotspot %s: f_type=0x%lx != decl=%s(0x%lx)",
+                         full, (unsigned long)fsfs.f_type, cov->fs_type, exp_magic);
+            }
+            continue;
+        }
+
+        if (hb_is_kasumi_synthetic_ino(fstx.stx_ino, &fsfs)) {
+            w->c1_kasumi_ino_hits++;
+            if (w->c1_first_ev[0] == '\0') {
+                snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                         "hotspot %s: Kasumi synthetic ino=0x%llx (> FS physical bound)",
+                         full, (unsigned long long)fstx.stx_ino);
+                snprintf(w->c1_sample_path, sizeof(w->c1_sample_path), "%s", full);
+            }
+            hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor, fstx.stx_ino, is_erofs, 1);
+        }
+
+        if (is_erofs) {
+            uint64_t fs_mask = fstx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
+            int attr_mask_bad = (fs_mask != (HB_STATX_ATTR_COMPRESSED | HB_STATX_ATTR_IMMUTABLE));
+            int no_immut = ((fstx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0);
+            int has_btime = ((fstx.stx_mask & HB_STATX_BTIME) != 0);
+            int has_enc = ((fstx.stx_attributes & HB_STATX_ATTR_ENCRYPTED) != 0);
+            if (attr_mask_bad) w->c1_attr_mask_hits++;
+            if (no_immut) w->c1_no_immutable_hits++;
+            if (has_btime || has_enc) w->c1_btime_hits++;
+            if (attr_mask_bad || no_immut || has_btime || has_enc) {
+                if (w->c1_first_ev[0] == '\0') {
+                    snprintf(w->c1_first_ev, sizeof(w->c1_first_ev),
+                             "hotspot %s: attr=0x%llx mask=0x%llx(fs=0x%llx) btime=%d ino=%llu",
+                             full, (unsigned long long)fstx.stx_attributes,
+                             (unsigned long long)fstx.stx_attributes_mask,
+                             (unsigned long long)fs_mask, has_btime,
+                             (unsigned long long)fstx.stx_ino);
+                    snprintf(w->c1_sample_path, sizeof(w->c1_sample_path), "%s", full);
+                }
+                hb_record_c2_candidate(w, full, fstx.stx_dev_major, fstx.stx_dev_minor, fstx.stx_ino, 1, 1);
+            }
+        }
+    }
+}
+
 void hb_vfs_walk_init(hb_ctx_t *ctx) {
     if (!ctx || ctx->vfs.initialized) return;
     hb_snapshot_init(ctx);
@@ -1427,6 +1575,8 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
         }
     }
 
+    hb_walk_ro_hotspots(ctx);
+
     if (ctx->rep) {
         ctx->rep->ro_files_scanned    = ctx->vfs.total_files;
         ctx->rep->ro_dirs_scanned     = ctx->vfs.total_dirs;
@@ -1435,7 +1585,8 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
                                         ctx->vfs.c5_hidden_mnt_root_hits;
         ctx->rep->erofs_redirect_hits = ctx->vfs.c1_attr_mask_hits + ctx->vfs.c1_no_immutable_hits +
                                         ctx->vfs.c1_btime_hits + ctx->vfs.c1_ctime_live_hits +
-                                        ctx->vfs.c1_legacy_erofs_hits;
+                                        ctx->vfs.c1_legacy_erofs_hits + ctx->vfs.c1_kasumi_ino_hits +
+                                        ctx->vfs.c1_vdir_xattr_hits;
         ctx->rep->dpath_leak_hits     = ctx->vfs.c3_dpath_leak_hits;
         ctx->rep->dirent_anomaly_hits = ctx->vfs.c3_doff_oob_hits + ctx->vfs.c3_cursor_sig_hits +
                                         ctx->vfs.c3_lex_order_hits + ctx->vfs.c3_nlink_mismatch_hits +

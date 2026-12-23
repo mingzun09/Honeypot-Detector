@@ -132,6 +132,7 @@ object Batch2IsolatedRunner {
         mainMountinfoLines: Int,
         mainRoMountLines: Int,
         mainRoMountHash: String = "",
+        mainRoScopeJson: String = "{}",
         runB2: Boolean = true,
         runD1D2: Boolean = true,
     ): List<HoneyBadgerFinding> {
@@ -140,7 +141,9 @@ object Batch2IsolatedRunner {
             findings += runB2Probe(context)
         }
         if (runD1D2) {
-            findings += runAppZygoteAndIsolatedProbes(context, mainMountinfoLines, mainRoMountLines, mainRoMountHash)
+            findings += runAppZygoteAndIsolatedProbes(
+                context, mainMountinfoLines, mainRoMountLines, mainRoMountHash, mainRoScopeJson,
+            )
         }
         return findings
     }
@@ -334,6 +337,20 @@ object Batch2IsolatedRunner {
             isolation = "isolated_svc",
             durationUs = durUs,
         ),
+        HoneyBadgerFinding(
+            id = "tosya_kernel_hiding",
+            domain = "ksu_abi",
+            title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+            tier = 1,
+            score = 0,
+            verdict = "UNAVAILABLE",
+            summary = reason,
+            evidence = evidence,
+            code = "B13",
+            phase = 5,
+            isolation = "isolated_svc",
+            durationUs = durUs,
+        ),
     )
 
     private fun runAppZygoteAndIsolatedProbes(
@@ -341,6 +358,7 @@ object Batch2IsolatedRunner {
         mainMountinfoLines: Int,
         mainRoMountLines: Int,
         mainRoMountHash: String,
+        mainRoScopeJson: String,
     ): List<HoneyBadgerFinding> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return unavailableIsolatedFindings("API < 29 不支持 AppZygote", "SDK_INT=${Build.VERSION.SDK_INT}")
@@ -695,7 +713,92 @@ object Batch2IsolatedRunner {
             )
         }
 
-        // Evaluate D2 (J4 Tri-process 10xxx <-> 90xxx app_zygote <-> 99xxx isolated_app closed loop)
+        // Evaluate B13 (TSY-T1 Isolated Profile<->Data split + TSY-T2 AppZygote Cgroup<->getpriority split)
+        val cgSplit = az.optJSONObject("cgPrioSplit")
+        val azCgAvail = cgSplit?.optBoolean("avail", false) ?: false
+        val azCgBase = cgSplit?.optString("base", "") ?: ""
+        val azCgActive = cgSplit?.optInt("activeUids", 0) ?: 0
+        val azCgSplitHits = cgSplit?.optInt("splitHits", 0) ?: 0
+        val azCgSplitList = cgSplit?.optString("splitList", "") ?: ""
+
+        val profSplit = iso.optJSONObject("profileSplit")
+        val isoProfAvail = profSplit?.optBoolean("avail", false) ?: false
+        val isoProfTmpfs = profSplit?.optInt("curTmpfs", 0) ?: 0
+        val isoProfChecked = profSplit?.optInt("checked", 0) ?: 0
+        val isoProfPresent = profSplit?.optInt("profilePresent", 0) ?: 0
+        val isoProfHits = profSplit?.optInt("splitHits", 0) ?: 0
+        val isoProfPrioHidden = profSplit?.optInt("prioHiddenHits", 0) ?: 0
+        val isoProfList = profSplit?.optString("hits", "") ?: ""
+
+        val b13Anoms = mutableListOf<String>()
+        if (isoProfHits > 0) {
+            b13Anoms += "TSY-T1 Profile↔Data split: $isoProfHits pkg(s) exist in profiles/{cur,ref} yet -ENOENT in /data/user{,_de} ($isoProfList)"
+        }
+        if (azCgSplitHits > 0) {
+            b13Anoms += "TSY-T2 AppZygote cgroup/getpriority split: $azCgSplitHits active UID(s) [$azCgSplitList] in $azCgBase (nlink>=3) yet getpriority=-ESRCH"
+        }
+
+        val b13Raw = JSONObject().apply {
+            if (profSplit != null) put("profileSplit", profSplit)
+            if (cgSplit != null) put("cgPrioSplit", cgSplit)
+        }.toString()
+
+        val b13Ev = "TSY-T1(avail=$isoProfAvail,tmpfs=$isoProfTmpfs,present=$isoProfPresent/$isoProfChecked,hits=$isoProfHits,prioHid=$isoProfPrioHidden" +
+            (if (isoProfList.isNotEmpty()) ",pkgs=[$isoProfList]" else "") + ") | " +
+            "TSY-T2(avail=$azCgAvail,base=$azCgBase,active=$azCgActive,hits=$azCgSplitHits" +
+            (if (azCgSplitList.isNotEmpty()) ",uids=[$azCgSplitList]" else "") + ")"
+
+        val b13Finding = when {
+            b13Anoms.isNotEmpty() -> HoneyBadgerFinding(
+                id = "tosya_kernel_hiding",
+                domain = "ksu_abi",
+                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                tier = 1,
+                score = 65,
+                verdict = "DETECTED",
+                summary = b13Anoms.joinToString(" | "),
+                evidence = b13Ev,
+                code = "B13",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b13Raw,
+            )
+
+            !isoProfAvail && !azCgAvail -> HoneyBadgerFinding(
+                id = "tosya_kernel_hiding",
+                domain = "ksu_abi",
+                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "隔离沙盒 Profile 与 AppZygote Cgroup 均受限，跳过 Tosya 双联预言机",
+                evidence = b13Ev,
+                code = "B13",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b13Raw,
+            )
+
+            else -> HoneyBadgerFinding(
+                id = "tosya_kernel_hiding",
+                domain = "ksu_abi",
+                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "Profile↔Data 镜像 ($isoProfPresent 包) 与 AppZygote Cgroup↔getpriority ($azCgActive 活跃 UID) 均一致",
+                evidence = b13Ev,
+                code = "B13",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b13Raw,
+            )
+        }
+
+        // Evaluate D2 (J4 + KSM-T6: Tri-process 10xxx <-> 90xxx app_zygote <-> 99xxx isolated_app closed loop)
         val azRoLines = az.optInt("roMountLines", -1)
         val azRoHash = az.optString("roMountHash", "")
         val azErofsAnom = az.optInt("erofsAnom", 0)
@@ -706,6 +809,11 @@ object Batch2IsolatedRunner {
         val isoRenameAnom = iso.optInt("renameAnom", 0)
         val azDbg = az.optInt("nonStdDebugfs", 0)
         val isoDbg = iso.optInt("nonStdDebugfs", 0)
+
+        // KSM-T6: Cross-process RO dir/file fingerprint diff (strictly excluding -EACCES!)
+        val mainRoScope = runCatching { JSONObject(mainRoScopeJson) }.getOrElse { JSONObject() }
+        val azRoScope = az.optJSONObject("roScope")
+        val isoRoScope = iso.optJSONObject("roScope")
 
         val d2Anoms = mutableListOf<String>()
         val mainHashOk = mainRoMountHash.isNotEmpty() && mainRoMountHash != "0x00000000"
@@ -728,17 +836,82 @@ object Batch2IsolatedRunner {
             d2Anoms += "isolated_app (uid=${iso.optInt("uid")}) exposed $isoRenameAnom renameat2 -EXDEV anomaly(ies)"
         }
 
+        var roScopeDiffHits = 0
+        fun diffRoScopes(lblA: String, a: JSONObject?, lblB: String, b: JSONObject?) {
+            if (a == null || b == null) return
+            val da = a.optJSONArray("dirs")
+            val db = b.optJSONArray("dirs")
+            if (da != null && db != null && da.length() == db.length()) {
+                for (i in 0 until da.length()) {
+                    val oa = da.getJSONObject(i)
+                    val ob = db.getJSONObject(i)
+                    val accA = oa.optInt("acc", 0)
+                    val accB = ob.optInt("acc", 0)
+                    if (accA == 0 || accB == 0) continue // Strictly skip -EACCES / declared mountpoints!
+                    val p = oa.optString("p")
+                    if (accA != accB) {
+                        roScopeDiffHits++
+                        d2Anoms += "KSM-T6 $lblA vs $lblB dir $p existence split (acc=$accA/$accB)"
+                    } else if (accA == 1 && oa.optInt("trunc", 0) == 0 && ob.optInt("trunc", 0) == 0) {
+                        val cntA = oa.optInt("cnt", 0)
+                        val cntB = ob.optInt("cnt", 0)
+                        val hA = oa.optString("h")
+                        val hB = ob.optString("h")
+                        if (cntA != cntB || hA != hB) {
+                            roScopeDiffHits++
+                            d2Anoms += "KSM-T6 $lblA vs $lblB dir $p view split (cnt=$cntA/$cntB h=$hA/$hB)"
+                        }
+                    }
+                }
+            }
+            val fa = a.optJSONArray("files")
+            val fb = b.optJSONArray("files")
+            if (fa != null && fb != null && fa.length() == fb.length()) {
+                for (i in 0 until fa.length()) {
+                    val oa = fa.getJSONObject(i)
+                    val ob = fb.getJSONObject(i)
+                    val accA = oa.optInt("acc", 0)
+                    val accB = ob.optInt("acc", 0)
+                    if (accA == 0 || accB == 0) continue // Strictly skip -EACCES!
+                    val p = oa.optString("p")
+                    if (accA != accB) {
+                        roScopeDiffHits++
+                        d2Anoms += "KSM-T6 $lblA vs $lblB file $p existence split (acc=$accA/$accB)"
+                    } else if (accA == 1) {
+                        val szA = oa.optLong("sz", 0L)
+                        val szB = ob.optLong("sz", 0L)
+                        val inoA = oa.optLong("ino", 0L)
+                        val inoB = ob.optLong("ino", 0L)
+                        val cokA = oa.optInt("cok", 0)
+                        val cokB = ob.optInt("cok", 0)
+                        val chA = oa.optString("ch")
+                        val chB = ob.optString("ch")
+                        if (szA != szB || inoA != inoB || (cokA == 1 && cokB == 1 && chA != chB)) {
+                            roScopeDiffHits++
+                            d2Anoms += "KSM-T6 $lblA vs $lblB file $p split (sz=$szA/$szB ino=$inoA/$inoB ch=$chA/$chB)"
+                        }
+                    }
+                }
+            }
+        }
+        diffRoScopes("main", mainRoScope, "az", azRoScope)
+        diffRoScopes("main", mainRoScope, "iso", isoRoScope)
+        diffRoScopes("az", azRoScope, "iso", isoRoScope)
+
         val combinedD2Raw = JSONObject().apply {
             put("mainMountinfoLines", mainMountinfoLines)
             put("mainRoMountLines", mainRoMountLines)
             put("mainRoMountHash", mainRoMountHash)
+            put("mainRoScope", mainRoScope)
+            put("roScopeDiffHits", roScopeDiffHits)
             put("appZygote", az)
             put("isolatedApp", iso)
         }.toString()
 
         val d2Ev = "main(mi=$mainMountinfoLines,ro=$mainRoMountLines,hash=$mainRoMountHash) | " +
-            "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom) | " +
-            "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom)"
+            "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom,cg=${if (azCgAvail) "$azCgActive/$azCgSplitHits" else "n/a"}) | " +
+            "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom) | roScopeDiff=$roScopeDiffHits" +
+            if (azCgSplitList.isNotEmpty()) " | cgSplit=[$azCgSplitList]" else ""
 
         val d2Finding = when {
             d2Anoms.isNotEmpty() -> HoneyBadgerFinding(
@@ -790,6 +963,6 @@ object Batch2IsolatedRunner {
             )
         }
 
-        return listOf(b9Finding, d1Finding, d2Finding)
+        return listOf(b9Finding, b13Finding, d1Finding, d2Finding)
     }
 }

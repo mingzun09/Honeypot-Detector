@@ -70,6 +70,12 @@ static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
 #ifndef __NR_fcntl
 #define __NR_fcntl       25
 #endif
+#ifndef __NR_inotify_init1
+#define __NR_inotify_init1 26
+#endif
+#ifndef __NR_inotify_add_watch
+#define __NR_inotify_add_watch 27
+#endif
 #ifndef __NR_statfs
 #define __NR_statfs      43
 #endif
@@ -93,6 +99,9 @@ static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
 #endif
 #ifndef __NR_getdents64
 #define __NR_getdents64  61
+#endif
+#ifndef __NR_lseek
+#define __NR_lseek       62
 #endif
 #ifndef __NR_read
 #define __NR_read        63

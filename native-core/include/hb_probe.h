@@ -53,13 +53,16 @@ typedef enum {
 #define HB_P_D6      (1u << 18) /* J6/J7 KSU Jailbreak Mode enforce.mtime cliff & soft_reboot serials */
 #define HB_P_C7      (1u << 19) /* Phase 1 O_PATH /proc/self/fdinfo mnt_id/ino <-> statx <-> fstatfs oracle */
 #define HB_P_B12     (1u << 20) /* Phase 0 sigaction handler ownership & sigaltstack closed-loop audit */
+#define HB_P_C8      (1u << 21) /* Phase 1 Kasumi SPOOF-piercing dir lseek(SEEK_END/12) + linear d_off oracle */
+#define HB_P_C9      (1u << 22) /* Phase 3 Kasumi inotify_add_watch + /proc/self/fdinfo sdev/ino/fhandle oracle */
 
 #define HB_P_ALL_NATIVE ( \
     HB_P_B1 | HB_P_B3 | HB_P_B4 | HB_P_B5 | \
     HB_P_C5 | HB_P_C6 | HB_P_D3 | HB_P_D4 | \
     HB_P_C1 | HB_P_C3 | HB_P_C2 | HB_P_C4 | \
     HB_P_B6 | HB_P_D2S | HB_P_D1A | HB_P_D5 | \
-    HB_P_B10 | HB_P_B11 | HB_P_D6 | HB_P_C7 | HB_P_B12 )
+    HB_P_B10 | HB_P_B11 | HB_P_D6 | HB_P_C7 | HB_P_B12 | \
+    HB_P_C8 | HB_P_C9 )
 
 /* Phase mask bits (0 = all phases 0..5) */
 #define HB_PHASE_0 (1u << 0)
@@ -222,6 +225,7 @@ char *hb_list_probes_json_alloc(void);
 char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b);
 char *hb_run_appzygote_probe_json_alloc(void);
 char *hb_run_isolated_view_json_alloc(void);
+char *hb_run_main_ro_scope_fp_json_alloc(void);
 char *hb_run_keystore_binder_json_alloc(void);
 char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots);
 

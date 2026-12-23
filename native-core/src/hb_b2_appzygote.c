@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <unistd.h>
@@ -555,6 +556,333 @@ static int probe_light_erofs_and_rename(const char *mibuf, int *out_erofs_anom, 
     return 0;
 }
 
+/* ============================================================================
+ * [KSM-T6] Shared RO Scope Fingerprint (Dir names hash + Hotspot statx/pread64)
+ * Executed identically across Main (10xxx), AppZygote (90xxx), and Isolated (99xxx)
+ * to catch Kasumi per-observer VIEW vs SPOOF splits with strict -EACCES exclusion!
+ * ============================================================================ */
+static int hb_cmp_cstr_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static uint64_t hb_fnv1a_64_bytes(uint64_t h, const uint8_t *data, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static void hb_collect_ro_scope_fp_json(const char *mibuf, char *out, size_t out_cap) {
+    static const char *const k_dirs[] = {
+        "/system/etc", "/system/etc/security/cacerts", "/system/fonts", "/vendor/etc", "/product/etc"
+    };
+    static const char *const k_files[] = {
+        "/system/etc/hosts", "/system/bin/app_process64", "/system/lib64/libc.so",
+        "/system/lib64/libart.so", "/system/fonts/Roboto-Regular.ttf",
+        "/vendor/build.prop", "/system/build.prop", "/system/etc/selinux/plat_property_contexts"
+    };
+
+    size_t len = 0;
+    out[0] = '\0';
+    len = hb_sb_appendf(out, out_cap, len, "{\"dirs\":[");
+
+    for (size_t i = 0; i < sizeof(k_dirs) / sizeof(k_dirs[0]); i++) {
+        const char *d = k_dirs[i];
+        int acc = 0, cnt = 0, trunc = 0;
+        uint64_t nhash = 0;
+
+        /* Skip directories that are declared mountpoints (e.g. OEM overlay) so mount differences don't mix in */
+        if (mountinfo_has_mountpoint(mibuf, d)) {
+            acc = 0;
+        } else {
+            long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)d,
+                                       O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+            if (dfd < 0) {
+                acc = (dfd == -ENOENT) ? -1 : 0; /* -EACCES stays 0 (excluded from diff!) */
+            } else {
+                acc = 1;
+                char **names = (char **)calloc(1024, sizeof(char *));
+                char dbuf[8192];
+                for (;;) {
+                    long nr = hb_raw_syscall6(__NR_getdents64, dfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+                    if (nr <= 0) break;
+                    for (long pos = 0; pos < nr; ) {
+                        const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+                        if (de->d_reclen == 0 || pos + de->d_reclen > nr) break;
+                        pos += de->d_reclen;
+                        if (de->d_name[0] == '.' &&
+                            (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0'))) {
+                            continue;
+                        }
+                        if (names && cnt < 1024) {
+                            names[cnt] = strdup(de->d_name);
+                            if (names[cnt]) cnt++;
+                        } else {
+                            trunc = 1;
+                        }
+                    }
+                }
+                hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
+                if (names && cnt > 0) {
+                    qsort(names, (size_t)cnt, sizeof(char *), hb_cmp_cstr_ptr);
+                    uint64_t h = 0xcbf29ce484222325ULL;
+                    for (int k = 0; k < cnt; k++) {
+                        h = hb_fnv1a_64_bytes(h, (const uint8_t *)names[k], strlen(names[k]) + 1);
+                        free(names[k]);
+                    }
+                    nhash = h;
+                }
+                free(names);
+            }
+        }
+        len = hb_sb_appendf(out, out_cap, len,
+                            "%s{\"p\":\"%s\",\"acc\":%d,\"cnt\":%d,\"trunc\":%d,\"h\":\"%016llx\"}",
+                            i ? "," : "", d, acc, cnt, trunc, (unsigned long long)nhash);
+    }
+
+    len = hb_sb_appendf(out, out_cap, len, "],\"files\":[");
+    for (size_t i = 0; i < sizeof(k_files) / sizeof(k_files[0]); i++) {
+        const char *f = k_files[i];
+        int acc = 0, content_ok = 0;
+        uint64_t sz = 0, ino = 0, chash = 0;
+        int64_t mt = 0;
+
+        hb_statx_t stx;
+        long rc = hb_raw_statx(AT_FDCWD, f, AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &stx);
+        if (rc < 0) {
+            acc = (rc == -ENOENT) ? -1 : 0;
+        } else {
+            acc = 1;
+            sz = stx.stx_size;
+            ino = stx.stx_ino;
+            mt = stx.stx_mtime.tv_sec;
+            long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)f,
+                                      O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+            if (fd >= 0) {
+                uint8_t buf[4096];
+                long nr = hb_raw_syscall6(__NR_pread64, fd, (long)(uintptr_t)buf, sizeof(buf), 0, 0, 0);
+                hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+                if (nr > 0) {
+                    content_ok = 1;
+                    chash = hb_fnv1a_64_bytes(0xcbf29ce484222325ULL, buf, (size_t)nr);
+                }
+            }
+        }
+        len = hb_sb_appendf(out, out_cap, len,
+                            "%s{\"p\":\"%s\",\"acc\":%d,\"sz\":%llu,\"ino\":%llu,\"mt\":%lld,\"cok\":%d,\"ch\":\"%016llx\"}",
+                            i ? "," : "", f, acc, (unsigned long long)sz, (unsigned long long)ino,
+                            (long long)mt, content_ok, (unsigned long long)chash);
+    }
+    len = hb_sb_appendf(out, out_cap, len, "]}");
+}
+
+/* ============================================================================
+ * [TSY-T2] AppZygote Cgroup v2 Live Process (st_nlink >= 3) vs getpriority(-ESRCH)
+ * Sweeps user_id*100000 + [10000..10999] with 2-pass anti-race verification!
+ * ============================================================================ */
+static void probe_az_cgroup_prio_split(
+    int my_uid,
+    int *out_avail,
+    char *out_base, size_t base_cap,
+    int *out_active_uids,
+    int *out_split_hits,
+    char *out_split_list, size_t list_cap
+) {
+    *out_avail = 0;
+    *out_active_uids = 0;
+    *out_split_hits = 0;
+    out_base[0] = '\0';
+    out_split_list[0] = '\0';
+
+    static const char *const k_bases[] = { "/sys/fs/cgroup/apps", "/sys/fs/cgroup" };
+    const char *base = NULL;
+    for (size_t i = 0; i < 2; i++) {
+        struct stat st;
+        if (lstat(k_bases[i], &st) == 0 && S_ISDIR(st.st_mode)) {
+            char probe_self[96];
+            snprintf(probe_self, sizeof(probe_self), "%s/uid_%d", k_bases[i], my_uid);
+            if (lstat(probe_self, &st) == 0 || errno == ENOENT) {
+                base = k_bases[i];
+                break;
+            }
+        }
+    }
+    if (!base) return;
+
+    *out_avail = 1;
+    snprintf(out_base, base_cap, "%s", base);
+    long user_id = (long)my_uid / 100000L;
+    long u_start = user_id * 100000L + 10000L;
+    long u_end   = u_start + 999L;
+    size_t ll = 0;
+
+    for (long u = u_start; u <= u_end; u++) {
+        char p[96];
+        snprintf(p, sizeof(p), "%s/uid_%ld", base, u);
+        struct stat st1;
+        if (lstat(p, &st1) != 0 || !S_ISDIR(st1.st_mode) || st1.st_nlink < 3) continue;
+        (*out_active_uids)++;
+
+        long gp1 = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
+        if (gp1 == -ESRCH) {
+            /* 2nd-pass anti-race confirmation: eliminate transient process exit between syscalls */
+            struct stat st2;
+            long gp2 = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
+            if (gp2 == -ESRCH && lstat(p, &st2) == 0 && S_ISDIR(st2.st_mode) && st2.st_nlink >= 3) {
+                (*out_split_hits)++;
+                if (*out_split_hits <= 8) {
+                    ll = hb_sb_appendf(out_split_list, list_cap, ll, "%s%ld(nl=%lu)",
+                                       *out_split_hits > 1 ? "," : "", u, (unsigned long)st2.st_nlink);
+                }
+            }
+        }
+    }
+}
+
+/* ============================================================================
+ * [TSY-T1] Isolated-Process /data/misc/profiles/{cur,ref} <-> /data/user{,_de}
+ * Runs in ProbeIsolatedService (u:r:isolated_app forked from AppZygote, inheriting
+ * Tosya app tag yet WITHOUT Zygote's appDataIsolation tmpfs mounts over profiles!).
+ * ============================================================================ */
+static void probe_iso_tosya_profile_split(
+    int iso_uid,
+    const char *mibuf,
+    int *out_avail,
+    int *out_cur_tmpfs,
+    int *out_checked,
+    int *out_profile_present,
+    int *out_split_hits,
+    int *out_prio_hidden,
+    char *out_hits, size_t hits_cap
+) {
+    *out_avail = 0;
+    *out_cur_tmpfs = 0;
+    *out_checked = 0;
+    *out_profile_present = 0;
+    *out_split_hits = 0;
+    *out_prio_hidden = 0;
+    out_hits[0] = '\0';
+
+    if (mountinfo_has_mountpoint(mibuf, "/data/misc/profiles/cur") ||
+        mountinfo_has_mountpoint(mibuf, "/data/user")) {
+        *out_cur_tmpfs = 1;
+        return;
+    }
+
+    long user_id = (long)iso_uid / 100000L;
+    uid_t app_lo = (uid_t)(user_id * 100000L + 10000L);
+    uid_t app_hi = (uid_t)(user_id * 100000L + 20000L);
+
+    /* Self/reserved anchor calibration (never hidden by HMA/HMA-OSS/Tosya) */
+    char self_pkg[128] = "com.scdetector.app";
+    char *cmdbuf = NULL;
+    size_t cmdlen = 0;
+    if (hb_raw_read_file("/proc/self/cmdline", &cmdbuf, &cmdlen, NULL) == 0 && cmdbuf && cmdbuf[0]) {
+        char *colon = strchr(cmdbuf, ':');
+        if (colon) *colon = '\0';
+        if (strchr(cmdbuf, '.') != NULL) snprintf(self_pkg, sizeof(self_pkg), "%s", cmdbuf);
+        free(cmdbuf);
+    }
+
+    static const char *const k_anchors[] = {
+        NULL, /* slot 0 filled with self_pkg */
+        "com.android.providers.media.module",
+        "com.google.android.providers.media.module",
+        "com.android.systemui"
+    };
+    int anchor_ok = 0;
+    for (size_t i = 0; i < 4; i++) {
+        const char *ap = (i == 0) ? self_pkg : k_anchors[i];
+        char ac[200], ar[200], au[200], ad[200];
+        snprintf(ac, sizeof(ac), "/data/misc/profiles/cur/%ld/%s", user_id, ap);
+        snprintf(ar, sizeof(ar), "/data/misc/profiles/ref/%s", ap);
+        snprintf(au, sizeof(au), "/data/user/%ld/%s", user_id, ap);
+        snprintf(ad, sizeof(ad), "/data/user_de/%ld/%s", user_id, ap);
+        struct stat stc, str;
+        if (lstat(ac, &stc) == 0 && S_ISDIR(stc.st_mode) &&
+            lstat(ar, &str) == 0 && S_ISDIR(str.st_mode) &&
+            hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)au, F_OK, 0, 0, 0) == 0 &&
+            hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)ad, F_OK, 0, 0, 0) == 0) {
+            anchor_ok = 1;
+            break;
+        }
+    }
+    char negp[200];
+    snprintf(negp, sizeof(negp), "/data/misc/profiles/cur/%ld/com._hb_no_pkg_98765", user_id);
+    struct stat st_neg;
+    int neg_ok = (lstat(negp, &st_neg) < 0 && errno == ENOENT);
+    if (!anchor_ok || !neg_ok) return;
+
+    *out_avail = 1;
+
+    static const char *const k_pkgs[] = {
+        /* Blacklist-mode targets */
+        "org.frknkrc44.hma_oss", "com.tsng.hidemyapplist", "com.tsng.hidemyapplist.debug",
+        "com.sukisu.nova", "com.sukisu.ultra", "com.rifsxd.ksunext", "me.weishu.kernelsu",
+        "me.bmax.apatch", "com.topjohnwu.magisk", "io.github.huskydg.magisk", "io.github.vvb2060.magisk",
+        "org.lsposed.manager", "io.github.lsposed.manager",
+        "com.omarea.vtools", "bin.mt.plus", "bin.mt.plus.canary", "flar2.devcheck",
+        "io.github.qwq233.keyattestation", "io.github.vvb2060.keyattestation", "io.github.vvb2060.mahoshojo",
+        "com.reveny.nativecheck", "icu.nullptr.nativetest", "io.github.a13e300.fusefixer",
+        "com.cooler.control", "com.op.lspdoze", "cn.myflv.noactive",
+        "com.termux", "moe.shizuku.privileged.api", "com.chelpus.lackypatch",
+        /* Whitelist-mode anchors */
+        "com.android.chrome", "com.google.android.gms", "com.android.vending",
+        "com.android.settings", "com.android.phone", "com.android.contacts",
+        "com.android.deskclock", "com.android.calendar", "com.android.camera",
+        "com.android.camera2", "com.android.gallery3d", "com.android.mms",
+        "com.android.documentsui", "com.android.nfc", "com.android.bluetooth",
+        "com.google.android.gsf", "com.google.android.youtube", "com.google.android.apps.photos",
+        "com.tencent.mm", "com.eg.android.AlipayGphone", "com.taobao.taobao",
+        "com.coloros.filemanager", "com.coloros.gallery3d", "com.miui.gallery",
+        "com.miui.home", "com.sec.android.app.launcher"
+    };
+
+    size_t hl = 0;
+    for (size_t i = 0; i < sizeof(k_pkgs) / sizeof(k_pkgs[0]); i++) {
+        const char *pkg = k_pkgs[i];
+        if (strcmp(pkg, self_pkg) == 0) continue;
+        (*out_checked)++;
+
+        char pc[200], pr[200], pu[200], pd[200];
+        snprintf(pc, sizeof(pc), "/data/misc/profiles/cur/%ld/%s", user_id, pkg);
+        snprintf(pr, sizeof(pr), "/data/misc/profiles/ref/%s", pkg);
+        struct stat stc, str;
+        if (lstat(pc, &stc) != 0 || !S_ISDIR(stc.st_mode)) continue;
+        if (stc.st_uid < app_lo || stc.st_uid >= app_hi) continue;
+        if (lstat(pr, &str) != 0 || !S_ISDIR(str.st_mode)) continue;
+        (*out_profile_present)++;
+
+        snprintf(pu, sizeof(pu), "/data/user/%ld/%s", user_id, pkg);
+        snprintf(pd, sizeof(pd), "/data/user_de/%ld/%s", user_id, pkg);
+        long ru = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)pu, F_OK, 0, 0, 0);
+        long rd = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)pd, F_OK, 0, 0, 0);
+        if (ru == -ENOENT && rd == -ENOENT) {
+            (*out_split_hits)++;
+            long gp = hb_raw_syscall6(__NR_getpriority, PRIO_USER, (long)stc.st_uid, 0, 0, 0, 0);
+            if (gp == -ESRCH) (*out_prio_hidden)++;
+            if (*out_split_hits <= 8) {
+                hl = hb_sb_appendf(out_hits, hits_cap, hl, "%s%s(uid=%u,prio=%ld)",
+                                   *out_split_hits > 1 ? ", " : "", pkg, (unsigned)stc.st_uid, gp);
+            }
+        }
+    }
+}
+
+char *hb_run_main_ro_scope_fp_json_alloc(void) {
+    char *mibuf = NULL;
+    hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL);
+    char *out = (char *)malloc(4096);
+    if (out) {
+        hb_collect_ro_scope_fp_json(mibuf, out, 4096);
+    }
+    free(mibuf);
+    return out;
+}
+
 struct az_se_status_t {
     uint32_t version;
     uint32_t sequence;
@@ -797,26 +1125,34 @@ char *hb_run_appzygote_probe_json_alloc(void) {
         hb_raw_syscall6(__NR_close, sfd, 0, 0, 0, 0, 0);
     }
 
-    /* 3. Mountinfo summary + J4 lightweight C1/C4 inside AppZygote (90xxx) */
+    /* 3. Mountinfo summary + J4 lightweight C1/C4 + KSM-T6 RO scope fp + TSY-T2 cgroup/prio inside AppZygote */
     char *mibuf = NULL;
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
     int az_erofs_anom = 0, az_rename_anom = 0;
+    char ro_scope_json[3584] = "{}";
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         probe_light_erofs_and_rename(mibuf, &az_erofs_anom, &az_rename_anom);
+        hb_collect_ro_scope_fp_json(mibuf, ro_scope_json, sizeof(ro_scope_json));
         free(mibuf);
     }
 
-    char esc_se_ctx[256], esc_fdlink[320], esc_vmflags[192];
+    int cg_avail = 0, cg_active_uids = 0, cg_split_hits = 0;
+    char cg_base[64] = "", cg_split_list[256] = "";
+    probe_az_cgroup_prio_split(uid, &cg_avail, cg_base, sizeof(cg_base),
+                               &cg_active_uids, &cg_split_hits, cg_split_list, sizeof(cg_split_list));
+
+    char esc_se_ctx[256], esc_fdlink[320], esc_vmflags[192], esc_cg_list[384];
     hb_json_escape_str(se_ctx, esc_se_ctx, sizeof(esc_se_ctx));
     hb_json_escape_str(st_fdlink, esc_fdlink, sizeof(esc_fdlink));
     hb_json_escape_str(st_vmflags, esc_vmflags, sizeof(esc_vmflags));
+    hb_json_escape_str(cg_split_list, esc_cg_list, sizeof(esc_cg_list));
 
     uint64_t dur = hb_monotonic_us() - t0;
-    char *out = (char *)malloc(8192);
+    char *out = (char *)malloc(16384);
     if (out) {
-        snprintf(out, 8192,
+        snprintf(out, 16384,
             "{"
             "\"role\":\"app_zygote\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
             "\"cls\":{\"proc\":%d,\"proc2\":%d,\"cap\":%d,\"file\":%d},"
@@ -837,7 +1173,9 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             "\"mmOffErr\":%d,\"mm2PgErr\":%d,\"mmRwErr\":%d,\"mprotErr\":%d,"
             "\"vmFlagsOk\":%d,\"vmFlags\":\"%s\","
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
-            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
+            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d,"
+            "\"cgPrioSplit\":{\"avail\":%s,\"base\":\"%s\",\"activeUids\":%d,\"splitHits\":%d,\"splitList\":\"%s\"},"
+            "\"roScope\":%s"
             "}",
             pid, uid, esc_se_ctx, (unsigned long long)dur,
             cls_proc, cls_proc2, cls_cap, cls_file,
@@ -858,7 +1196,9 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             st_mm_off_err, st_mm_2pg_err, st_mm_rw_err, st_mprot_err,
             st_vmflags_ok, esc_vmflags,
             mi_lines, ro_lines, ro_hash,
-            dbg_cnt, az_erofs_anom, az_rename_anom);
+            dbg_cnt, az_erofs_anom, az_rename_anom,
+            cg_avail ? "true" : "false", cg_base, cg_active_uids, cg_split_hits, esc_cg_list,
+            ro_scope_json);
     }
     return out;
 }
@@ -880,26 +1220,39 @@ char *hb_run_isolated_view_json_alloc(void) {
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
     int erofs_anom = 0, rename_anom = 0;
+    char ro_scope_json[3584] = "{}";
+    int ps_avail = 0, ps_tmpfs = 0, ps_checked = 0, ps_present = 0, ps_hits = 0, ps_prio = 0;
+    char ps_hit_list[320] = "";
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         probe_light_erofs_and_rename(mibuf, &erofs_anom, &rename_anom);
+        hb_collect_ro_scope_fp_json(mibuf, ro_scope_json, sizeof(ro_scope_json));
+        probe_iso_tosya_profile_split(uid, mibuf, &ps_avail, &ps_tmpfs, &ps_checked,
+                                      &ps_present, &ps_hits, &ps_prio, ps_hit_list, sizeof(ps_hit_list));
         free(mibuf);
     }
 
-    char esc_se_ctx[256];
+    char esc_se_ctx[256], esc_ps_hits[512];
     hb_json_escape_str(se_ctx, esc_se_ctx, sizeof(esc_se_ctx));
+    hb_json_escape_str(ps_hit_list, esc_ps_hits, sizeof(esc_ps_hits));
 
     uint64_t dur = hb_monotonic_us() - t0;
-    char *out = (char *)malloc(1024);
+    char *out = (char *)malloc(8192);
     if (out) {
-        snprintf(out, 1024,
+        snprintf(out, 8192,
             "{"
             "\"role\":\"isolated_app\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
-            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
+            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d,"
+            "\"profileSplit\":{\"avail\":%s,\"curTmpfs\":%d,\"checked\":%d,\"profilePresent\":%d,"
+            "\"splitHits\":%d,\"prioHiddenHits\":%d,\"hits\":\"%s\"},"
+            "\"roScope\":%s"
             "}",
             pid, uid, esc_se_ctx, (unsigned long long)dur,
-            mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom, rename_anom);
+            mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom, rename_anom,
+            ps_avail ? "true" : "false", ps_tmpfs, ps_checked, ps_present,
+            ps_hits, ps_prio, esc_ps_hits,
+            ro_scope_json);
     }
     return out;
 }

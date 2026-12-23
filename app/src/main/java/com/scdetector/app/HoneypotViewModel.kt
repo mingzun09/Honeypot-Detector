@@ -97,7 +97,7 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val attCodes = setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9")
         val hmaCodes = setOf("B6A", "B7", "B8")
         val artCodes = setOf("B8A")
-        val batch2Codes = setOf("B2", "B9", "D1", "D2")
+        val batch2Codes = setOf("B2", "B9", "B13", "D1", "D2")
 
         val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in batch2Codes }
         val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in attCodes }
@@ -174,16 +174,18 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         }
         val d1d2Deferred = async(Dispatchers.IO) {
             val runD1D2 = when {
-                isBatch2Single -> "D1" in probeTokens || "D2" in probeTokens || "B9" in probeTokens
+                isBatch2Single -> "D1" in probeTokens || "D2" in probeTokens || "B9" in probeTokens || "B13" in probeTokens
                 isSingleNative || isAttSingle || isHmaSingle || isArtSingle -> false
                 else -> true
             }
             if (runD1D2) {
+                val mainRoScopeJson = runCatching { ProbeBridge.nativeRunMainRoScopeFp() }.getOrDefault("{}")
                 Batch2IsolatedRunner.run(
                     context = appCtx,
                     mainMountinfoLines = mainMiLines,
                     mainRoMountLines = mainRoLines,
                     mainRoMountHash = mainRoHash,
+                    mainRoScopeJson = mainRoScopeJson,
                     runB2 = false,
                     runD1D2 = true,
                 )

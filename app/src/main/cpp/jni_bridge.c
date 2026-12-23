@@ -105,6 +105,15 @@ Java_com_scdetector_app_ProbeBridge_nativeRunIsolatedViewProbe(JNIEnv *env, jobj
 }
 
 JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeRunMainRoScopeFp(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char *json = hb_run_main_ro_scope_fp_json_alloc();
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{}");
+    free(json);
+    return res;
+}
+
+JNIEXPORT jstring JNICALL
 Java_com_scdetector_app_ProbeBridge_nativeRunKeystoreBinderProbe(JNIEnv *env, jobject thiz) {
     (void)thiz;
     char *json = hb_run_keystore_binder_json_alloc();

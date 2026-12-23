@@ -41,17 +41,19 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_B5,  "B5",  "zygisk_elf_got_text", "zygisk_elf", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b5_elf_got_text_env },
 
     /* Phase 1: Consolidated bounded RO VFS walk consumers */
-    { HB_P_C1,  "C1",  "ksu_erofs_statx",     "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c1_erofs_statx },
-    { HB_P_C3,  "C3",  "ksu_erofs_dirent",    "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c3_erofs_dirent },
-    { HB_P_C5,  "C5",  "ksu_mount_topo",      "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c5_mount_matrix },
-    { HB_P_C7,  "C7",  "ksu_fdinfo_oracle",   "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c7_fdinfo_oracle },
+    { HB_P_C1,  "C1",  "ksu_erofs_statx",       "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c1_erofs_statx },
+    { HB_P_C3,  "C3",  "ksu_erofs_dirent",      "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c3_erofs_dirent },
+    { HB_P_C5,  "C5",  "ksu_mount_topo",        "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c5_mount_matrix },
+    { HB_P_C7,  "C7",  "ksu_fdinfo_oracle",     "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c7_fdinfo_oracle },
+    { HB_P_C8,  "C8",  "kasumi_dir_lseek",      "ksu_vfs",    1, HB_ISO_IN_PROC, DEP_SNAP,                hb_probe_c8_kasumi_dir_lseek },
 
     /* Phase 3: Segmented low/medium side-effect active checks */
-    { HB_P_C2,  "C2",  "ksu_vfs_mmap_w_ok",   "ksu_vfs",    3, HB_ISO_FORK,    DEP_SNAP | DEP_VFS_WALK, hb_probe_c2_vfs_mmap_w_ok },
-    { HB_P_C4,  "C4",  "ksu_renameat2_tmpfs", "ksu_vfs",    3, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c4_renameat2_tmpfs },
-    { HB_P_B6,  "B6",  "ksu_priority_inline", "ksu_abi",    3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b6_priority_inline },
-    { HB_P_B11, "B11", "lsp_dex2oat_oracle",  "zygisk_mem", 3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b11_lsp_dex2oat_oracle },
-    { HB_P_D2S, "D2S", "ksu_selinux",         "ksu_abi",    3, HB_ISO_IN_PROC, DEP_SNAP,                hb_probe_d2s_selinux_active },
+    { HB_P_C2,  "C2",  "ksu_vfs_mmap_w_ok",     "ksu_vfs",    3, HB_ISO_FORK,    DEP_SNAP | DEP_VFS_WALK, hb_probe_c2_vfs_mmap_w_ok },
+    { HB_P_C4,  "C4",  "ksu_renameat2_tmpfs",   "ksu_vfs",    3, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c4_renameat2_tmpfs },
+    { HB_P_C9,  "C9",  "kasumi_inotify_fdinfo", "ksu_vfs",    3, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c9_kasumi_inotify_fdinfo },
+    { HB_P_B6,  "B6",  "ksu_priority_inline",   "ksu_abi",    3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b6_priority_inline },
+    { HB_P_B11, "B11", "lsp_dex2oat_oracle",    "zygisk_mem", 3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b11_lsp_dex2oat_oracle },
+    { HB_P_D2S, "D2S", "ksu_selinux",           "ksu_abi",    3, HB_ISO_IN_PROC, DEP_SNAP,                hb_probe_d2s_selinux_active },
 
     /* Phase 4: Segmented high side-effect disposable fork() children */
     { HB_P_D4,  "D4",  "ksu_kernel_anchor",   "ksu_abi",    4, HB_ISO_FORK,    DEP_SNAP,                hb_probe_d4_kernel_anchor },

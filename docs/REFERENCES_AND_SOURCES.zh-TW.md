@@ -15,7 +15,7 @@
    - 來源：`platform/bionic`、`platform/system/security/keystore2`、`platform/system/keymint`、`platform/system/sepolicy`、`platform/system/core/init`
    - 借鏡內容：`atexit.cpp` 24B 條目佈局與 `g_pg / 24` 重壓實閾值、`LinkerBlockAllocator`、`/dev/__properties__/property_info` 二進位結構與 `prop_info::serial` 位域、`SECCOMP_ALLOWLIST` 邊界、`private/app_zygote.te` 與 Stable AIDL 元事務編碼（`0x00ffffff` / `0x00fffffe`）。
 3. **Linux Kernel 5.10–6.18+（含 Android GKI）子系統原始碼**
-   - 借鏡內容：`fs/erofs/{inode,dir}.c`、`fs/stat.c`（`STATX_ATTR_MOUNT_ROOT = 0x2000` 與 Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`）、`fs/f2fs/file.c`、`fs/namei.c`（`do_renameat2` `-EXDEV` 先於 `-EROFS`）、`fs/exec.c`、`fs/proc/task_mmu.c`、`security/selinux/{selinuxfs,status}.c` 與 `mm/shmem.c`。
+   - 借鏡內容：`fs/erofs/{inode,dir}.c`、`fs/stat.c`（`STATX_ATTR_MOUNT_ROOT = 0x2000` 與 Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`）、`fs/f2fs/file.c`、`fs/namei.c`（`do_renameat2` `-EXDEV` 先於 `-EROFS`）、`fs/exec.c`、`fs/proc/task_mmu.c`、`fs/notify/{fdinfo,inotify/inotify_user}.c`（`sdev = (major << 20) | minor` 與 `fhandle-bytes`）、`kernel/cgroup/cgroup.c`、`security/selinux/{selinuxfs,status}.c` 與 `mm/shmem.c`。
 
 ---
 
@@ -35,11 +35,12 @@
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 雙模式、`PURPOSE_ATTEST_KEY`、RKP / StrongBox 與 `ReAttest` |
 | **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` `injector` 合成載體、獨立 `keymint` 行程、StrongBox 遮罩、`ta_operation_delay_ms` 與 `local_rkp` |
 | **遠端 `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（及 `aerath-stuff/fgetpriority`） | `system_server` 過濾邊界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation 與 `find_user()` 攔截 |
+| **內核 UID / 路徑隱藏** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | 內核態 `getpriority` / `find_user`、`stat` / `openat` / `getdents64` 隱藏與 `cgroupfs` / ART Profile 跨平面邊界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、自訂 Linker、匿名映射、`Atexit::scrubFingerprint()`、中性 `memfd` 與 `CleanNs` |
 | **Zygisk / Bionic Linker** | [Rouyashiki/YukiZygisk](https://github.com/Rouyashiki/YukiZygisk) | 內核級 `execve`/`AT_ENTRY` 入口、`YukiLinker`、`YukiPLT` 與子行程 `.text` 重映射 |
 | **VFS / 元模組** | [maxsteeel/nomount](https://github.com/maxsteeel/nomount) | 宿主 Superblock 虛擬 inode、`statx` 透傳、Direct Backing Fast Path 與目錄游標 |
 | **VFS / 元模組** | [Hybrid-Mount/meta-hybrid_mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) | OverlayFS + Magic Mount + VFS（`hm1` 游標）三後端混合路由與 `extra_mount` |
-| **VFS / 元模組** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) | `overlay` / `magic` / `kasumi` 三後端、VFS `mmap` 與 `mnt_id` 邊界 |
+| **VFS / 元模組** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) & [Rouyashiki/Kasumi](https://github.com/Rouyashiki/Kasumi) | `overlay` / `magic` / `kasumi` (API 19) 三後端、`kasumi_fop_override` `llseek`/`d_off`、`KASUMI_MAGIC_POS`、合成 `ino`、`SPOOF`/`TARGET` 與 `inotify` `fdinfo` |
 | **VFS / 元模組** | [Tools-cx-app/meta-magic_mount-rs](https://github.com/Tools-cx-app/meta-magic_mount-rs) | 單檔 bind-mount、`tmpfs` 骨架目錄、重建符號連結與 `try_umount` |
 | **內核 Root 底座** | [tiann/KernelSU](https://github.com/tiann/KernelSU) | `sepolicy` 注入、`late-load`、`selinux_hide`（`backup_sepolicy` / `fake_status`）、`soft_reboot.rs`、`try_umount`、`resetprop` 與 `app_zygote` |
 | **內核 Root 底座** | [SukiSU-Nova/SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) | `mount_hide`、`selinux_hide`、`fake_status`、`cpu_spoof`、`version_spoof` 與 LKM 特性 |

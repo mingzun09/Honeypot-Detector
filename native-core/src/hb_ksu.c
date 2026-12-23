@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -44,45 +45,47 @@ void hb_probe_c1_erofs_statx(hb_ctx_t *ctx) {
     hb_native_report_t *rep = ctx->rep;
 
     int hits = w->c1_attr_mask_hits + w->c1_no_immutable_hits +
-               w->c1_btime_hits + w->c1_ctime_live_hits + w->c1_legacy_erofs_hits;
+               w->c1_btime_hits + w->c1_ctime_live_hits + w->c1_legacy_erofs_hits +
+               w->c1_kasumi_ino_hits + w->c1_vdir_xattr_hits;
 
-    char raw[512] = "";
+    char raw[576] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"erofsFiles\":%d,\"ext4Files\":%d,\"attrMaskHits\":%d,"
-                 "\"noImmutableHits\":%d,\"btimeHits\":%d,\"ctimeLiveHits\":%d,\"legacyHits\":%d}",
+                 "\"noImmutableHits\":%d,\"btimeHits\":%d,\"ctimeLiveHits\":%d,"
+                 "\"legacyHits\":%d,\"kasumiInoHits\":%d,\"vdirXattrHits\":%d}",
                  w->erofs_files, w->ext4_files, w->c1_attr_mask_hits,
                  w->c1_no_immutable_hits, w->c1_btime_hits, w->c1_ctime_live_hits,
-                 w->c1_legacy_erofs_hits);
+                 w->c1_legacy_erofs_hits, w->c1_kasumi_ino_hits, w->c1_vdir_xattr_hits);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (w->erofs_files == 0) {
-        hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
-                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
-                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
-                          "No pure EROFS RO files scanned (device uses EXT4 or restricted)",
-                          "EROFS-only rules skipped to guarantee 0 FP on EXT4 partitions",
-                          raw[0] ? raw : NULL);
-    } else if (hits > 0) {
+    if (hits > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "EROFS VFS redirection detected: mask=%d no_immut=%d btime=%d ctime=%d legacy=%d (%d EROFS files)",
+                 "EROFS/Kasumi VFS break: mask=%d no_immut=%d btime=%d ctime=%d ksm_ino=%d vdir_xa=%d (%d EROFS)",
                  w->c1_attr_mask_hits, w->c1_no_immutable_hits, w->c1_btime_hits,
-                 w->c1_ctime_live_hits, w->c1_legacy_erofs_hits, w->erofs_files);
+                 w->c1_ctime_live_hits, w->c1_kasumi_ino_hits, w->c1_vdir_xattr_hits, w->erofs_files);
         hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
                           "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, w->c1_first_ev, raw[0] ? raw : NULL);
+    } else if (w->erofs_files == 0) {
+        hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
+                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "No pure EROFS RO files scanned (device uses EXT4; 0 Kasumi 0xC0000000 inodes)",
+                          "EROFS-only rules skipped to guarantee 0 FP on EXT4 partitions",
+                          raw[0] ? raw : NULL);
     } else {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "All %d pure EROFS files preserve 0x14 fs-attr-mask, IMMUTABLE, !BTIME & static ctime",
+                 "All %d pure EROFS files preserve 0x14 fs-attr-mask, IMMUTABLE, !BTIME & physical nid bounds",
                  w->erofs_files);
         hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
                           "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
-                          "verified (stx_attributes_mask & 0x100874)==0x14 + IMMUTABLE + !BTIME",
+                          "verified (stx_attributes_mask & 0x100874)==0x14 + IMMUTABLE + !BTIME + ino<0xC0000000",
                           raw[0] ? raw : NULL);
     }
 }
@@ -375,6 +378,49 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
         }
     }
 
+    /* 2b. KSM-T5: Zygote-inherited zero-dirty RO VMA first-4KB <-> reopened disk pread64 content check.
+     * Pierces Kasumi SPOOF + maps_rules (Zygote uid=0 is always VIEW; child SPOOF reopens stock EROFS). */
+    int vma_content_checked = 0, vma_content_split = 0;
+    size_t c6_pg = snap->page_size ? snap->page_size : 4096;
+    if (snap->smaps_ok) {
+        char last_cpath[256] = "";
+        for (int i = 0; i < snap->vma_count && vma_content_checked < 32; i++) {
+            const hb_vma_t *v = &snap->vmas[i];
+            if (v->path[0] != '/' || !v->r || v->w || v->offset != 0) continue;
+            if ((v->end - v->start) < c6_pg || (v->end - v->start) < 4096) continue;
+            if (v->private_dirty_kb != 0 || v->shared_dirty_kb != 0 || v->anon_kb != 0) continue;
+            if (strcmp(v->path, last_cpath) == 0) continue;
+            if (strstr(v->path, "(deleted)") != NULL) continue;
+            int is_ro_sys = (strncmp(v->path, "/system/", 8) == 0 || strncmp(v->path, "/vendor/", 8) == 0 ||
+                             strncmp(v->path, "/product/", 9) == 0 || strncmp(v->path, "/system_ext/", 12) == 0 ||
+                             strncmp(v->path, "/odm/", 5) == 0 || strncmp(v->path, "/my_", 4) == 0);
+            if (!is_ro_sys) continue;
+            const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, v->path);
+            if (cov && (cov->is_oem_legit_ovl || strstr(cov->fs_type, "overlay") != NULL)) continue;
+            unsigned char mc = 0;
+            if (mincore((void *)v->start, c6_pg, &mc) != 0 || !(mc & 1)) continue;
+
+            snprintf(last_cpath, sizeof(last_cpath), "%s", v->path);
+            uint8_t mem_pg[4096], disk_pg[4096];
+            if (hb_safe_copy_from_self((const void *)v->start, mem_pg, 4096) != 0) continue;
+            long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)v->path,
+                                       O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+            if (dfd < 0) continue;
+            long pr = hb_raw_syscall6(__NR_pread64, dfd, (long)(uintptr_t)disk_pg, 4096, 0, 0, 0);
+            hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            if (pr != 4096) continue;
+            vma_content_checked++;
+            if (memcmp(mem_pg, disk_pg, 4096) != 0) {
+                vma_content_split++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev),
+                             "Zygote zero-dirty VMA page 0 != reopened disk pread64 on %s (SPOOF/maps_spoof split!)",
+                             v->path);
+                }
+            }
+        }
+    }
+
     /* 3. /sys/fs/ext4/loop0..63 vs mountinfo diff (Tier 2 heuristic; 0 FP on APEX/OPEX)
      * Guard against SELinux blocking /sys/fs/ext4 directory traversal (where EVERY path returns EACCES!):
      * only treat EACCES as existence if a guaranteed-nonexistent sibling returns ENOENT. */
@@ -399,20 +445,23 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
         }
     }
 
-    char raw[512] = "";
+    char raw[576] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"nonStdDebugfs\":%d,\"procSysTmpfs\":%d,\"mapsGhostDev\":%d,"
+                 "\"vmaContentChecked\":%d,\"vmaContentSplit\":%d,"
                  "\"cleanNsAnomaly\":%d,\"extraExt4Loops\":%d}",
-                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev, clean_ns_anomaly, extra_ext4_loops);
+                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev,
+                 vma_content_checked, vma_content_split,
+                 clean_ns_anomaly, extra_ext4_loops);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (nonstd_debugfs > 0 || proc_sys_tmpfs > 0 || maps_ghost_dev > 0) {
+    if (nonstd_debugfs > 0 || proc_sys_tmpfs > 0 || maps_ghost_dev > 0 || vma_content_split > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Persistent global residue: nonstd_debugfs=%d proc/sys_tmpfs=%d maps_ghost=%d",
-                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev);
+                 "Persistent global residue: nonstd_debugfs=%d proc/sys_tmpfs=%d maps_ghost=%d vma_split=%d",
+                 nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev, vma_content_split);
         hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
                           "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
                           1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
@@ -428,11 +477,14 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
                           sum, ev[0] ? ev : "unlisted /sys/fs/ext4/loop* node(s)",
                           raw[0] ? raw : NULL);
     } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "No debugfs, /proc|/sys tmpfs masks, maps ghost, or Zygote zero-dirty VMA splits (%d VMAs verified)",
+                 vma_content_checked);
         hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
                           "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
-                          "No non-standard debugfs, /proc|/sys tmpfs masks, or Zygote maps splits",
-                          "root propagation intact & all active ext4 loops accounted for",
+                          sum, "root propagation, ext4 loops & Zygote zero-dirty page-0 pread64 intact",
                           raw[0] ? raw : NULL);
     }
 }
@@ -482,6 +534,380 @@ void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx) {
                           "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "verified /proc/self/fdinfo mnt_id & ino == statx == fstatfs(O_PATH)",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C8] KSM-T1: Kasumi SPOOF-Piercing Directory lseek(SEEK_END/12) + Linear d_off Oracle
+ * Pierces KASUMI_POLICY_SCOPE_SPOOF unconditionally (kasumi_fop_override.c:568,756 &
+ * kasumi_dir_view.c:366,444,790-837) — fires even under KSU umount / APatch exclude!
+ * ============================================================================ */
+void hb_probe_c8_kasumi_dir_lseek(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+
+    static const char *const k_dirs[] = {
+        "/", "/system", "/system/bin", "/system/etc", "/system/etc/security",
+        "/system/etc/security/cacerts", "/system/etc/selinux", "/system/framework",
+        "/system/lib64", "/system/fonts", "/system/app", "/system/priv-app",
+        "/vendor", "/vendor/bin", "/vendor/etc", "/vendor/lib64", "/vendor/etc/vintf",
+        "/product", "/product/etc", "/product/overlay", "/product/priv-app",
+        "/system_ext", "/system_ext/etc", "/odm/etc"
+    };
+
+    int dirs_checked = 0, a1_seek_end_hits = 0, a2_seek12_einval_hits = 0, a3_linear_doff_hits = 0;
+    char ev[350] = "";
+
+    for (size_t i = 0; i < sizeof(k_dirs) / sizeof(k_dirs[0]); i++) {
+        const char *dir = k_dirs[i];
+        const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, dir);
+        if (cov && (strcmp(cov->fs_type, "tmpfs") == 0 ||
+                    strcmp(cov->fs_type, "proc") == 0 ||
+                    strcmp(cov->fs_type, "sysfs") == 0)) {
+            continue;
+        }
+
+        long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)dir,
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+        if (dfd < 0) continue;
+
+        struct statfs sfs;
+        struct stat st;
+        if (fstatfs((int)dfd, &sfs) != 0 || fstat((int)dfd, &st) != 0 ||
+            (unsigned long)sfs.f_type == TMPFS_MAGIC) {
+            hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
+            continue;
+        }
+
+        dirs_checked++;
+        int is_oem_ovl = (cov && (cov->is_oem_legit_ovl || strstr(cov->fs_type, "overlay") != NULL));
+        int is_erofs = ((unsigned long)sfs.f_type == EROFS_SUPER_MAGIC_V1);
+        int is_ext4  = ((unsigned long)sfs.f_type == EXT4_SUPER_MAGIC);
+        int is_f2fs  = ((unsigned long)sfs.f_type == F2FS_SUPER_MAGIC);
+
+        /* A1 (All RO FS): 3 consecutive lseek(fd, 0, SEEK_END) MUST be idempotent.
+         * Kasumi kasumi_dir_view_llseek allocates next_cookie++ on every non-SEEK_SET -> 1, 2, 3! */
+        long r1 = hb_raw_syscall6(__NR_lseek, dfd, 0, SEEK_END, 0, 0, 0);
+        long r2 = hb_raw_syscall6(__NR_lseek, dfd, 0, SEEK_END, 0, 0, 0);
+        long r3 = hb_raw_syscall6(__NR_lseek, dfd, 0, SEEK_END, 0, 0, 0);
+        if (r1 > 0 && r2 == r1 + 1 && r3 == r2 + 1) {
+            a1_seek_end_hits++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev),
+                         "%s: lseek(0,SEEK_END) non-idempotent %ld->%ld->%ld (Kasumi dir_view cookie!)",
+                         dir, r1, r2, r3);
+            }
+        }
+
+        /* A2 (Pure EROFS/EXT4/F2FS, st_size>=24): Fresh dirfd lseek(12, SEEK_SET) MUST return 12,
+         * NOT -EINVAL (Kasumi kasumi_dir_cookie_find(state, 12)==NULL -> -EINVAL)! */
+        if (!is_oem_ovl && (is_erofs || is_ext4 || is_f2fs) && st.st_size >= 24) {
+            long dfd2 = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)dir,
+                                        O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+            if (dfd2 >= 0) {
+                long s12 = hb_raw_syscall6(__NR_lseek, dfd2, 12, SEEK_SET, 0, 0, 0);
+                hb_raw_syscall6(__NR_close, dfd2, 0, 0, 0, 0, 0);
+                if (s12 == -EINVAL) {
+                    a2_seek12_einval_hits++;
+                    if (ev[0] == '\0') {
+                        snprintf(ev, sizeof(ev),
+                                 "%s: fresh dirfd lseek(12,SEEK_SET)==-EINVAL (f_type=0x%lx sz=%lld)",
+                                 dir, (unsigned long)sfs.f_type, (long long)st.st_size);
+                    }
+                }
+            }
+        }
+
+        /* A3 (Strict EROFS/EXT4 ONLY — NEVER F2FS!): getdents64 d_off == 1, 2, 3, 4 monotonic +1 */
+        if (!is_oem_ovl && (is_erofs || is_ext4)) {
+            if (hb_raw_syscall6(__NR_lseek, dfd, 0, SEEK_SET, 0, 0, 0) == 0) {
+                char dbuf[4096];
+                long nr = hb_raw_syscall6(__NR_getdents64, dfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+                int64_t offs[6] = { 0 };
+                int cnt = 0;
+                for (long pos = 0; pos < nr && cnt < 6; ) {
+                    const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+                    if (de->d_reclen == 0 || pos + de->d_reclen > nr) break;
+                    pos += de->d_reclen;
+                    offs[cnt++] = de->d_off;
+                }
+                if (cnt >= 4 && offs[0] == 1 && offs[1] == 2 && offs[2] == 3 && offs[3] == 4) {
+                    a3_linear_doff_hits++;
+                    if (ev[0] == '\0') {
+                        snprintf(ev, sizeof(ev),
+                                 "%s: getdents64 linear +1 d_off=[%lld,%lld,%lld,%lld] on f_type=0x%lx",
+                                 dir, (long long)offs[0], (long long)offs[1],
+                                 (long long)offs[2], (long long)offs[3], (unsigned long)sfs.f_type);
+                    }
+                }
+            }
+        }
+
+        hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
+    }
+
+    int hits = a1_seek_end_hits + a2_seek12_einval_hits + a3_linear_doff_hits;
+    char raw[384] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"dirsChecked\":%d,\"seekEndHits\":%d,\"seek12EinvalHits\":%d,\"linearDoffHits\":%d}",
+                 dirs_checked, a1_seek_end_hits, a2_seek12_einval_hits, a3_linear_doff_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (dirs_checked == 0) {
+        hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
+                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "No readable RO system directories available for C8",
+                          "skipped cleanly", raw[0] ? raw : NULL);
+    } else if (hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "Kasumi dir_view shadow_fop detected (SPOOF-piercing!): seek_end=%d seek12=%d linear_doff=%d (%d dirs)",
+                 a1_seek_end_hits, a2_seek12_einval_hits, a3_linear_doff_hits, dirs_checked);
+        hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
+                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          1, 70, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d RO parent dirs preserve POSIX SEEK_END idempotency, lseek(12) & native d_off",
+                 dirs_checked);
+        hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
+                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "0 SEEK_END cookie drifts, 0 lseek(12)==-EINVAL, 0 linear +1 d_off sequences",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [C9] KSM-T4: Kasumi inotify_add_watch + /proc/self/fdinfo/<ifd> Oracle
+ * Detects backing /data sdev:ino projection (kasumi_notify_view.c:180-238),
+ * stripped fhandle-bytes (kasumi_vnode_handle.c:54-69), synthetic 0xC0000000 ino,
+ * and -EOPNOTSUPP on overridden virtual directories (both EROFS & EXT4!).
+ * ============================================================================ */
+static int probe_single_inotify_fdinfo(
+    const char *path,
+    uint64_t *out_ino,
+    uint32_t *out_sdev,
+    int *out_has_fhandle,
+    int *out_wd_err
+) {
+    *out_ino = 0;
+    *out_sdev = 0;
+    *out_has_fhandle = 0;
+    *out_wd_err = 0;
+
+    long ifd = hb_raw_syscall6(__NR_inotify_init1, IN_CLOEXEC, 0, 0, 0, 0, 0);
+    if (ifd < 0) {
+        *out_wd_err = (int)(-ifd);
+        return -1;
+    }
+    long wd = hb_raw_syscall6(__NR_inotify_add_watch, ifd, (long)(uintptr_t)path, IN_ATTRIB, 0, 0, 0);
+    if (wd < 0) {
+        *out_wd_err = (int)(-wd);
+        hb_raw_syscall6(__NR_close, ifd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+
+    char fdi_path[64], fdi_buf[1024];
+    snprintf(fdi_path, sizeof(fdi_path), "/proc/self/fdinfo/%ld", ifd);
+    long rfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)fdi_path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    int parsed = 0;
+    if (rfd >= 0) {
+        long nr = hb_raw_syscall6(__NR_read, rfd, (long)(uintptr_t)fdi_buf, sizeof(fdi_buf) - 1, 0, 0, 0);
+        hb_raw_syscall6(__NR_close, rfd, 0, 0, 0, 0, 0);
+        if (nr > 0) {
+            fdi_buf[nr] = '\0';
+            char *line = fdi_buf;
+            while (line && *line) {
+                char *nl = strchr(line, '\n');
+                if (nl) *nl = '\0';
+                if (strncmp(line, "inotify ", 8) == 0) {
+                    unsigned int wd_hex = 0, sdev_hex = 0;
+                    unsigned long long ino_hex = 0;
+                    if (sscanf(line, "inotify wd:%x ino:%llx sdev:%x", &wd_hex, &ino_hex, &sdev_hex) == 3) {
+                        *out_ino = (uint64_t)ino_hex;
+                        *out_sdev = (uint32_t)sdev_hex;
+                        *out_has_fhandle = (strstr(line, "fhandle-bytes:") != NULL) ? 1 : 0;
+                        parsed = 1;
+                    }
+                    break;
+                }
+                line = nl ? (nl + 1) : NULL;
+            }
+        }
+    }
+    hb_raw_syscall6(__NR_close, ifd, 0, 0, 0, 0, 0);
+    return parsed ? 0 : -2;
+}
+
+void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_vfs_walk_t *w = &ctx->vfs;
+    hb_native_report_t *rep = ctx->rep;
+
+    /* 1. Self-calibrate per-superblock fhandle-bytes baseline on clean system anchors */
+    static const char *const k_anchors[] = {
+        "/system/bin/app_process64", "/system/lib64/libc.so", "/system/etc",
+        "/vendor/etc", "/product/etc", "/system_ext/etc"
+    };
+    uint32_t base_sdev[8];
+    int base_has_fh[8];
+    int base_cnt = 0;
+
+    for (size_t i = 0; i < sizeof(k_anchors) / sizeof(k_anchors[0]) && base_cnt < 8; i++) {
+        const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, k_anchors[i]);
+        if (cov && (cov->is_oem_legit_ovl || strstr(cov->fs_type, "overlay") != NULL)) continue;
+        hb_statx_t stx;
+        if (hb_raw_statx(AT_FDCWD, k_anchors[i], AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &stx) != 0) continue;
+        uint32_t exp_sdev = (stx.stx_dev_major << 20) | stx.stx_dev_minor;
+        int seen = 0;
+        for (int b = 0; b < base_cnt; b++) if (base_sdev[b] == exp_sdev) { seen = 1; break; }
+        if (seen) continue;
+        uint64_t f_ino = 0;
+        uint32_t f_sdev = 0;
+        int f_fh = 0, werr = 0;
+        if (probe_single_inotify_fdinfo(k_anchors[i], &f_ino, &f_sdev, &f_fh, &werr) == 0 &&
+            f_sdev == exp_sdev && f_ino == stx.stx_ino) {
+            base_sdev[base_cnt] = exp_sdev;
+            base_has_fh[base_cnt] = f_fh;
+            base_cnt++;
+        }
+    }
+
+    /* 2. Build deduplicated probe list: Phase 1 candidates + high-value RO files & dirs */
+    char targets[32][256];
+    int tcnt = 0;
+    if (w->c1_sample_path[0] && tcnt < 32) {
+        snprintf(targets[tcnt++], sizeof(targets[0]), "%s", w->c1_sample_path);
+    }
+    for (int i = 0; i < w->c2_cand_count && tcnt < 32; i++) {
+        int dup = 0;
+        for (int k = 0; k < tcnt; k++) if (strcmp(targets[k], w->c2_candidates[i]) == 0) { dup = 1; break; }
+        if (!dup) snprintf(targets[tcnt++], sizeof(targets[0]), "%s", w->c2_candidates[i]);
+    }
+    static const char *const k_extra[] = {
+        "/system/bin/app_process64", "/system/lib64/libc.so", "/system/lib64/libart.so",
+        "/system/lib64/libandroid_runtime.so", "/system/framework/framework.jar",
+        "/system/fonts/Roboto-Regular.ttf", "/system/build.prop", "/vendor/build.prop",
+        "/system/etc", "/vendor/etc", "/product/etc", "/system/bin", "/system/lib64", "/odm/etc"
+    };
+    for (size_t i = 0; i < sizeof(k_extra) / sizeof(k_extra[0]) && tcnt < 32; i++) {
+        int dup = 0;
+        for (int k = 0; k < tcnt; k++) if (strcmp(targets[k], k_extra[i]) == 0) { dup = 1; break; }
+        if (!dup) snprintf(targets[tcnt++], sizeof(targets[0]), "%s", k_extra[i]);
+    }
+
+    int watched = 0, sdev_ino_split = 0, fhandle_missing = 0, ksm_ino_hits = 0, eopnotsupp_hits = 0;
+    char ev[350] = "";
+
+    for (int i = 0; i < tcnt; i++) {
+        const char *p = targets[i];
+        const hb_mnt_t *cov = hb_find_covering_mount(snap->mnts, snap->mnt_count, p);
+        if (!cov || !cov->is_ro || cov->is_oem_legit_ovl || strstr(cov->fs_type, "overlay") != NULL) continue;
+        if (strcmp(cov->fs_type, "erofs") != 0 && strcmp(cov->fs_type, "ext4") != 0) continue;
+
+        hb_statx_t stx;
+        struct statfs sfs;
+        if (hb_raw_statx(AT_FDCWD, p, AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &stx) != 0) continue;
+        if (statfs(p, &sfs) != 0) continue;
+        if ((unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1 && (unsigned long)sfs.f_type != EXT4_SUPER_MAGIC) continue;
+
+        uint32_t exp_sdev = (stx.stx_dev_major << 20) | stx.stx_dev_minor;
+        int sdev_has_fh_base = -1;
+        for (int b = 0; b < base_cnt; b++) {
+            if (base_sdev[b] == exp_sdev) { sdev_has_fh_base = base_has_fh[b]; break; }
+        }
+
+        uint64_t f_ino = 0;
+        uint32_t f_sdev = 0;
+        int f_fh = 0, werr = 0;
+        int rc = probe_single_inotify_fdinfo(p, &f_ino, &f_sdev, &f_fh, &werr);
+        if (rc < 0) {
+            if (werr == EOPNOTSUPP && sdev_has_fh_base >= 0) {
+                eopnotsupp_hits++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev),
+                             "%s: inotify_add_watch returned EOPNOTSUPP on native sdev=0x%x", p, exp_sdev);
+                }
+            }
+            continue;
+        }
+
+        watched++;
+        if (f_sdev != exp_sdev || f_ino != stx.stx_ino) {
+            sdev_ino_split++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev),
+                         "%s: inotify fdinfo(sdev=0x%x ino=0x%llx) != statx(sdev=0x%x ino=0x%llx)",
+                         p, f_sdev, (unsigned long long)f_ino, exp_sdev, (unsigned long long)stx.stx_ino);
+            }
+        }
+        if (f_ino >= 0xC0000000ULL && f_ino < 0xFFFFFF00ULL) {
+            int oob = 0;
+            if ((unsigned long)sfs.f_type == EROFS_SUPER_MAGIC_V1 && sfs.f_blocks > 0 && sfs.f_bsize >= 4096) {
+                oob = (f_ino >= ((uint64_t)sfs.f_blocks * (uint64_t)sfs.f_bsize) / 16ULL);
+            } else if ((unsigned long)sfs.f_type == EXT4_SUPER_MAGIC && sfs.f_files > 0) {
+                oob = (f_ino > (uint64_t)sfs.f_files);
+            }
+            if (oob) {
+                ksm_ino_hits++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "%s: inotify fdinfo synthetic ino=0x%llx", p, (unsigned long long)f_ino);
+                }
+            }
+        }
+        if (sdev_has_fh_base == 1 && f_fh == 0) {
+            fhandle_missing++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev),
+                         "%s: inotify fdinfo missing fhandle-bytes on exportfs-verified sdev=0x%x (ino=0x%llx)",
+                         p, exp_sdev, (unsigned long long)f_ino);
+            }
+        }
+    }
+
+    int hits = sdev_ino_split + fhandle_missing + ksm_ino_hits + eopnotsupp_hits;
+    char raw[420] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"baseSuperblocks\":%d,\"watched\":%d,\"sdevInoSplit\":%d,"
+                 "\"fhandleMissing\":%d,\"ksmInoHits\":%d,\"eopnotsuppHits\":%d}",
+                 base_cnt, watched, sdev_ino_split, fhandle_missing, ksm_ino_hits, eopnotsupp_hits);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (watched == 0 && eopnotsupp_hits == 0) {
+        hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
+                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "inotify_add_watch / fdinfo unavailable on RO partitions in this sandbox",
+                          "0 RO targets watched (gracefully skipped)", raw[0] ? raw : NULL);
+    } else if (hits > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "inotify fdinfo anomaly: sdev_ino=%d no_fhandle=%d ksm_ino=%d eopnotsupp=%d (%d watched)",
+                 sdev_ino_split, fhandle_missing, ksm_ino_hits, eopnotsupp_hits, watched);
+        hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
+                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          1, 65, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "All %d RO inotify watches match statx sdev/ino & preserve exportfs fhandle-bytes (%d sbs)",
+                 watched, base_cnt);
+        hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
+                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "verified inotify fdinfo sdev==MKDEV(maj,min), ino==stx_ino & fhandle-bytes intact",
                           raw[0] ? raw : NULL);
     }
 }

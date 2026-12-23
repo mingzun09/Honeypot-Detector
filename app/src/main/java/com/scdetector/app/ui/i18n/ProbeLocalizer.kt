@@ -50,6 +50,7 @@ object ProbeLocalizer {
         "zygisk_sigaction" to "Signal Handler Ownership & sigaltstack Closed-Loop Audit",
         "ksu_priority_inline" to "find_user Inline Hook & Bidirectional getpriority Probe (fgetpriority)",
         "hma_prio_anchors" to "Live System Anchor UID (MediaProvider/Launcher) vs fgetpriority",
+        "tosya_kernel_hiding" to "Tosya Kernel Hiding Dual Oracle (Profile↔Data · Cgroup↔getpriority)",
 
         // Domain C: VFS / Meta-Modules / Mount Topology
         "ksu_erofs_statx" to "Read-Only EROFS statx Driver-Layer Metadata Fingerprint (NoMount/Kasumi)",
@@ -57,8 +58,10 @@ object ProbeLocalizer {
         "ksu_erofs_dirent" to "EROFS getdents64 Physical Layout & O_PATH Real Path Audit",
         "ksu_renameat2_tmpfs" to "renameat2 Cross-vfsmount Oracle & tmpfs Skeleton Audit",
         "ksu_mount_topo" to "Mount Matrix / STATX_MNT_ID_UNIQUE / OEM Overlay Semantics",
-        "ksu_global_residue" to "Global Post-umount Residue (debugfs / tmpfs Masking / Zygote maps)",
+        "ksu_global_residue" to "Global Post-umount Residue (debugfs / tmpfs / Zygote VMA Content)",
         "ksu_fdinfo_oracle" to "O_PATH fdinfo mnt_id/ino & fstatfs Three-Way Oracle",
+        "kasumi_dir_lseek" to "Kasumi SPOOF-Piercing Directory lseek/d_off Triple Oracle (KSM-T1)",
+        "kasumi_inotify_fdinfo" to "inotify fdinfo Backing sdev/ino & fhandle Missing Oracle (Kasumi)",
 
         // Domain D: Kernel Base / SELinux / ABI
         "ksu_appzygote_selinux" to "AppZygote (u:r:app_zygote) SELinux Policy & fake_status Oracle",
@@ -95,8 +98,11 @@ object ProbeLocalizer {
         "zn_lsp_sepolicy_oracle" to "Kernel SEPolicy contains no unshare_lock_file, lsposed_file, or CTS neverallow violations.",
         "zygisk_sigaction" to "All active signal handlers and sigaltstack resolve inside registered file-backed .so segments.",
         "ksu_fdinfo_oracle" to "All RO O_PATH /proc/self/fdinfo mnt_id/ino and fstatfs f_fsid match statx and mountinfo.",
+        "tosya_kernel_hiding" to "Profile↔Data mirror and AppZygote cgroup↔getpriority checks are consistent.",
+        "kasumi_dir_lseek" to "All RO parent directories preserve POSIX SEEK_END idempotency, lseek(12), and native d_off.",
+        "kasumi_inotify_fdinfo" to "All RO inotify fdinfo watches match statx sdev/ino and preserve exportfs fhandle-bytes.",
         "ksu_appzygote_selinux" to "AppZygote 5D SELinux cross-check, avd.seqno, and status deep ABI show no anomalies.",
-        "ksu_cross_process_diff" to "Read-only partition mount views match across Main, AppZygote, and Isolated processes.",
+        "ksu_cross_process_diff" to "Read-only partition mount/content views and AppZygote cgroup↔getpriority align across all three processes.",
         "ksu_jailbreak_chronometer" to "selinux/enforce VFS timestamps and init.svc.zygote/surfaceflinger serials match stock cold boot.",
     )
 
@@ -111,13 +117,16 @@ object ProbeLocalizer {
         "lsp_dex2oat_oracle" to "未检出活跃 @lsp_dex2oat 抽象 Socket、dex2oat 包装挂载或降级属性。",
         "zygisk_sigaction" to "全部活跃信号处理器与 sigaltstack 均落入已注册文件映射 .so 代码段。",
         "ksu_priority_inline" to "系统与应用 UID 的 getpriority/setpriority(-20) 双向校验一致。",
-        "ksu_erofs_statx" to "全部纯 EROFS 只读文件均保持 0x14 驱动属性掩码、IMMUTABLE、无 BTIME 与静态 ctime。",
+        "tosya_kernel_hiding" to "隔离进程 Profile↔Data 目录镜像与 AppZygote Cgroup↔getpriority 活体校验均一致。",
+        "ksu_erofs_statx" to "全部纯 EROFS 只读文件均保持 0x14 驱动属性掩码、IMMUTABLE、无 BTIME 与物理 inode 上界。",
         "ksu_erofs_dirent" to "EROFS 目录 getdents64 物理布局（d_off/字典序/nlink/d_ino）与 O_PATH 真实路径完整。",
         "ksu_vfs_mmap_w_ok" to "隔离子进程 mmap/maps/xattr 四维互证与 faccessat(W_OK)=-EROFS 校验通过。",
         "ksu_renameat2_tmpfs" to "全部只读分区父子目录 renameat2(276) 均返回 -EROFS，无 tmpfs 骨架。",
         "ksu_mount_topo" to "挂载矩阵、STATX_MNT_ID(_UNIQUE) 与 OEM 只读 Overlay 语义一致。",
-        "ksu_global_residue" to "无非标 debugfs、/proc|/sys tmpfs 遮蔽或 Zygote 继承 maps 幽灵分裂。",
+        "ksu_global_residue" to "无非标 debugfs、/proc|/sys tmpfs 遮蔽、maps 幽灵分裂或 Zygote 零脏页内容裂脑。",
         "ksu_fdinfo_oracle" to "全部只读 O_PATH 句柄的 fdinfo mnt_id/ino 与 fstatfs f_fsid 均与 statx/mountinfo 一致。",
+        "kasumi_dir_lseek" to "全部只读系统父目录均保持 POSIX SEEK_END 幂等、lseek(12) 与原生 d_off 物理格式。",
+        "kasumi_inotify_fdinfo" to "全部只读 inotify fdinfo 均与 statx sdev/ino 对齐且保留 exportfs fhandle-bytes。",
         "ksu_prop_integrity" to "属性共享内存域、prop_area 分配序与安全只读 ro.* 写计数全部完整。",
         "ksu_kernel_anchor" to "auxv AT_ENTRY、[vdso] 内核版本锚点与 EL0 MIDR_EL1 硬件标识完全一致。",
         "ksu_abi_oracle" to "全部 7 项内核系统调用 ABI 优先级与哨兵页预言机均符合原生 Linux 语义。",

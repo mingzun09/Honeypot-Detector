@@ -29,6 +29,8 @@
      - `fs/namei.c`（`do_renameat2` 中 `old_path.mnt != new_path.mnt -> -EXDEV` 早于 `mnt_want_write -> -EROFS` 的源码执行序）；
      - `fs/exec.c`（`SYSCALL_DEFINE5(execveat)` 中 `getname_flags()` 先于 `do_execveat_common()` `flags` 校验）；
      - `fs/proc/task_mmu.c`（`show_map_vma` 直接读取 `vma->vm_file` 的内核 `inode` 与 `VmFlags`）；
+     - `fs/notify/fdinfo.c` & `fs/notify/inotify/inotify_user.c`（`inotify_show_fdinfo` 打印 `inode->i_sb->s_dev = (major << 20) | minor`、底层 `i_ino` 与 `exportfs_encode_fh` `fhandle-bytes`）；
+     - `kernel/cgroup/cgroup.c`（`cgroupfs` 活跃子目录 `st_nlink >= 3` 结构特性）；
      - `security/selinux/selinuxfs.c`（`sel_mmap_status` 对越界偏移/多页映射返回 `-EIO` 及 `VM_IO|VM_PFNMAP|VM_DONTEXPAND|VM_DONTDUMP|!VM_MAYWRITE`）；
      - `mm/shmem.c`（`tmpfs` 目录 `BOGO_DIRENT_SIZE = 20` 与 `st_blocks == 0`）。
 
@@ -58,11 +60,12 @@
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 双模式（Patch / Generation）、`PURPOSE_ATTEST_KEY`、RKP / StrongBox 行为与 `ReAttest` |
 | **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` 代理转发架构、独立 `keymint` 进程、StrongBox 掩码与 PIF/本地 RKP 机制 |
 | **远端 `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（及伴生 `aerath-stuff/fgetpriority`） | `system_server` 过滤边界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation 与 `find_user()` 优先级拦截 |
+| **内核 UID / 路径隐藏** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | 内核态 `getpriority` / `find_user`、`stat` / `openat` / `getdents64` 隐藏机制与 `cgroupfs` / ART Profile 跨平面边界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、自定义 Linker、匿名内存映射、`Atexit::scrubFingerprint()`、中性 `memfd` 标签与 `CleanNs` |
 | **Zygisk / Bionic Linker** | [Rouyashiki/YukiZygisk](https://github.com/Rouyashiki/YukiZygisk) | 内核级 `execve`/`AT_ENTRY` 入口机制、`YukiLinker`、`YukiPLT` 与子进程 `.text` VMA 重映射 |
 | **VFS / 元模块** | [maxsteeel/nomount](https://github.com/maxsteeel/nomount) | 宿主 Superblock 虚拟 inode、`statx` 驱动层属性透传、Direct Backing Fast Path 与目录游标 |
 | **VFS / 元模块** | [Hybrid-Mount/meta-hybrid_mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) | OverlayFS + Magic Mount + VFS（`hybridmount.ko` `hm1` 游标）三后端混合路由与 `extra_mount` |
-| **VFS / 元模块** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) | `overlay` / `magic` / `kasumi` 三后端机制、VFS `mmap` 与 `mnt_id` 边界 |
+| **VFS / 元模块** | [Rouyashiki/Kagami](https://github.com/Rouyashiki/Kagami) & [Rouyashiki/Kasumi](https://github.com/Rouyashiki/Kasumi) | `overlay` / `magic` / `kasumi` (API 19) 三后端、`kasumi_fop_override` `llseek`/`d_off`、`KASUMI_MAGIC_POS`、合成 `ino`、`SPOOF`/`TARGET` 视野边界与 `inotify` `fdinfo` |
 | **VFS / 元模块** | [Tools-cx-app/meta-magic_mount-rs](https://github.com/Tools-cx-app/meta-magic_mount-rs) | 单文件 bind-mount、`tmpfs` 骨架目录与重建符号链接机制、Zygote 预加载映射继承与 `try_umount` |
 | **内核 Root 底座** | [tiann/KernelSU](https://github.com/tiann/KernelSU) | `sepolicy` 注入、`try_umount`、`is_appuid` 边界、`resetprop` 与 `app_zygote` 视角 |
 | **内核 Root 底座** | [SukiSU-Nova/SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) | `mount_hide`、`selinux_hide`、`fake_status`、`cpu_spoof`、`version_spoof` 与 LKM 特性开关 |

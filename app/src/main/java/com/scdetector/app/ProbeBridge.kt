@@ -20,6 +20,8 @@ object ProbeBridge {
 
     external fun nativeRunIsolatedViewProbe(): String
 
+    external fun nativeRunMainRoScopeFp(): String
+
     external fun nativeRunKeystoreBinderProbe(): String
 
     external fun nativeRunOmkBinderOracle(runQtiSlots: Boolean): String

@@ -232,12 +232,14 @@ typedef struct {
     int erofs_files;
     int ext4_files;
 
-    /* C1: EROFS statx driver fingerprint + st_ctime/selinux */
+    /* C1: EROFS statx driver fingerprint + st_ctime/selinux + Kasumi 0xC0000000 synthetic inode & vdir xattr */
     int c1_attr_mask_hits;
     int c1_no_immutable_hits;
     int c1_btime_hits;
     int c1_ctime_live_hits;
     int c1_legacy_erofs_hits;
+    int c1_kasumi_ino_hits;
+    int c1_vdir_xattr_hits;
     char c1_first_ev[340];
     char c1_sample_path[256];
 
@@ -332,6 +334,8 @@ void hb_probe_b12_sigaction_audit(hb_ctx_t *ctx);
 void hb_probe_c5_mount_matrix(hb_ctx_t *ctx);
 void hb_probe_c6_global_residue(hb_ctx_t *ctx);
 void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx);
+void hb_probe_c8_kasumi_dir_lseek(hb_ctx_t *ctx);
+void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx);
 void hb_probe_d3_prop_integrity(hb_ctx_t *ctx);
 void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx);
 void hb_probe_c1_erofs_statx(hb_ctx_t *ctx);

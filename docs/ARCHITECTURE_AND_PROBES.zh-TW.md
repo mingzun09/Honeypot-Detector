@@ -1,4 +1,4 @@
-# Honeypot Detector v2.2 架構設計、蜜罐探針原理與相容性詳解
+# Honeypot Detector v2.3 架構設計、蜜罐探針原理與相容性詳解
 
 [简体中文](ARCHITECTURE_AND_PROBES.md) · [English](ARCHITECTURE_AND_PROBES.en.md) · **繁體中文** · [日本語](ARCHITECTURE_AND_PROBES.ja.md)
 
@@ -14,17 +14,17 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會無權限需求地永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規 KeyMint 認證執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.2.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出 5 路獨立引擎，兼顧零自污染與 50%–70% 提速）：
+因此 `v2.3.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出 5 路獨立引擎，兼顧零自污染與 50%–70% 提速）：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費探針 |
 | :--- | :--- | :--- | :--- |
-| **Phase 0a** | 歸攏式 | 全部走 ARM64 raw `svc #0`，最先凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `B10`, `B12`, `C6`, `D3+`, `D6` |
+| **Phase 0a** | 歸攏式 | 全部走 ARM64 raw `svc #0`，最先凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `B10`, `B12`, `C6+`, `D3+`, `D6` |
 | **Phase 0b** | 歸攏式 | Phase 0a 凍結後比對核心系統 ELF 磁碟 `.text`（上限升至 32MB 覆蓋完整 `libart.so`）並立即 `munmap` | `B5+(.text)` |
-| **Phase 1** | 歸攏式 | 單次有界遍歷只讀分區（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`） | `C1`, `C3`, `C5`, `C7` |
+| **Phase 1** | 歸攏式 | 單次有界遍歷只讀分區（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非限流 13 熱點檔 + 目錄 `lseek`） | `C1+`, `C3+`, `C5`, `C7`, `C8` |
 | **Phase 2** | 歸攏式 | 產生標準 KeyMint 金鑰矩陣（行程快取 CRL/VINTF、移除死金鑰）並執行只讀 ART / PMS / Settings 審計 | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
-| **Phase 3** | 分段式 | 低副作用單點挑釁：`A4`、`B11`、`C2`（零 `malloc` `fork()`）、`C4`、`B6`、`D2S` | `A4`, `B11`, `C2`, `C4`, `B6`, `D2S` |
+| **Phase 3** | 分段式 | 低副作用單點挑釁：`A4`、`B11`、`C2`（零 `malloc` `fork()`）、`C4`、`C9`（`inotify` `fdinfo`）、`B6`、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
 | **Phase 4** | 分段式 | KeyMint 串行 `A6 → A5 → A9+`；`D4`、`D1A`、`D5`（零 `malloc`）各自於獨立一次性 `fork()` 子行程執行 | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5` |
-| **Phase 5** | 分段式 | 跨行程隔離（非主執行緒 IPC）：`:probe_b2`（`B2`）與 `AppZygote` + `IsolatedProcess`（`B9`/`D1`/`D2`） | `B2`, `B9`, `D1`, `D2` |
+| **Phase 5** | 分段式 | 跨行程隔離（非主執行緒 IPC）：`:probe_b2`（`B2`）與 `AppZygote` + `IsolatedProcess`（`B9`/`B13`/`D1`/`D2+`） | `B2`, `B9`, `B13`, `D1`, `D2+` |
 
 ---
 
@@ -40,7 +40,7 @@
 - **`A7`（`RootOfTrust` 同源補丁、時間因果律與持久化哨兵 `K_sentinel`）**：同分區核對 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`；新增時間因果律（證書補丁超前 `max(ro.build.date.utc, ro.vendor.build.date.utc)` 超過 90 天觸發 Tier 2）與 `sys.usb.adb.disabled` 單空格 `0x20` 檢測（Tier 1 命中 OMK `service.sh`），並透過持久金鑰 `hb_sentinel_v2` 監測靜默 ReAttest 竄改。
 - **`A8+` / `A9+`**：`A8+` 新增 API 36+ `KeyStoreManager` DER `Modules` 解析與 `/apex/apex-info-list.xml` 版本閉環；`A9+` 在 `OMK-1/2/4/5` 基礎上新增 `TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 硬件狀態機預言機、無 TA Binder RTT 基線歸一化與 17/35 階梯槽位。
 
-### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 遠端 `system_server`（`B1–B12`）
+### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 遠端 `system_server` / Tosya（`B1–B13`）
 
 - **`B1`**：6 個 Zygote 預載核心 ELF `r-xp`/`PT_GNU_RELRO` 零髒頁、ARMv9 BTI 一致性與 **ZN-4 RELRO 匿名化 + 同 inode 孤立 `---p` 影子備份 VMA**。
 - **`B2`**：短命無 UI `:probe_b2` 載入兩枚純 C 16KB 空庫，觀測 `LinkerBlockAllocator` LIFO 空洞與純匿名可執行頁。
@@ -51,11 +51,12 @@
 - **`B10`（`ZN-2`）**：動態頁長 `mincore()` 掃描已駐留 `[anon:cfi shadow]` 頁，捕獲永久殘留 `0x0001` 孤立顆粒（穿透 ZN 內建連結器自卸載）。
 - **`B11`（`LSP-B1` + `LSP-B3`）**：衍生 `@lsp_dex2oat<stat_hex>` 利用 `EACCES` vs `ECONNREFUSED` 優先序（Android 16/17 禁止 `stat` 時優雅降級 `UNAVAILABLE`），輔以 `dalvik.vm.dex2oat-flags`。
 - **`B12`（訊號處理器歸屬與 `sigaltstack` 審計，10 µs）** 與 **`B5+`/`B8+`/`B8A`**：只讀驗證 5 個致命訊號處理器均落於已註冊 `.so` `PF_X`（免疫 GPU/WebView）；`B5+` 擴至 32MB `.text` + `GLOB_DAT` + `dladdr` 入口驗證；`B8+`/`B8A` 補齊跨服務可見性與 OEM `PackageManager` 父類鏈遍歷。
+- **`B13`（Tosya 內核隱藏預言機 — `TSY-T1` + `TSY-T2`）**：於 `AppZygote` 掃描 `/sys/fs/cgroup/apps/uid_<U>`（回退 `/sys/fs/cgroup`）`st_nlink >= 3` 之活躍第三方 UID 並與 raw `getpriority(PRIO_USER, U)` 雙輪防競態比對（實測精準檢出 Tosya 隱藏之活躍 UID），輔以 `IsolatedProcess` ART Profile 雙路徑比對（含 `mountinfo` `curTmpfs` 防護）。
 
-### 域 C / D：VFS 元模組、KernelSU 越獄模式與內核底座（`C1–C7` · `D1–D6`）
+### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`）
 
-- **`C1`–`C7`**：純 EROFS `statx`/`getdents64`/`O_PATH`、零 `malloc` 子行程 `mmap+W_OK`、`renameat2` `-EXDEV`、64 位 `dev_t` 與 OEM Overlay 白名單、Linux 6.8+ `STATX_MNT_ID_UNIQUE`、全域殘痕，以及新蜜罐 **`C7` `O_PATH` `/proc/self/fdinfo/<pfd>` + `statfs` 三方預言機**。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與三行程掛載雜湊閉環、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
+- **`C1+`–`C9`**：純 EROFS `statx` + **`KSM-T2`/`KSM-T3`**（EROFS/EXT4 `[0xC0000000, 0xFFFFFF00)` 合成 `ino`、純虛目錄 `llistxattr==0 && lgetxattr>0` 與 13 熱點檔）、`C3+`（新增 `KASUMI_MAGIC_POS = 0x1000000000000000ULL`）、零 `malloc` 子行程 `mmap+W_OK`、`renameat2` `-EXDEV`、64 位 `dev_t` 與 OEM Overlay 白名單、`STATX_MNT_ID_UNIQUE`、`C6+`（新增 **`KSM-T5`** 32 個常駐零髒頁 Zygote VMA 首 4KB ↔ 磁碟 `pread64` 逐位元組比對）、`C7` `O_PATH` `fdinfo` 三方預言機，以及新蜜罐 **`C8`（`KSM-T1` 穿透 Kasumi `SPOOF`：`lseek(0, SEEK_END)` × 3 遞增 `1,2,3` + 新鮮 `dirfd` `lseek(12)==-EINVAL` + 線性 `d_off` `1,2,3,4`）** 與 **`C9`（`KSM-T4` `inotify` `fdinfo` `sdev == (maj<<20)|min`、`ino` 與 `fhandle-bytes` 基線）**。
+- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 5 目錄 + 8 熱點檔三行程只讀視野差分，嚴格排除 `-EACCES`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
 - **KernelSU 越獄模式專項增強（`J1–J7`）**：
   - `J1 (D2S)`：`openat(O_RDONLY)` 探測 DAC 世界可讀 `selinuxfs` 確定性捕獲 Permissive；
   - `J2 (D1)`：`avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 靜默策略熱修脫節）；
