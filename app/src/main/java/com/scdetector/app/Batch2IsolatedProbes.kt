@@ -116,6 +116,7 @@ object Batch2IsolatedRunner {
         context: Context,
         mainMountinfoLines: Int,
         mainRoMountLines: Int,
+        mainRoMountHash: String = "",
         runB2: Boolean = true,
         runD1D2: Boolean = true,
     ): List<HoneyBadgerFinding> {
@@ -124,7 +125,7 @@ object Batch2IsolatedRunner {
             findings += runB2Probe(context)
         }
         if (runD1D2) {
-            findings += runAppZygoteAndIsolatedProbes(context, mainMountinfoLines, mainRoMountLines)
+            findings += runAppZygoteAndIsolatedProbes(context, mainMountinfoLines, mainRoMountLines, mainRoMountHash)
         }
         return findings
     }
@@ -261,6 +262,7 @@ object Batch2IsolatedRunner {
         context: Context,
         mainMountinfoLines: Int,
         mainRoMountLines: Int,
+        mainRoMountHash: String,
     ): List<HoneyBadgerFinding> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return listOf(
@@ -346,15 +348,23 @@ object Batch2IsolatedRunner {
         val az = runCatching { JSONObject(azRaw ?: "{}") }.getOrElse { JSONObject() }
         val iso = runCatching { JSONObject(isoRaw ?: "{}") }.getOrElse { JSONObject() }
 
-        // Evaluate D1 (AppZygote selinuxfs compute_av bitmask oracle + fake_status penetration)
-        // Stock user build plat_sepolicy.cil defines empty (type su) with allowed=0x4, flags=0;
-        // ONLY flag when a root domain has permissive flag (flags & 1 != 0) or all-allow mask (0xffffffff)
-        // or an injected non-stock domain (ksu/magisk) exists with elevated permissions!
+        // Evaluate D1 (AppZygote selinuxfs compute_av + J2 5D cross-check + fake_status deep ABI)
         fun parseHex(s: String): Long = s.removePrefix("0x").toLongOrNull(16) ?: 0L
+        val ctxOracle = az.optJSONObject("ctxOracle")
+        val edges = az.optJSONObject("edges")
         val accSu = az.optJSONObject("accSu")
         val accKsu = az.optJSONObject("accKsu")
         val accMag = az.optJSONObject("accMagisk")
         val accBase = az.optJSONObject("accBase")
+
+        val ctxCtrlOk = (ctxOracle?.optInt("posRc", -1) ?: -1) > 0 && (ctxOracle?.optInt("negRc", 0) ?: 0) < 0
+        val ctxKsuRc = ctxOracle?.optInt("ksuRc", -1) ?: -1
+        val ctxKsuFileRc = ctxOracle?.optInt("ksuFileRc", -1) ?: -1
+        val ctxAdbrootRc = ctxOracle?.optInt("adbrootRc", -1) ?: -1
+        val ctxMagRc = ctxOracle?.optInt("magiskRc", -1) ?: -1
+        val ctxMagFileRc = ctxOracle?.optInt("magiskFileRc", -1) ?: -1
+        val ctxUnshareLockRc = ctxOracle?.optInt("unshareLockRc", -1) ?: -1
+        val ctxLsposedFileRc = ctxOracle?.optInt("lsposedFileRc", -1) ?: -1
 
         val suAllow = parseHex(accSu?.optString("allow", "0x0") ?: "0x0")
         val suFlags = accSu?.optInt("flags", 0) ?: 0
@@ -365,46 +375,79 @@ object Batch2IsolatedRunner {
         val magAllow = parseHex(accMag?.optString("allow", "0x0") ?: "0x0")
         val magFlags = accMag?.optInt("flags", 0) ?: 0
         val baseAllow = parseHex(accBase?.optString("allow", "0x0") ?: "0x0")
+        val avdSeqno = accBase?.optLong("seq", 0L) ?: 0L
 
+        val enfFileErr = az.optInt("enfFileErr", -1)
+        val enfFileVal = az.optInt("enfFileVal", -1)
         val stOpenErr = az.optInt("statusOpenErr", 13)
         val fstatMis = az.optInt("fstatMismatch", 0)
         val fdlinkMis = az.optInt("fdlinkMismatch", 0)
+        val stMagicOk = az.optInt("stMagicOk", -1)
+        val stSize = az.optLong("stSize", -1L)
+        val stPreadOk = az.optInt("stPreadOk", -1)
         val rdOk = az.optInt("rdOk", 0)
         val rdSeq = az.optLong("rdSeq", 0L)
+        val rdEnf = az.optLong("rdEnf", 1L)
         val rdPl = az.optLong("rdPl", 0L)
         val mmOk = az.optInt("mmOk", 0)
         val mmSeq = az.optLong("mmSeq", 0L)
+        val mmEnf = az.optLong("mmEnf", 1L)
         val mmPl = az.optLong("mmPl", 0L)
         val mmOffErr = az.optInt("mmOffErr", 0)
         val mm2PgErr = az.optInt("mm2PgErr", 0)
+        val mmRwErr = az.optInt("mmRwErr", 13)
         val mprotErr = az.optInt("mprotErr", 0)
         val vmFlagsOk = az.optInt("vmFlagsOk", -1)
 
         val d1Hits = mutableListOf<String>()
-        // 1. DirtySepolicy compute_av bitmask check (0 FP on stock AOSP user build!)
         if ((suFlags and 1) != 0 || suAllow == 0xffffffffL || (baseAllow > 0L && suAllow > baseAllow && suAllow >= 0xffffL)) {
             d1Hits += "u:r:su:s0 granted privileged/permissive policy (allow=0x${suAllow.toString(16)} flags=$suFlags vs base=0x${baseAllow.toString(16)})"
         }
-        if (ksuRc > 0 || (ksuFlags and 1) != 0 || ksuAllow > 0L) {
-            d1Hits += "injected domain u:r:ksu:s0 active in sepolicy (rc=$ksuRc allow=0x${ksuAllow.toString(16)} flags=$ksuFlags)"
+        if (ksuRc > 0 || (ksuFlags and 1) != 0 || ksuAllow > 0L || (ctxCtrlOk && (ctxKsuRc > 0 || ctxKsuFileRc > 0))) {
+            d1Hits += "injected KSU sepolicy type active (accRc=$ksuRc ctxKsu=$ctxKsuRc ctxKsuFile=$ctxKsuFileRc)"
         }
-        if (magRc > 0 || (magFlags and 1) != 0 || magAllow > 0L) {
-            d1Hits += "injected domain u:r:magisk:s0 active in sepolicy (rc=$magRc allow=0x${magAllow.toString(16)} flags=$magFlags)"
+        if (magRc > 0 || (magFlags and 1) != 0 || magAllow > 0L || (ctxCtrlOk && (ctxMagRc > 0 || ctxMagFileRc > 0))) {
+            d1Hits += "injected Magisk sepolicy type active (accRc=$magRc ctxMag=$ctxMagRc ctxMagFile=$ctxMagFileRc)"
         }
-        // 2. fake_status ABI breaks (only when status was actually opened!)
+        if (ctxCtrlOk && ctxAdbrootRc > 0) {
+            d1Hits += "injected u:r:adbroot:s0 active in kernel sepolicy"
+        }
+        if (enfFileErr == 0 && enfFileVal == 0) {
+            d1Hits += "AppZygote /sys/fs/selinux/enforce == 0 (SELinux Permissive!)"
+        }
         if (stOpenErr == 0) {
             if (fstatMis > 0 || fdlinkMis > 0) {
                 d1Hits += "status fd wrapped (fstatMis=$fstatMis fdlinkMis=$fdlinkMis fdlink=${az.optString("fdlink")})"
             }
-            if (rdOk == 1 && mmOk == 1 && (rdSeq != mmSeq || rdPl != mmPl)) {
-                d1Hits += "status read(seq=$rdSeq,pl=$rdPl) != mmap(seq=$mmSeq,pl=$mmPl)"
+            if (stMagicOk == 0) {
+                d1Hits += "status fstatfs != SELINUX_MAGIC (0xf97cff8c) — memfd/tmpfs substitution!"
             }
-            // Native sel_mmap_status returns EIO(5) on non-zero offset & >1 page!
+            if (stSize > 0L) {
+                d1Hits += "status fstat.st_size=$stSize != 0 (non-native selinuxfs node!)"
+            }
+            if (stPreadOk == 0) {
+                d1Hits += "status pread64(offset=4) failed or ignored *ppos (fake_status read hook!)"
+            }
+            if (rdOk == 1 && mmOk == 1 && (rdSeq != mmSeq || rdPl != mmPl || rdEnf != mmEnf)) {
+                d1Hits += "status read(seq=$rdSeq,enf=$rdEnf,pl=$rdPl) != mmap(seq=$mmSeq,enf=$mmEnf,pl=$mmPl)"
+            }
+            if (enfFileErr == 0 && enfFileVal >= 0 && ((rdOk == 1 && rdEnf != enfFileVal.toLong()) || (mmOk == 1 && mmEnf != enfFileVal.toLong()))) {
+                d1Hits += "enforce($enfFileVal) contradicts status.enforcing(rd=$rdEnf,mm=$mmEnf) (selinux_hide split!)"
+            }
+            if (avdSeqno > 0L && rdOk == 1 && rdPl > 0L && avdSeqno != rdPl) {
+                d1Hits += "J2 avd.seqno($avdSeqno) != status.policyload($rdPl) (selinux_hide fake_status split!)"
+            }
+            if (avdSeqno > 0L && mmOk == 1 && mmPl > 0L && avdSeqno != mmPl) {
+                d1Hits += "J2 avd.seqno($avdSeqno) != mmap.policyload($mmPl) (selinux_hide fake_status split!)"
+            }
             if (mmOk == 1 && mmOffErr != 5) {
                 d1Hits += "status mmap(offset=pg) err=$mmOffErr != native EIO(5) (fake_status!)"
             }
             if (mmOk == 1 && mm2PgErr != 5) {
                 d1Hits += "status mmap(len=2*pg) err=$mm2PgErr != native EIO(5) (fake_status!)"
+            }
+            if (mmOk == 1 && mmRwErr == 0) {
+                d1Hits += "status mmap(PROT_READ|PROT_WRITE) succeeded (fake_status!)"
             }
             if (mmOk == 1 && vmFlagsOk == 0) {
                 d1Hits += "status smaps VmFlags='${az.optString("vmFlags")}' deviates from native io/pf/de/dd/!mw"
@@ -414,11 +457,12 @@ object Batch2IsolatedRunner {
             }
         }
 
-        val azPlSusp = (stOpenErr == 0 && ((rdOk == 1 && rdPl > 2) || (mmOk == 1 && mmPl > 2)))
+        val maxPl = maxOf(rdPl, mmPl, avdSeqno)
+        val azPlSusp = (stOpenErr == 0 && maxPl > 2L)
         val d1Ev = "az_uid=${az.optInt("uid")} ctx=${az.optString("selinuxCtx")} " +
-            "av(su=0x${suAllow.toString(16)}/f$suFlags,ksu=rc$ksuRc/0x${ksuAllow.toString(16)}/f$ksuFlags," +
-            "mag=rc$magRc,base=0x${baseAllow.toString(16)}) " +
-            "status(open=$stOpenErr rd=$rdOk[$rdSeq/$rdPl] mm=$mmOk[$mmSeq/$mmPl] off=$mmOffErr 2pg=$mm2PgErr mprot=$mprotErr vf=${az.optString("vmFlags")})"
+            "av(su=0x${suAllow.toString(16)}/f$suFlags,ksu=rc$ksuRc,mag=rc$magRc,seq=$avdSeqno) " +
+            "enf=$enfFileVal status(open=$stOpenErr rd=$rdOk[$rdSeq/$rdPl] mm=$mmOk[$mmSeq/$mmPl] " +
+            "magic=$stMagicOk sz=$stSize pread=$stPreadOk off=$mmOffErr 2pg=$mm2PgErr rw=$mmRwErr mprot=$mprotErr)"
 
         val d1Finding = when {
             d1Hits.isNotEmpty() -> HoneyBadgerFinding(
@@ -444,7 +488,7 @@ object Batch2IsolatedRunner {
                 tier = 2,
                 score = 35,
                 verdict = "SUSPICIOUS",
-                summary = "AppZygote 观测到 SELinux 运行期策略重载次数异常 (policyload=${maxOf(rdPl, mmPl)})",
+                summary = "AppZygote 观测到 SELinux 运行期策略重载次数异常 (policyload=$maxPl)",
                 evidence = d1Ev,
                 code = "D1",
                 phase = 5,
@@ -476,7 +520,7 @@ object Batch2IsolatedRunner {
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "AppZygote SELinux 策略查询与 status ABI 未见异常",
+                summary = "AppZygote SELinux 五维交叉、avd.seqno=$avdSeqno 与 status 深层 ABI 均正常",
                 evidence = d1Ev,
                 code = "D1",
                 phase = 5,
@@ -486,33 +530,147 @@ object Batch2IsolatedRunner {
             )
         }
 
-        // Evaluate D2 (Cross-process 10xxx vs 90xxx app_zygote vs 99xxx isolated_app RO mount differential)
+        // Evaluate B9 (ZN-1 + LSP-B2: AppZygote Dynamic SEPolicy & AOSP CTS neverallow Oracle)
+        val ssExecmem = edges?.optInt("ssExecmem", 0) ?: 0
+        val zygExecmem = edges?.optInt("zygExecmem", 0) ?: 0
+        val zygChroot = edges?.optInt("zygChroot", 0) ?: 0
+        val zygNsfsOr = edges?.optInt("zygNsfsOr", 0) ?: 0
+        val ssApkExec = edges?.optInt("ssApkExec", 0) ?: 0
+        val artdNosuid = edges?.optInt("artdNosuid", 0) ?: 0
+        val instNosuid = edges?.optInt("instNosuid", 0) ?: 0
+
+        val b9Hits = mutableListOf<String>()
+        if (ctxCtrlOk && ctxUnshareLockRc > 0) {
+            b9Hits += "ZN-1 exclusive SELinux type u:object_r:unshare_lock_file:s0 present in policydb!"
+        }
+        if (ctxCtrlOk && ctxLsposedFileRc > 0) {
+            b9Hits += "LSP-B2 exclusive SELinux type u:object_r:lsposed_file:s0 present in policydb!"
+        }
+        if (ssApkExec == 1) {
+            b9Hits += "LSP-B2 CTS neverallow violation: system_server -> apk_data_file:file execute allowed!"
+        }
+        if (ssExecmem == 1) {
+            b9Hits += "ZN-1/LSP-B2 CTS neverallow violation: system_server -> self:process execmem allowed!"
+        }
+        if (zygExecmem == 1) {
+            b9Hits += "ZN-1 CTS neverallow violation: zygote -> self:process execmem allowed!"
+        }
+        if (zygChroot == 1 && zygNsfsOr == 1) {
+            b9Hits += "ZN-1 cleanns policy pair: zygote granted capability:sys_chroot + nsfs:file {open,read}!"
+        }
+
+        val b9Raw = JSONObject().apply {
+            put("ctxCtrlOk", ctxCtrlOk)
+            put("unshareLockRc", ctxUnshareLockRc)
+            put("lsposedFileRc", ctxLsposedFileRc)
+            put("ssExecmem", ssExecmem)
+            put("zygExecmem", zygExecmem)
+            put("zygChroot", zygChroot)
+            put("zygNsfsOr", zygNsfsOr)
+            put("ssApkExec", ssApkExec)
+            put("artdNosuid", artdNosuid)
+            put("instNosuid", instNosuid)
+            if (az.has("cls")) put("cls", az.optJSONObject("cls"))
+        }.toString()
+
+        val b9Ev = "ctrl=$ctxCtrlOk ctx(unshare=$ctxUnshareLockRc,lsp=$ctxLsposedFileRc) " +
+            "edges(ssExec=$ssExecmem,zygExec=$zygExecmem,zygChroot=$zygChroot,zygNsfs=$zygNsfsOr," +
+            "ssApkExec=$ssApkExec,artdNosuid=$artdNosuid,instNosuid=$instNosuid)"
+
+        val b9Finding = when {
+            b9Hits.isNotEmpty() -> HoneyBadgerFinding(
+                id = "zn_lsp_sepolicy_oracle",
+                domain = "zygisk_mem",
+                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                tier = 1,
+                score = 70,
+                verdict = "DETECTED",
+                summary = b9Hits.first(),
+                evidence = "${b9Hits.joinToString("; ")} | $b9Ev",
+                code = "B9",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b9Raw,
+            )
+
+            az.has("error") -> HoneyBadgerFinding(
+                id = "zn_lsp_sepolicy_oracle",
+                domain = "zygisk_mem",
+                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "AppZygote 不可用，跳过全局 SEPolicy 预言机",
+                evidence = b9Ev,
+                code = "B9",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b9Raw,
+            )
+
+            else -> HoneyBadgerFinding(
+                id = "zn_lsp_sepolicy_oracle",
+                domain = "zygisk_mem",
+                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "内核全局策略表无 unshare_lock_file / lsposed_file 及 CTS neverallow 越权边",
+                evidence = b9Ev,
+                code = "B9",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b9Raw,
+            )
+        }
+
+        // Evaluate D2 (J4 Tri-process 10xxx <-> 90xxx app_zygote <-> 99xxx isolated_app closed loop)
         val azRoLines = az.optInt("roMountLines", -1)
         val azRoHash = az.optString("roMountHash", "")
+        val azErofsAnom = az.optInt("erofsAnom", 0)
+        val azRenameAnom = az.optInt("renameAnom", 0)
         val isoRoLines = iso.optInt("roMountLines", -1)
         val isoRoHash = iso.optString("roMountHash", "")
         val isoErofsAnom = iso.optInt("erofsAnom", 0)
+        val isoRenameAnom = iso.optInt("renameAnom", 0)
         val azDbg = az.optInt("nonStdDebugfs", 0)
         val isoDbg = iso.optInt("nonStdDebugfs", 0)
 
         val d2Anoms = mutableListOf<String>()
+        val mainHashOk = mainRoMountHash.isNotEmpty() && mainRoMountHash != "0x00000000"
+        if (mainHashOk && azRoHash.isNotEmpty() && mainRoMountHash != azRoHash) {
+            d2Anoms += "J4 RO mount hash split: main_app($mainRoMountHash,$mainRoMountLines) != app_zygote($azRoHash,$azRoLines)"
+        }
         if (azRoHash.isNotEmpty() && isoRoHash.isNotEmpty() && azRoHash != isoRoHash) {
             d2Anoms += "RO mount hash split: app_zygote($azRoHash,$azRoLines) != isolated_app($isoRoHash,$isoRoLines)"
         }
+        if (azErofsAnom > 0) {
+            d2Anoms += "app_zygote (uid=${az.optInt("uid")}) exposed $azErofsAnom EROFS statx anomaly(ies)"
+        }
+        if (azRenameAnom > 0) {
+            d2Anoms += "app_zygote (uid=${az.optInt("uid")}) exposed $azRenameAnom renameat2 -EXDEV anomaly(ies)"
+        }
         if (isoErofsAnom > 0) {
             d2Anoms += "isolated_app (uid=${iso.optInt("uid")}) exposed $isoErofsAnom EROFS statx anomaly(ies)"
+        }
+        if (isoRenameAnom > 0) {
+            d2Anoms += "isolated_app (uid=${iso.optInt("uid")}) exposed $isoRenameAnom renameat2 -EXDEV anomaly(ies)"
         }
 
         val combinedD2Raw = JSONObject().apply {
             put("mainMountinfoLines", mainMountinfoLines)
             put("mainRoMountLines", mainRoMountLines)
+            put("mainRoMountHash", mainRoMountHash)
             put("appZygote", az)
             put("isolatedApp", iso)
         }.toString()
 
-        val d2Ev = "main_mi=$mainMountinfoLines | az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")}," +
-            "ro=$azRoLines,hash=$azRoHash,dbg=$azDbg) | iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")}," +
-            "ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofsAnom=$isoErofsAnom)"
+        val d2Ev = "main(mi=$mainMountinfoLines,ro=$mainRoMountLines,hash=$mainRoMountHash) | " +
+            "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom) | " +
+            "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom)"
 
         val d2Finding = if (d2Anoms.isNotEmpty()) {
             HoneyBadgerFinding(
@@ -538,7 +696,7 @@ object Batch2IsolatedRunner {
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "AppZygote (90xxx) 与 Isolated (99xxx) 只读分区挂载视图一致",
+                summary = "主进程 (10xxx)、AppZygote (90xxx) 与 Isolated (99xxx) 三进程只读分区挂载视图与 EROFS/renameat2 完全一致",
                 evidence = d2Ev,
                 code = "D2",
                 phase = 5,
@@ -548,6 +706,6 @@ object Batch2IsolatedRunner {
             )
         }
 
-        return listOf(d1Finding, d2Finding)
+        return listOf(b9Finding, d1Finding, d2Finding)
     }
 }

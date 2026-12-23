@@ -8,12 +8,16 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <sys/un.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #ifndef F_SEAL_SHRINK
@@ -75,6 +79,60 @@ static int collect_core_elFs_cb(struct dl_phdr_info *info, size_t size, void *da
                 it->relro_end = (e + pg - 1) & ~(pg - 1);
             }
         }
+    }
+    return 0;
+}
+
+/* ZN-4: Collect ALL file-backed loaded ELFs with PT_GNU_RELRO for shadow-backup & anonymization audit */
+typedef struct {
+    uintptr_t min_addr;
+    uintptr_t max_addr;
+    uintptr_t relro_start;
+    uintptr_t relro_end;
+    size_t min_load_align;
+    char name[192];
+} relro_lib_t;
+
+typedef struct {
+    relro_lib_t libs[256];
+    int count;
+    size_t page_size;
+} relro_lib_list_t;
+
+static int collect_all_relro_libs_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    relro_lib_list_t *rl = (relro_lib_list_t *)data;
+    if (!info->dlpi_name || info->dlpi_name[0] != '/') return 0;
+    if (rl->count >= 256) return 0;
+
+    uintptr_t min_a = (uintptr_t)-1, max_a = 0;
+    uintptr_t rs = 0, re = 0;
+    size_t min_al = (size_t)-1;
+    size_t pg = rl->page_size ? rl->page_size : 4096;
+
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+        if (ph->p_type == PT_LOAD && ph->p_memsz > 0) {
+            if (ph->p_align > 0 && ph->p_align < min_al) min_al = (size_t)ph->p_align;
+            uintptr_t s = ((uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr) & ~(pg - 1);
+            uintptr_t e = ((uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr + (uintptr_t)ph->p_memsz + pg - 1) & ~(pg - 1);
+            if (s < min_a) min_a = s;
+            if (e > max_a) max_a = e;
+        } else if (ph->p_type == PT_GNU_RELRO && ph->p_memsz > 0) {
+            uintptr_t s = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+            uintptr_t e = s + (uintptr_t)ph->p_memsz;
+            rs = s & ~(pg - 1);
+            re = e & ~(pg - 1);
+        }
+    }
+    if (re > rs && max_a > min_a && min_al >= pg) {
+        relro_lib_t *it = &rl->libs[rl->count++];
+        it->min_addr = min_a;
+        it->max_addr = max_a;
+        it->relro_start = rs;
+        it->relro_end = re;
+        it->min_load_align = min_al;
+        snprintf(it->name, sizeof(it->name), "%s", info->dlpi_name);
     }
     return 0;
 }
@@ -197,29 +255,84 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
         }
     }
 
+    /* ZN-4: PT_GNU_RELRO anonymization + orphan PROT_NONE (---p) same-inode shadow backup VMA (ZN 0x8a360) */
+    int relro_anon = 0, relro_shadow = 0;
+    relro_lib_list_t *all_relro = (relro_lib_list_t *)calloc(1, sizeof(relro_lib_list_t));
+    if (all_relro) {
+        all_relro->page_size = snap->page_size;
+        dl_iterate_phdr(collect_all_relro_libs_cb, all_relro);
+        for (int k = 0; k < all_relro->count; k++) {
+            const relro_lib_t *rl = &all_relro->libs[k];
+            /* Find this library's backing (dev, inode) from its executable segment */
+            unsigned int l_maj = 0, l_min = 0;
+            uint64_t l_ino = 0;
+            for (int vi = 0; vi < snap->vma_count; vi++) {
+                const hb_vma_t *v = &snap->vmas[vi];
+                if (v->start >= rl->min_addr && v->end <= rl->max_addr && v->x && v->inode != 0) {
+                    l_maj = v->dev_major; l_min = v->dev_minor; l_ino = v->inode;
+                    break;
+                }
+            }
+            /* Check A: PT_GNU_RELRO covering VMA turned writable (rw-p) or anonymous (dev=0:0, ino=0) */
+            const hb_vma_t *rv = hb_find_vma(snap, rl->relro_start, 0);
+            if (rv && l_ino != 0) {
+                int anon_or_rw = (rv->w != 0) || (rv->dev_major == 0 && rv->dev_minor == 0 && rv->inode == 0);
+                /* Only check full RELRO pages strictly below relro_end (never the partial trailing data page) */
+                if (anon_or_rw && rv->end <= rl->relro_end) {
+                    relro_anon++;
+                    if (ev[0] == '\0') {
+                        snprintf(ev, sizeof(ev), "ZN-4 PT_GNU_RELRO anonymized/rw on %s (0x%lx %c%c%c%c ino=%llu)",
+                                 rl->name, (unsigned long)rv->start,
+                                 rv->r ? 'r' : '-', rv->w ? 'w' : '-', rv->x ? 'x' : '-', rv->s ? 's' : 'p',
+                                 (unsigned long long)rv->inode);
+                    }
+                }
+            }
+            /* Check B: Orphan ---p (PROT_NONE) VMA with identical file inode OUTSIDE [min_addr, max_addr) */
+            if (l_ino != 0) {
+                for (int vi = 0; vi < snap->vma_count; vi++) {
+                    const hb_vma_t *v = &snap->vmas[vi];
+                    if (!v->r && !v->w && !v->x &&
+                        v->dev_major == l_maj && v->dev_minor == l_min && v->inode == l_ino &&
+                        (v->end <= rl->min_addr || v->start >= rl->max_addr)) {
+                        relro_shadow++;
+                        if (ev[0] == '\0') {
+                            snprintf(ev, sizeof(ev), "ZN-4 orphan ---p shadow backup of %s at 0x%lx (ino=%llu)",
+                                     rl->name, (unsigned long)v->start, (unsigned long long)l_ino);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        free(all_relro);
+    }
+
     rep->smaps_rx_dirty_hits    = rx_dirty + rx_shared_dirty;
-    rep->smaps_relro_cow_hits   = relro_cow;
+    rep->smaps_relro_cow_hits   = relro_cow + relro_anon + relro_shadow;
     rep->smaps_bti_missing_hits = bti_missing;
     rep->smaps_vma_split_hits   = vma_splits;
 
-    char raw[512] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"coreElfs\":%d,\"pageSize\":%zu,\"btiCheckActive\":%s,\"libcHasBt\":%s,"
-                 "\"rxPrivDirty\":%d,\"rxSharedDirty\":%d,\"relroCow\":%d,\"btiMissing\":%d,"
+                 "\"rxPrivDirty\":%d,\"rxSharedDirty\":%d,\"relroCow\":%d,"
+                 "\"relroAnon\":%d,\"relroShadow\":%d,\"btiMissing\":%d,"
                  "\"vmaSplits\":%d,\"deletedSo\":%d}",
                  cores.count, snap->page_size, check_bti ? "true" : "false",
                  snap->libc_has_bt ? "true" : "false",
-                 rx_dirty, rx_shared_dirty, relro_cow, bti_missing, vma_splits, deleted_so);
+                 rx_dirty, rx_shared_dirty, relro_cow,
+                 relro_anon, relro_shadow, bti_missing, vma_splits, deleted_so);
     }
 
-    int hard = rx_dirty + rx_shared_dirty + relro_cow + bti_missing + vma_splits + deleted_so;
+    int hard = rx_dirty + rx_shared_dirty + relro_cow + relro_anon + relro_shadow + bti_missing + vma_splits + deleted_so;
     uint64_t dur = hb_monotonic_us() - t0;
     if (hard > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Core smaps invariant break: rx_dirty=%d rx_sd=%d relro_cow=%d bti_miss=%d splits=%d del_so=%d",
-                 rx_dirty, rx_shared_dirty, relro_cow, bti_missing, vma_splits, deleted_so);
+                 "Core smaps invariant break: rx_dirty=%d relro(cow=%d,anon=%d,shd=%d) bti=%d splits=%d del=%d",
+                 rx_dirty + rx_shared_dirty, relro_cow, relro_anon, relro_shadow, bti_missing, vma_splits, deleted_so);
         hb_add_finding_ex(rep, "B1", "zygisk_smaps", "zygisk_mem",
                           "smaps CoW 脏页 / PT_GNU_RELRO / ARMv9 BTI 审计",
                           1, 65, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED, sum, ev,
@@ -568,17 +681,83 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
     int anon_elf_hits = 0;       /* Confirmed ARM64 \x7fELF header in anon/unnamed VMA */
     int anon_topo_hits = 0;      /* Wiped-header anonymous ELF 3-seg topology (r-xp + r--p dirty + rw-p) */
     int dl_anon_backing = 0;     /* dl_iterate_phdr module backed by dev=00:00 ino=0 */
+    int dl_phantom_hits = 0;     /* ZN-5: dlpi_name == "/jit-cache" or non-existent disk path */
+    int zn_alloc_hits = 0;       /* ZN-3: [anon:zn_tls_alloc]/[anon:zn_alloc_*] or unnamed "LMA\x01" page */
+    int lsp_mlock_tramp = 0;     /* LSP-A2a: unregistered 1-page .so r-xp Private_Dirty + mlock (VmFlags: lo) */
+    int lsp_fault_trap = 0;      /* LSP-A2b: unnamed 4*page_size ---p VMA with Private_Dirty >= 2*page_size */
     int unknown_exec_hard = 0;   /* Unregistered exec VMA (hard when no GPU/WebView) */
     int unknown_exec_soft = 0;   /* Unregistered exec VMA when GPU/WebView loaded */
     int rwx_hits = 0;
+    size_t pg = snap->page_size ? snap->page_size : 4096;
     char ev[350] = "";
 
-    /* Closed Loop A: Audit every executable VMA + scan readable anon VMAs for ARM64 \x7fELF */
+    /* Closed Loop A: Audit every VMA for ARM64 \x7fELF, ZN-3 allocators, LSP-A2 traps/trampolines, and exec VMAs */
     for (int i = 0; i < snap->vma_count; i++) {
         const hb_vma_t *v = &snap->vmas[i];
+        size_t vlen = (v->end > v->start) ? (size_t)(v->end - v->start) : 0;
+
+        /* ZN-3a: Exact ZNAllocator / zn_tls_alloc VMA names (zn_tls_alloc ignores anonymous flag!) */
+        if (strcmp(v->path, "[anon:zn_tls_alloc]") == 0 ||
+            strcmp(v->path, "[anon:zn_alloc_small_objects]") == 0 ||
+            strcmp(v->path, "[anon:zn_alloc_lob]") == 0) {
+            zn_alloc_hits++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "ZN-3 allocator VMA %s at 0x%lx (%ldkB)",
+                         v->path, (unsigned long)v->start, v->size_kb);
+            }
+        }
+
+        /* ZN-3b: Unnamed rw-p ZNAllocator page with "LMA\x01" (0x01414d4c) structural invariant */
+        if (v->path[0] == '\0' && v->r && v->w && !v->x && !v->s &&
+            vlen >= pg && vlen <= 256 * 1024 && (vlen % pg) == 0) {
+            unsigned char mc = 0;
+            if (mincore((void *)v->start, pg, &mc) == 0 && (mc & 1)) {
+                uint32_t magic = *(const uint32_t *)v->start;
+                if (magic == 0x01414d4cU) {
+                    int matched_zn = 0;
+                    uint32_t w1 = *(const uint32_t *)(v->start + 4);
+                    if (vlen == pg) {
+                        /* Small object page: power-of-2 block size in [16..pg/2] + valid next pointer */
+                        if (w1 >= 16u && w1 <= (uint32_t)(pg / 2) && (w1 & (w1 - 1u)) == 0) {
+                            uintptr_t nxt = *(const uintptr_t *)(v->start + 16);
+                            if (nxt == 0) {
+                                matched_zn = 1;
+                            } else {
+                                const hb_vma_t *nv = hb_find_vma(snap, nxt, 0);
+                                if (nv && nv->path[0] == '\0' && nv->r && nv->w && !nv->x &&
+                                    hb_is_range_readable(snap, nxt, 8) &&
+                                    *(const uint32_t *)hb_strip_data_ptr(nxt) == 0x01414d4cU) {
+                                    matched_zn = 1;
+                                }
+                            }
+                        }
+                    } else if (w1 == 0x0000006fU) { /* LOB page: "LMA\x01o\0\0\0" + exact VMA length */
+                        uint64_t lob_sz = *(const uint64_t *)(v->start + 8);
+                        if (lob_sz == (uint64_t)vlen) matched_zn = 1;
+                    }
+                    if (matched_zn) {
+                        zn_alloc_hits++;
+                        if (ev[0] == '\0') {
+                            snprintf(ev, sizeof(ev), "ZN-3 unnamed LMA\\x01 ZNAllocator page at 0x%lx (%zu B)",
+                                     (unsigned long)v->start, vlen);
+                        }
+                    }
+                }
+            }
+        }
+
+        /* LSP-A2b: LSPlant v2.2.3 4*page_size unnamed ---p fault trap VMA with Private_Dirty >= 2*page_size */
+        if (v->path[0] == '\0' && !v->r && !v->w && !v->x && !v->s &&
+            vlen == 4 * pg && v->private_dirty_kb * 1024L >= (long)(2 * pg)) {
+            lsp_fault_trap++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "LSP-A2b 4-page dirty ---p fault trap at 0x%lx (pd=%ldkB, pg=%zu)",
+                         (unsigned long)v->start, v->private_dirty_kb, pg);
+            }
+        }
 
         /* 1. Hidden in-memory ARM64 \x7fELF header scan (immune to neutral memfd names) */
-        if (v->r && (v->end - v->start) >= sizeof(Elf64_Ehdr)) {
+        if (v->r && vlen >= sizeof(Elf64_Ehdr)) {
             int is_unnamed = (v->path[0] == '\0');
             int is_anon_x  = (v->x && (strncmp(v->path, "[anon:", 6) == 0 ||
                                        strncmp(v->path, "[anon_shmem:", 12) == 0 ||
@@ -604,6 +783,22 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
         if (hb_is_verified_art_jit(snap, v)) continue;
         if (is_in_dl_exec_segs(snap, v->start)) continue;
         if (is_legit_file_exec_non_so(v->path)) continue;
+
+        /* LSP-A2a: Disguised unloaded /system/lib64/lib*.so 1-page r-xp + Private_Dirty + mlock(lo) trampoline!
+         * NEVER downgraded by has_gpu_or_webview! */
+        if ((strncmp(v->path, "/system/lib64/lib", 17) == 0 ||
+             strncmp(v->path, "/system_ext/lib64/lib", 21) == 0) &&
+            strstr(v->path, ".so") != NULL &&
+            vlen == pg &&
+            v->private_dirty_kb * 1024L >= (long)pg &&
+            (v->locked_kb * 1024L >= (long)pg || v->has_lo)) {
+            lsp_mlock_tramp++;
+            if (ev[0] == '\0') {
+                snprintf(ev, sizeof(ev), "LSP-A2a disguised unloaded .so mlock trampoline %s at 0x%lx (pd=%ldkB lo=%ldkB)",
+                         v->path, (unsigned long)v->start, v->private_dirty_kb, v->locked_kb);
+            }
+            continue;
+        }
 
         /* Unregistered executable VMA! Check if it has wiped-header anonymous ELF 3-segment topology:
          * [anon r-xp] adjacent (<= 64KB) to [anon r--p (RELRO, Private_Dirty > 0)] + [anon rw-p] */
@@ -651,11 +846,23 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
         }
     }
 
-    /* Closed Loop B: Registered dl_iterate_phdr module whose VMA has dev=00:00, inode=0 */
+    /* Closed Loop B: Registered dl_iterate_phdr module backed by anon VMA OR ZN-5 phantom path ("/jit-cache") */
     for (int i = 0; i < snap->dl_seg_count; i++) {
         const hb_dl_exec_seg_t *seg = &snap->dl_segs[i];
         if (seg->base == snap->auxv.at_sysinfo_ehdr) continue;
         if (strstr(seg->name, "vdso") != NULL) continue;
+        if (strcmp(seg->name, "/jit-cache") == 0) {
+            dl_phantom_hits++;
+            if (ev[0] == '\0') snprintf(ev, sizeof(ev), "ZN-5 dl_iterate_phdr spoofed name '/jit-cache'");
+        } else if (seg->name[0] == '/' && strstr(seg->name, "!/") == NULL) {
+            long acc = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)seg->name, F_OK, 0, 0, 0);
+            if (acc == -ENOENT) {
+                dl_phantom_hits++;
+                if (ev[0] == '\0') {
+                    snprintf(ev, sizeof(ev), "ZN-5 dl_iterate_phdr phantom path '%s' (ENOENT on disk)", seg->name);
+                }
+            }
+        }
         const hb_vma_t *v = hb_find_vma(snap, seg->start, 1);
         if (v && v->dev_major == 0 && v->dev_minor == 0 && v->inode == 0 &&
             strcmp(v->path, "[vdso]") != 0) {
@@ -667,27 +874,32 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
         }
     }
 
-    rep->smaps_anon_exec_hits = anon_elf_hits + anon_topo_hits + dl_anon_backing + unknown_exec_hard + rwx_hits;
+    rep->smaps_anon_exec_hits = anon_elf_hits + anon_topo_hits + dl_anon_backing + dl_phantom_hits +
+                                zn_alloc_hits + lsp_mlock_tramp + lsp_fault_trap + unknown_exec_hard + rwx_hits;
 
-    char raw[512] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"vmaCount\":%d,\"dlExecSegs\":%d,\"hasGpuOrWebview\":%s,"
-                 "\"anonElfHits\":%d,\"anon3SegTopoHits\":%d,\"dlAnonBacking\":%d,"
+                 "\"anonElfHits\":%d,\"anon3SegTopoHits\":%d,\"dlAnonBacking\":%d,\"dlPhantomHits\":%d,"
+                 "\"znAllocHits\":%d,\"lspMlockTramp\":%d,\"lspFaultTrap\":%d,"
                  "\"unknownExecHard\":%d,\"unknownExecSoft\":%d,\"rwxHits\":%d}",
                  snap->vma_count, snap->dl_seg_count, snap->has_gpu_or_webview ? "true" : "false",
-                 anon_elf_hits, anon_topo_hits, dl_anon_backing,
+                 anon_elf_hits, anon_topo_hits, dl_anon_backing, dl_phantom_hits,
+                 zn_alloc_hits, lsp_mlock_tramp, lsp_fault_trap,
                  unknown_exec_hard, unknown_exec_soft, rwx_hits);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    int hard = anon_elf_hits + anon_topo_hits + dl_anon_backing + unknown_exec_hard +
+    int hard = anon_elf_hits + anon_topo_hits + dl_anon_backing + dl_phantom_hits +
+               zn_alloc_hits + lsp_mlock_tramp + lsp_fault_trap + unknown_exec_hard +
                (!snap->has_gpu_or_webview ? rwx_hits : 0);
     if (hard > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "VMA/linker closed-loop break: anon_elf=%d 3seg_topo=%d dl_anon=%d unk_x=%d rwx=%d",
-                 anon_elf_hits, anon_topo_hits, dl_anon_backing, unknown_exec_hard, rwx_hits);
+                 "VMA/linker break: elf=%d topo=%d dl_anon=%d phant=%d zn_alloc=%d lsp(tr=%d,fp=%d) unk=%d",
+                 anon_elf_hits, anon_topo_hits, dl_anon_backing, dl_phantom_hits,
+                 zn_alloc_hits, lsp_mlock_tramp, lsp_fault_trap, unknown_exec_hard);
         hb_add_finding_ex(rep, "B4", "zygisk_anon_elf", "zygisk_mem",
                           "VMA↔Linker 三向闭环 / 隐身 ELF / 反伪装 JIT 审计",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED, sum, ev,
@@ -1095,5 +1307,335 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
                           2, 0, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_CLEAN,
                           "Process FDs, sealed memfd, peer sockets & threads clean",
                           cev, raw_env[0] ? raw_env : NULL);
+    }
+}
+
+/* ============================================================================
+ * [B10] ZN-2: [anon:cfi shadow] <-> dl_iterate_phdr Zero-Residue Audit
+ * Pierces builtin linker + anonymous_memory + DLCLOSE_MODULE_LIBRARY unload!
+ * ============================================================================ */
+typedef struct {
+    uintptr_t start;
+    uintptr_t end;
+} dl_env_t;
+
+typedef struct {
+    dl_env_t items[512];
+    int count;
+    size_t page_size;
+} dl_env_list_t;
+
+static int collect_dl_envelopes_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    dl_env_list_t *el = (dl_env_list_t *)data;
+    if (el->count >= 510) return 0;
+    size_t pg = el->page_size ? el->page_size : 4096;
+    uintptr_t min_a = (uintptr_t)-1, max_a = 0;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const Elf64_Phdr *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD || ph->p_memsz == 0) continue;
+        uintptr_t s = ((uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr) & ~(pg - 1);
+        uintptr_t e = ((uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr + (uintptr_t)ph->p_memsz + pg - 1) & ~(pg - 1);
+        if (s < min_a) min_a = s;
+        if (e > max_a) max_a = e;
+    }
+    if (max_a > min_a) {
+        el->items[el->count].start = min_a;
+        el->items[el->count].end   = max_a;
+        el->count++;
+    }
+    return 0;
+}
+
+void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_proc_snap_t *snap = &ctx->snap;
+    hb_native_report_t *rep = ctx->rep;
+    size_t pg = snap->page_size ? snap->page_size : 4096;
+
+    /* Bionic maps [anon:cfi shadow] as multiple adjacent VMAs: huge ---p regions plus small r--p regions.
+     * Index 0 (VA 0x0) ALWAYS starts at the lowest-address [anon:cfi shadow] VMA (including ---p!),
+     * while we ONLY mincore()/read the readable (r--p) slices! */
+    uintptr_t true_shadow_base = (uintptr_t)-1;
+    uintptr_t true_shadow_end = 0;
+    int readable_slices = 0;
+    for (int i = 0; i < snap->vma_count; i++) {
+        if (strcmp(snap->vmas[i].path, "[anon:cfi shadow]") == 0) {
+            if (snap->vmas[i].start < true_shadow_base) true_shadow_base = snap->vmas[i].start;
+            if (snap->vmas[i].end > true_shadow_end) true_shadow_end = snap->vmas[i].end;
+            if (snap->vmas[i].r) readable_slices++;
+        }
+    }
+
+    if (true_shadow_base == (uintptr_t)-1 || true_shadow_end <= true_shadow_base || readable_slices == 0) {
+        uint64_t dur = hb_monotonic_us() - t0;
+        hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
+                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "No readable [anon:cfi shadow] VMA present in process",
+                          "gracefully skipped (CFI shadow not initialized)",
+                          "{\"shadowFound\":false}");
+        return;
+    }
+
+    dl_env_list_t *envs = (dl_env_list_t *)calloc(1, sizeof(dl_env_list_t));
+    if (!envs) return;
+    envs->page_size = pg;
+    dl_iterate_phdr(collect_dl_envelopes_cb, envs);
+    if (snap->auxv.at_sysinfo_ehdr != 0 && envs->count < 512) {
+        envs->items[envs->count].start = snap->auxv.at_sysinfo_ehdr;
+        envs->items[envs->count].end   = snap->auxv.at_sysinfo_ehdr + pg * 4;
+        envs->count++;
+    }
+
+    /* Scan resident pages ONLY inside readable [anon:cfi shadow] slices -> 0 B RSS growth & exact slot index! */
+    unsigned char vec[1024];
+    size_t resident_pages = 0;
+    int unchecked_granules = 0;
+    int orphan_unmapped = 0;
+    int orphan_mapped = 0;
+    char ev[350] = "";
+
+    for (int sv = 0; sv < snap->vma_count; sv++) {
+        const hb_vma_t *sh = &snap->vmas[sv];
+        if (strcmp(sh->path, "[anon:cfi shadow]") != 0 || !sh->r || sh->end <= sh->start) continue;
+
+        for (uintptr_t cur = sh->start; cur < sh->end; ) {
+            size_t rem_pages = (size_t)((sh->end - cur) / pg);
+            size_t chunk_pages = (rem_pages > 1024) ? 1024 : rem_pages;
+            size_t chunk_bytes = chunk_pages * pg;
+
+            if (mincore((void *)cur, chunk_bytes, vec) == 0) {
+                for (size_t p = 0; p < chunk_pages; p++) {
+                    if (!(vec[p] & 1u)) continue;
+                    resident_pages++;
+                    const uint16_t *slots = (const uint16_t *)(cur + p * pg);
+                    size_t n_slots = pg / sizeof(uint16_t);
+                    size_t base_slot_idx = (size_t)((cur + p * pg - true_shadow_base) / sizeof(uint16_t));
+                    for (size_t si = 0; si < n_slots; si++) {
+                        if (slots[si] != 0x0001U) continue; /* CFIShadow::kUncheckedShadow == 1 */
+                        unchecked_granules++;
+                        uintptr_t g_start = (uintptr_t)(base_slot_idx + si) << 18;
+                        uintptr_t g_end   = g_start + (1ULL << 18);
+
+                        int intersects_dl = 0;
+                        for (int k = 0; k < envs->count; k++) {
+                            if (g_start < envs->items[k].end && g_end > envs->items[k].start) {
+                                intersects_dl = 1;
+                                break;
+                            }
+                        }
+                        if (!intersects_dl) {
+                            int has_vma = 0;
+                            const char *vname = "<unmapped>";
+                            for (int vi = 0; vi < snap->vma_count; vi++) {
+                                if (snap->vmas[vi].start < g_end && snap->vmas[vi].end > g_start) {
+                                    has_vma = 1;
+                                    vname = snap->vmas[vi].path[0] ? snap->vmas[vi].path : "<unnamed>";
+                                    break;
+                                }
+                            }
+                            if (has_vma) orphan_mapped++;
+                            else orphan_unmapped++;
+                            if (ev[0] == '\0') {
+                                snprintf(ev, sizeof(ev),
+                                         "CFI kUncheckedShadow(0x0001) orphan granule 0x%lx-0x%lx (%s, 0 dl_iterate_phdr overlap)",
+                                         (unsigned long)g_start, (unsigned long)g_end, vname);
+                            }
+                        }
+                    }
+                }
+            }
+            cur += chunk_bytes;
+        }
+    }
+
+    free(envs);
+
+    size_t shadow_mb = (size_t)((true_shadow_end - true_shadow_base) / (1024ULL * 1024ULL));
+    char raw[420] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"shadowFound\":true,\"shadowSizeMb\":%zu,\"readableSlices\":%d,\"residentPages\":%zu,"
+                 "\"uncheckedGranules\":%d,\"orphanUnmapped\":%d,\"orphanMapped\":%d}",
+                 shadow_mb, readable_slices, resident_pages, unchecked_granules, orphan_unmapped, orphan_mapped);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (orphan_unmapped > 0 || orphan_mapped > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "CFI shadow residue detected: orphan_unmapped=%d orphan_mapped=%d (total 0x0001=%d)",
+                 orphan_unmapped, orphan_mapped, unchecked_granules);
+        hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
+                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "CFI shadow intact (%zu resident pages, %d unchecked granules all match registered DSOs)",
+                 resident_pages, unchecked_granules);
+        hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
+                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
+                          "0 orphan kUncheckedShadow(0x0001) granules outside dl_iterate_phdr envelopes",
+                          raw[0] ? raw : NULL);
+    }
+}
+
+/* ============================================================================
+ * [B11] LSP-B1/B3: @lsp_dex2oat<stat_hex> Abstract UNIX Socket Kernel Oracle
+ * Detects LSPosed v2.2.3 EVEN WHEN APP IS UNSCOPED / NOT INJECTED / UMOUNTED!
+ * ============================================================================ */
+static int build_lsp_dex2oat_sockname(const char *path, char out[41]) {
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    const uint64_t fields[5] = {
+        (uint64_t)st.st_ino,
+        (uint64_t)st.st_dev,
+        (uint64_t)st.st_mtim.tv_nsec,
+        (uint64_t)st.st_mtim.tv_sec,
+        (uint64_t)st.st_size
+    };
+    static const char k_hex[] = "0123456789abcdef";
+    memcpy(out, "lsp_dex2oat", 11);
+    size_t len = 11;
+    int idx = 0;
+    uint64_t cur = 0;
+    while (len < 40) {
+        if (cur == 0) {
+            if (idx >= 5) break;
+            cur = fields[idx++];
+            continue;
+        }
+        out[len++] = k_hex[cur & 0xfU];
+        cur >>= 4;
+    }
+    out[len] = '\0';
+    return (int)len;
+}
+
+static int probe_abstract_unix_connect(const char *name, size_t len) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    addr.sun_path[0] = '\0';
+    if (len > sizeof(addr.sun_path) - 2) len = sizeof(addr.sun_path) - 2;
+    memcpy(addr.sun_path + 1, name, len);
+    socklen_t alen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + len);
+    int rc = connect(fd, (struct sockaddr *)&addr, alen);
+    int err = (rc == 0) ? 0 : errno;
+    close(fd);
+    return err;
+}
+
+void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+
+    /* 1. Negative calibration control: MUST return ECONNREFUSED (111) */
+    char ctrl_name[48];
+    int ctrl_len = snprintf(ctrl_name, sizeof(ctrl_name), "lsp_dex2oat_ctrl_%d", (int)getpid());
+    int ctrl_err = probe_abstract_unix_connect(ctrl_name, (size_t)ctrl_len);
+    int ctrl_valid = (ctrl_err == ECONNREFUSED);
+
+    static const char *const k_targets[] = {
+        "/apex/com.android.art/bin/dex2oat64",
+        "/apex/com.android.art/bin/dex2oat32",
+        "/apex/com.android.art/bin/dex2oatd64",
+        "/apex/com.android.art/bin/dex2oatd32",
+        "/apex/com.android.runtime/bin/dex2oat"
+    };
+
+    int probed_cnt = 0;
+    int sock_hits = 0;
+    int bind_mount_hits = 0;
+    char hit_ev[350] = "";
+    char first_sock[48] = "";
+    int first_err = -1;
+
+    for (size_t i = 0; i < sizeof(k_targets) / sizeof(k_targets[0]); i++) {
+        char sname[41];
+        int slen = build_lsp_dex2oat_sockname(k_targets[i], sname);
+        if (slen <= 0) continue;
+        probed_cnt++;
+
+        int err = probe_abstract_unix_connect(sname, (size_t)slen);
+        if (first_sock[0] == '\0') {
+            snprintf(first_sock, sizeof(first_sock), "%s", sname);
+            first_err = err;
+        }
+        /* Kernel unix_stream_connect() runs unix_find_other() BEFORE security_unix_stream_connect():
+         * absent -> ECONNREFUSED(111); present -> EACCES(13) / 0 / EAGAIN(11)! */
+        if (ctrl_valid && (err == EACCES || err == 0 || err == EAGAIN)) {
+            sock_hits++;
+            if (hit_ev[0] == '\0') {
+                snprintf(hit_ev, sizeof(hit_ev),
+                         "LSP-B1 active @%s for %s (connect err=%d vs ctrl ECONNREFUSED)",
+                         sname, k_targets[i], err);
+            }
+        }
+
+        /* LSP-B3 Tier-2 check: /apex/.../dex2oat* must reside on a read-only filesystem (W_OK == -EROFS) */
+        long wr = hb_raw_syscall6(__NR_faccessat, AT_FDCWD, (long)(uintptr_t)k_targets[i], W_OK, 0, 0, 0);
+        if (wr != -EROFS) {
+            struct statfs sfs;
+            if (statfs(k_targets[i], &sfs) == 0 && !(sfs.f_flags & ST_RDONLY)) {
+                bind_mount_hits++;
+                if (hit_ev[0] == '\0') {
+                    snprintf(hit_ev, sizeof(hit_ev),
+                             "LSP-B3 writable/bind-mounted %s (W_OK=%ld, f_flags=0x%lx)",
+                             k_targets[i], wr, (unsigned long)sfs.f_flags);
+                }
+            }
+        }
+    }
+
+    /* LSP-B3 Tier-3 check: dalvik.vm.dex2oat-flags=--inline-max-code-units=0 */
+    char dflags[PROP_VALUE_MAX] = "";
+    __system_property_get("dalvik.vm.dex2oat-flags", dflags);
+    int prop_noinline = (strstr(dflags, "--inline-max-code-units=0") != NULL);
+    if (prop_noinline && hit_ev[0] == '\0') {
+        snprintf(hit_ev, sizeof(hit_ev), "LSP-B3 dalvik.vm.dex2oat-flags='%s' (global no-inline resetprop!)", dflags);
+    }
+
+    char raw[480] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+                 "{\"ctrlErr\":%d,\"ctrlValid\":%s,\"targetsProbed\":%d,\"firstSock\":\"@%s\","
+                 "\"firstErr\":%d,\"sockHits\":%d,\"bindMountHits\":%d,"
+                 "\"dex2oatFlags\":\"%s\",\"propNoInline\":%d}",
+                 ctrl_err, ctrl_valid ? "true" : "false", probed_cnt, first_sock,
+                 first_err, sock_hits, bind_mount_hits, dflags, prop_noinline);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (sock_hits > 0 || bind_mount_hits > 0 || prop_noinline > 0) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+                 "LSPosed v2.x daemon/dex2oat active: sock=%d bind=%d prop_noinline=%d (ctrl=ECONNREFUSED)",
+                 sock_hits, bind_mount_hits, prop_noinline);
+        hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
+                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, hit_ev, raw[0] ? raw : NULL);
+    } else if (!ctrl_valid && probed_cnt > 0) {
+        hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
+                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "Abstract UNIX socket negative control did not return ECONNREFUSED",
+                          "skipped safely to prevent false positive", raw[0] ? raw : NULL);
+    } else {
+        char cev[220];
+        snprintf(cev, sizeof(cev), "probed=%d ctrl=ECONNREFUSED(111) first=@%s(err=%d) flags='%s'",
+                 probed_cnt, first_sock, first_err, dflags);
+        hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
+                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "No @lsp_dex2oat abstract socket or dex2oat wrapper detected",
+                          cev, raw[0] ? raw : NULL);
     }
 }

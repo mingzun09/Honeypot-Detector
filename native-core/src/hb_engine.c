@@ -32,6 +32,7 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_B1,  "B1",  "zygisk_smaps",        "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b1_smaps_relro_bti },
     { HB_P_B3,  "B3",  "zygisk_atexit",       "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b3_atexit_audit },
     { HB_P_B4,  "B4",  "zygisk_anon_elf",     "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b4_vma_closed_loop },
+    { HB_P_B10, "B10", "zygisk_cfi_shadow",   "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b10_cfi_shadow },
     { HB_P_C6,  "C6",  "ksu_global_residue",  "ksu_vfs",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_c6_global_residue },
     { HB_P_D3,  "D3",  "ksu_prop_integrity",  "ksu_abi",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_d3_prop_integrity },
     /* Phase 0b (still phase 0, runs after 0a snapshot freeze so disk mmap cannot pollute smaps) */
@@ -46,6 +47,7 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_C2,  "C2",  "ksu_vfs_mmap_w_ok",   "ksu_vfs",    3, HB_ISO_FORK,    DEP_SNAP | DEP_VFS_WALK, hb_probe_c2_vfs_mmap_w_ok },
     { HB_P_C4,  "C4",  "ksu_renameat2_tmpfs", "ksu_vfs",    3, HB_ISO_IN_PROC, DEP_SNAP | DEP_VFS_WALK, hb_probe_c4_renameat2_tmpfs },
     { HB_P_B6,  "B6",  "ksu_priority_inline", "ksu_abi",    3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b6_priority_inline },
+    { HB_P_B11, "B11", "lsp_dex2oat_oracle",  "zygisk_mem", 3, HB_ISO_IN_PROC, DEP_NONE,                hb_probe_b11_lsp_dex2oat_oracle },
     { HB_P_D2S, "D2S", "ksu_selinux",         "ksu_abi",    3, HB_ISO_IN_PROC, DEP_SNAP,                hb_probe_d2s_selinux_active },
 
     /* Phase 4: Segmented high side-effect disposable fork() children */

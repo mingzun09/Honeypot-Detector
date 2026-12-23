@@ -75,9 +75,39 @@ object ZygiskArtHoneyBadger {
             }
         }
 
+        // LSP-A1: LSPosed v2.2.3 XposedBridge.initXResources() -> lsplant::MakeClassInheritable
+        // mutates private Resources() (0x0002) & package-private TypedArray(Resources) (0x0000) to PROTECTED (0x0004)!
+        var resCtorMods = -1
+        var resMutated = false
+        runCatching {
+            val ctor = android.content.res.Resources::class.java.getDeclaredConstructor()
+            resCtorMods = ctor.modifiers
+            checked++
+            if (Modifier.isProtected(resCtorMods)) {
+                resMutated = true
+                tampered += "LSP-A1 Resources() ctor mutated to PROTECTED (mods=0x${resCtorMods.toString(16)})!"
+            }
+        }
+        var taCtorMods = -1
+        var taMutated = false
+        runCatching {
+            val ctor = android.content.res.TypedArray::class.java
+                .getDeclaredConstructor(android.content.res.Resources::class.java)
+            taCtorMods = ctor.modifiers
+            checked++
+            if (Modifier.isProtected(taCtorMods)) {
+                taMutated = true
+                tampered += "LSP-A1 TypedArray(Resources) ctor mutated to PROTECTED (mods=0x${taCtorMods.toString(16)})!"
+            }
+        }
+
         val raw = JSONObject().apply {
             put("overloadsChecked", checked)
             put("spiChecked", spiChecked)
+            put("resCtorMods", if (resCtorMods >= 0) "0x${resCtorMods.toString(16)}" else "n/a")
+            put("resMutated", resMutated)
+            put("taCtorMods", if (taCtorMods >= 0) "0x${taCtorMods.toString(16)}" else "n/a")
+            put("taMutated", taMutated)
             put("tamperedCount", tampered.size)
             put("pmClass", context.packageManager.javaClass.name)
             put("methods", JSONArray(checkedNames))
@@ -88,11 +118,15 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_method",
                 domain = "zygisk_art",
-                title = "ART 纯 Java 方法 Native 标志篡改审计 (LSPlant/LSPosed)",
+                title = "ART 方法 Native 标志与 Resources 构造器篡改审计 (LSPosed/LSPlant)",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
-                summary = "${tampered.size} 个核心纯 Java 框架方法被篡改为 native 入口",
+                summary = if (resMutated || taMutated) {
+                    "LSP-A1 检出 Resources/TypedArray 构造器被篡改为 PROTECTED (LSPosed MakeClassInheritable!)"
+                } else {
+                    "${tampered.size} 个核心纯 Java 框架方法被篡改为 native 入口"
+                },
                 evidence = tampered.joinToString("; "),
                 code = "B8",
                 phase = 2,
@@ -103,12 +137,12 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_method",
                 domain = "zygisk_art",
-                title = "ART 纯 Java 方法 Native 标志篡改审计 (LSPlant/LSPosed)",
+                title = "ART 方法 Native 标志与 Resources 构造器篡改审计 (LSPosed/LSPlant)",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "核心框架方法修饰符完整（已核验 $checked 个重载，无 LSPlant native 翻转）",
-                evidence = "PackageManager / ActivityManager / KeyStore / File / Runtime 均保持纯 Java",
+                summary = "核心框架方法与 Resources/TypedArray 构造器修饰符完整（已核验 $checked 项）",
+                evidence = "PackageManager / ActivityManager / KeyStore / Resources()=0x${resCtorMods.coerceAtLeast(0).toString(16)} / TypedArray()=0x${taCtorMods.coerceAtLeast(0).toString(16)} 完整",
                 code = "B8",
                 phase = 2,
                 durationUs = dur,

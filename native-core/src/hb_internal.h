@@ -123,11 +123,13 @@ typedef struct {
     uint8_t r, w, x, p, s;
     uint8_t has_bt;       /* VmFlags contains "bt" */
     uint8_t has_mt;       /* VmFlags contains "mt" */
+    uint8_t has_lo;       /* VmFlags contains "lo" (mlock) */
     long size_kb;
     long rss_kb;
     long shared_dirty_kb;
     long private_dirty_kb;
     long anon_kb;
+    long locked_kb;       /* smaps Locked: kB */
     char path[256];
 } hb_vma_t;
 
@@ -201,7 +203,10 @@ typedef struct {
     int mounts_lines;
     int mountstats_lines;
     int mountstats_errno;
+    int ro_mount_lines;
+    uint32_t ro_mount_hash;
     dev_t data_dev;
+    uint64_t data_mnt_id_unique;
 
     /* dl_iterate_phdr executable segment table */
     hb_dl_exec_seg_t *dl_segs;
@@ -251,6 +256,7 @@ typedef struct {
     int c5_mntid_32_64_split_hits;
     int c5_starburst_dir_hits;
     int c5_hidden_mnt_root_hits;
+    int c5_late_mount_inv_hits;
     int c5_statx_unique_supported;
     char c5_first_ev[340];
 
@@ -285,6 +291,7 @@ int hb_raw_read_file(const char *path, char **out_buf, size_t *out_len, int *out
 long hb_raw_statx(int dirfd, const char *path, int flags, unsigned int mask, hb_statx_t *stx);
 int hb_is_legit_oem_overlay(const hb_mnt_t *m);
 int hb_is_ro_system_partition(const char *mp);
+uint32_t hb_hash_ro_mountinfo_buf(const char *buf, int *out_lines, int *out_ro_lines, int *out_debugfs);
 const hb_mnt_t *hb_find_covering_mount(const hb_mnt_t *mnts, int n, const char *path);
 const hb_vma_t *hb_find_vma(const hb_proc_snap_t *snap, uintptr_t raw_addr, int is_code);
 int hb_is_range_readable(const hb_proc_snap_t *snap, uintptr_t raw_addr, size_t len);
@@ -306,6 +313,8 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx);
 void hb_probe_b3_atexit_audit(hb_ctx_t *ctx);
 void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx);
 void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx);
+void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx);
+void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx);
 
 /* VFS / Metamodules / Kernel Root domain (hb_ksu.c) */
 void hb_probe_c5_mount_matrix(hb_ctx_t *ctx);

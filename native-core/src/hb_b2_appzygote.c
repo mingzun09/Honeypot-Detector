@@ -368,17 +368,57 @@ char *hb_run_b2_probe_json_alloc(const char *lib_a, const char *lib_b) {
 }
 
 /* ============================================================================
- * [D1 + D2] AppZygote (u:r:app_zygote:s0, UID 90xxx) SELinux Policy Oracle
- *           & IsolatedApp (u:r:isolated_app:s0, UID 99xxx) View Probe
+ * [D1 + D2 + B9] AppZygote (u:r:app_zygote:s0, UID 90xxx) Dynamic SELinux Oracle
+ *                (J2 KSU late-load / ZN-1 / LSP-B2) & IsolatedApp (99xxx) View
  * ============================================================================ */
+static int read_selinux_int(const char *path, int fallback) {
+    char *buf = NULL;
+    if (hb_raw_read_file(path, &buf, NULL, NULL) != 0 || !buf) return fallback;
+    int v = atoi(buf);
+    free(buf);
+    return (v > 0) ? v : fallback;
+}
+
+static uint32_t read_selinux_perm_bit(const char *cls_name, const char *perm_name) {
+    char p[160];
+    snprintf(p, sizeof(p), "/sys/fs/selinux/class/%s/perms/%s", cls_name, perm_name);
+    int idx = read_selinux_int(p, 0);
+    if (idx <= 0 || idx > 32) return 0u;
+    return 1u << (idx - 1);
+}
+
+static void probe_selinux_context_exists(const char *ctx_str, int *out_rc, int *out_err) {
+    *out_rc = -1;
+    *out_err = 0;
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/context",
+                              O_RDWR | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) {
+        *out_err = (int)(-fd);
+        return;
+    }
+    long w = write((int)fd, ctx_str, strlen(ctx_str));
+    if (w < 0) {
+        *out_rc = -1;
+        *out_err = errno;
+    } else {
+        *out_rc = (int)w;
+    }
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+}
+
 static void probe_selinux_access_av(
     const char *sctx, const char *tctx, int tclass,
-    int *out_rc, int *out_err, uint32_t *out_allowed, uint32_t *out_flags
+    int *out_rc, int *out_err, uint32_t *out_allowed, uint32_t *out_flags, uint32_t *out_seqno
 ) {
     *out_rc = -1;
     *out_err = 0;
     *out_allowed = 0;
     *out_flags = 0;
+    if (out_seqno) *out_seqno = 0;
+    if (tclass <= 0) {
+        *out_err = EINVAL;
+        return;
+    }
 
     long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/access",
                               O_RDWR | O_CLOEXEC, 0, 0, 0);
@@ -399,57 +439,70 @@ static void probe_selinux_access_av(
         if (r > 0) {
             resp[r] = '\0';
             unsigned int allowed = 0, decided = 0, aa = 0, ad = 0, seq = 0, fl = 0;
-            if (sscanf(resp, "%x %x %x %x %u %x", &allowed, &decided, &aa, &ad, &seq, &fl) >= 1) {
-                *out_allowed = allowed;
-                *out_flags = fl;
-            }
+            int n = sscanf(resp, "%x %x %x %x %u %x", &allowed, &decided, &aa, &ad, &seq, &fl);
+            if (n >= 1) *out_allowed = allowed;
+            if (n >= 5 && out_seqno) *out_seqno = seq;
+            if (n >= 6) *out_flags = fl;
         }
     }
     hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
 }
 
-static uint32_t hash_ro_mountinfo(const char *buf, int *out_lines, int *out_ro_lines, int *out_debugfs) {
-    uint32_t h = 2166136261u;
-    int lines = 0, ro_lines = 0, dbg = 0;
-    if (buf) {
-        const char *p = buf;
-        while (*p) {
-            const char *nl = strchr(p, '\n');
-            size_t len = nl ? (size_t)(nl - p) : strlen(p);
-            lines++;
-            char tmp[512];
-            if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
-            memcpy(tmp, p, len);
-            tmp[len] = '\0';
-            int mid = 0, pid = 0;
-            unsigned maj = 0, min = 0;
-            char root[96] = "", mp[160] = "", opts[96] = "";
-            if (sscanf(tmp, "%d %d %u:%u %95s %159s %95s", &mid, &pid, &maj, &min, root, mp, opts) == 7) {
-                char *sep = strstr(tmp, " - ");
-                char fs[40] = "";
-                if (sep) sscanf(sep + 3, "%39s", fs);
-                if (strcmp(fs, "debugfs") == 0 && strncmp(mp, "/sys/kernel/debug", 17) != 0) dbg++;
-                if (strncmp(mp, "/system", 7) == 0 || strncmp(mp, "/vendor", 7) == 0 ||
-                    strncmp(mp, "/product", 8) == 0 || strncmp(mp, "/odm", 4) == 0 ||
-                    strncmp(mp, "/my_", 4) == 0) {
-                    ro_lines++;
-                    /* Hash canonical (mp + fs + maj:min), independent of mnt_id */
-                    char canon[220];
-                    int cl = snprintf(canon, sizeof(canon), "%s|%s|%u:%u", mp, fs, maj, min);
-                    for (int k = 0; k < cl; k++) {
-                        h ^= (uint8_t)canon[k];
-                        h *= 16777619u;
-                    }
+static int probe_light_erofs_and_rename(int *out_erofs_anom, int *out_rename_anom) {
+    int erofs_anom = 0, rename_anom = 0;
+    static const char *const k_dirs[] = { "/vendor/etc/display", "/system/etc" };
+    for (size_t i = 0; i < 2; i++) {
+        struct statfs sfs;
+        if (statfs(k_dirs[i], &sfs) != 0 || (unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1) continue;
+        long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_dirs[i],
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+        if (dfd < 0) continue;
+        char dbuf[4096];
+        long nr = hb_raw_syscall6(__NR_getdents64, dfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
+        int checked = 0;
+        for (long pos = 0; pos < nr && checked < 48; ) {
+            const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
+            pos += de->d_reclen;
+            if (de->d_name[0] == '.') continue;
+            hb_statx_t stx;
+            if (hb_raw_statx((int)dfd, de->d_name, AT_SYMLINK_NOFOLLOW,
+                             HB_STATX_BASIC_STATS | HB_STATX_BTIME, &stx) == 0 && S_ISREG(stx.stx_mode)) {
+                checked++;
+                uint64_t fsm = stx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
+                if (fsm != (HB_STATX_ATTR_COMPRESSED | HB_STATX_ATTR_IMMUTABLE) ||
+                    (stx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0 ||
+                    (stx.stx_mask & HB_STATX_BTIME) != 0) {
+                    erofs_anom++;
                 }
             }
-            if (!nl) break;
-            p = nl + 1;
         }
+        hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
     }
-    if (out_lines) *out_lines = lines;
-    if (out_ro_lines) *out_ro_lines = ro_lines;
-    if (out_debugfs) *out_debugfs = dbg;
-    return h;
+
+    /* J4: Lightweight C4 renameat2(276) across 4 RO parent->child pairs */
+    static const char *const k_pairs[4][2] = {
+        { "/system", "/system/etc" },
+        { "/system", "/system/bin" },
+        { "/vendor", "/vendor/etc" },
+        { "/product", "/product/etc" }
+    };
+    for (size_t i = 0; i < 4; i++) {
+        long pfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_pairs[i][0],
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+        long cfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_pairs[i][1],
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+        if (pfd >= 0 && cfd >= 0) {
+            long r = hb_raw_syscall6(__NR_renameat2, pfd, (long)(uintptr_t)"_hb_no_p",
+                                     cfd, (long)(uintptr_t)"_hb_no_c", 0, 0);
+            if (r == -EXDEV) rename_anom++;
+        }
+        if (pfd >= 0) hb_raw_syscall6(__NR_close, pfd, 0, 0, 0, 0, 0);
+        if (cfd >= 0) hb_raw_syscall6(__NR_close, cfd, 0, 0, 0, 0, 0);
+    }
+
+    if (out_erofs_anom) *out_erofs_anom = erofs_anom;
+    if (out_rename_anom) *out_rename_anom = rename_anom;
+    return 0;
 }
 
 struct az_se_status_t {
@@ -476,33 +529,124 @@ char *hb_run_appzygote_probe_json_alloc(void) {
         free(cbuf);
     }
 
-    /* 1. DirtySepolicy / selinuxfs compute_av bitmask oracle (0 FP on stock AOSP user build!
-     * Stock user plat_sepolicy.cil DOES define empty (type su) with allowed=0x4, flags=0;
-     * real KernelSU/SukiSU/Magisk policy injection grants allowed==0xffffffff and/or permissive flags&1!) */
+    /* 0. Dynamic SELinux class/perm resolution (zero hardcoded numbers across Android 13-18!) */
+    int cls_proc  = read_selinux_int("/sys/fs/selinux/class/process/index", 2);
+    int cls_proc2 = read_selinux_int("/sys/fs/selinux/class/process2/index", 0);
+    int cls_cap   = read_selinux_int("/sys/fs/selinux/class/capability/index", 0);
+    int cls_file  = read_selinux_int("/sys/fs/selinux/class/file/index", 0);
+
+    uint32_t bit_execmem   = read_selinux_perm_bit("process", "execmem");
+    uint32_t bit_chroot    = read_selinux_perm_bit("capability", "sys_chroot");
+    uint32_t bit_file_open = read_selinux_perm_bit("file", "open");
+    uint32_t bit_file_read = read_selinux_perm_bit("file", "read");
+    uint32_t bit_file_exec = read_selinux_perm_bit("file", "execute");
+    uint32_t bit_nosuid    = read_selinux_perm_bit("process2", "nosuid_transition");
+
+    /* 1a. /sys/fs/selinux/context existence oracle (J2 + ZN-1 + LSP-B2) with positive & negative controls */
+    int ctx_pos_rc = -1, ctx_pos_err = 0;
+    int ctx_neg_rc = -1, ctx_neg_err = 0;
+    int ctx_unshare_rc = -1, ctx_unshare_err = 0;
+    int ctx_lspfile_rc = -1, ctx_lspfile_err = 0;
+    int ctx_ksu_rc = -1, ctx_ksu_err = 0;
+    int ctx_ksufile_rc = -1, ctx_ksufile_err = 0;
+    int ctx_adbroot_rc = -1, ctx_adbroot_err = 0;
+    int ctx_mag_rc = -1, ctx_mag_err = 0;
+    int ctx_magfile_rc = -1, ctx_magfile_err = 0;
+
+    probe_selinux_context_exists("u:r:untrusted_app:s0", &ctx_pos_rc, &ctx_pos_err);
+    probe_selinux_context_exists("u:r:_hb_no_type:s0", &ctx_neg_rc, &ctx_neg_err);
+    probe_selinux_context_exists("u:object_r:unshare_lock_file:s0", &ctx_unshare_rc, &ctx_unshare_err);
+    probe_selinux_context_exists("u:object_r:lsposed_file:s0", &ctx_lspfile_rc, &ctx_lspfile_err);
+    probe_selinux_context_exists("u:r:ksu:s0", &ctx_ksu_rc, &ctx_ksu_err);
+    probe_selinux_context_exists("u:object_r:ksu_file:s0", &ctx_ksufile_rc, &ctx_ksufile_err);
+    probe_selinux_context_exists("u:r:adbroot:s0", &ctx_adbroot_rc, &ctx_adbroot_err);
+    probe_selinux_context_exists("u:r:magisk:s0", &ctx_mag_rc, &ctx_mag_err);
+    probe_selinux_context_exists("u:object_r:magisk_file:s0", &ctx_magfile_rc, &ctx_magfile_err);
+
+    /* 1b. DirtySepolicy / compute_av bitmask + avd.seqno (5th field!) oracle */
     int acc_su_rc = -1, acc_su_err = 0;
-    uint32_t acc_su_allow = 0, acc_su_flags = 0;
-    probe_selinux_access_av("u:r:su:s0", "u:r:init:s0", 2,
-                            &acc_su_rc, &acc_su_err, &acc_su_allow, &acc_su_flags);
+    uint32_t acc_su_allow = 0, acc_su_flags = 0, acc_su_seq = 0;
+    probe_selinux_access_av("u:r:su:s0", "u:r:init:s0", cls_proc,
+                            &acc_su_rc, &acc_su_err, &acc_su_allow, &acc_su_flags, &acc_su_seq);
 
     int acc_ksu_rc = -1, acc_ksu_err = 0;
-    uint32_t acc_ksu_allow = 0, acc_ksu_flags = 0;
-    probe_selinux_access_av("u:r:ksu:s0", "u:r:init:s0", 2,
-                            &acc_ksu_rc, &acc_ksu_err, &acc_ksu_allow, &acc_ksu_flags);
+    uint32_t acc_ksu_allow = 0, acc_ksu_flags = 0, acc_ksu_seq = 0;
+    probe_selinux_access_av("u:r:ksu:s0", "u:r:init:s0", cls_proc,
+                            &acc_ksu_rc, &acc_ksu_err, &acc_ksu_allow, &acc_ksu_flags, &acc_ksu_seq);
 
     int acc_mag_rc = -1, acc_mag_err = 0;
-    uint32_t acc_mag_allow = 0, acc_mag_flags = 0;
-    probe_selinux_access_av("u:r:magisk:s0", "u:r:init:s0", 2,
-                            &acc_mag_rc, &acc_mag_err, &acc_mag_allow, &acc_mag_flags);
+    uint32_t acc_mag_allow = 0, acc_mag_flags = 0, acc_mag_seq = 0;
+    probe_selinux_access_av("u:r:magisk:s0", "u:r:init:s0", cls_proc,
+                            &acc_mag_rc, &acc_mag_err, &acc_mag_allow, &acc_mag_flags, &acc_mag_seq);
 
     int acc_base_rc = -1, acc_base_err = 0;
-    uint32_t acc_base_allow = 0, acc_base_flags = 0;
-    probe_selinux_access_av("u:r:untrusted_app:s0", "u:r:init:s0", 2,
-                            &acc_base_rc, &acc_base_err, &acc_base_allow, &acc_base_flags);
+    uint32_t acc_base_allow = 0, acc_base_flags = 0, acc_base_seq = 0;
+    probe_selinux_access_av("u:r:untrusted_app:s0", "u:r:init:s0", cls_proc,
+                            &acc_base_rc, &acc_base_err, &acc_base_allow, &acc_base_flags, &acc_base_seq);
 
-    /* 2. /sys/fs/selinux/status ABI & fake_status penetration oracle */
+    /* 1c. ZN-1 & LSP-B2 AOSP CTS neverallow violation edges */
+    int edge_rc = -1, edge_err = 0;
+    uint32_t edge_allow = 0, edge_fl = 0, edge_seq = 0;
+    int ss_execmem = 0, zyg_execmem = 0, zyg_chroot = 0, zyg_nsfs_or = 0;
+    int ss_apk_exec = 0, artd_nosuid = 0, inst_nosuid = 0;
+
+    if (bit_execmem) {
+        probe_selinux_access_av("u:r:system_server:s0", "u:r:system_server:s0", cls_proc,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_execmem)) ss_execmem = 1;
+
+        probe_selinux_access_av("u:r:zygote:s0", "u:r:zygote:s0", cls_proc,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_execmem)) zyg_execmem = 1;
+    }
+    if (cls_cap > 0 && bit_chroot) {
+        probe_selinux_access_av("u:r:zygote:s0", "u:r:zygote:s0", cls_cap,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_chroot)) zyg_chroot = 1;
+    }
+    if (cls_file > 0 && bit_file_open && bit_file_read) {
+        probe_selinux_access_av("u:r:zygote:s0", "u:object_r:nsfs:s0", cls_file,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & (bit_file_open | bit_file_read)) == (bit_file_open | bit_file_read)) {
+            zyg_nsfs_or = 1;
+        }
+    }
+    if (cls_file > 0 && bit_file_exec) {
+        probe_selinux_access_av("u:r:system_server:s0", "u:object_r:apk_data_file:s0", cls_file,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_file_exec)) ss_apk_exec = 1;
+    }
+    if (cls_proc2 > 0 && bit_nosuid) {
+        probe_selinux_access_av("u:r:artd:s0", "u:r:dex2oat:s0", cls_proc2,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_nosuid)) artd_nosuid = 1;
+
+        probe_selinux_access_av("u:r:installd:s0", "u:r:dex2oat:s0", cls_proc2,
+                                &edge_rc, &edge_err, &edge_allow, &edge_fl, &edge_seq);
+        if (edge_rc > 0 && (edge_allow & bit_nosuid)) inst_nosuid = 1;
+    }
+
+    /* 2a. /sys/fs/selinux/enforce O_RDONLY inside AppZygote (J2 cross-check) */
+    int enf_file_err = 0, enf_file_val = -1;
+    long efd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/enforce",
+                               O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (efd < 0) {
+        enf_file_err = (int)(-efd);
+    } else {
+        char ec = 0;
+        if (hb_raw_syscall6(__NR_read, efd, (long)(uintptr_t)&ec, 1, 0, 0, 0) == 1) {
+            if (ec == '0') enf_file_val = 0;
+            else if (ec == '1') enf_file_val = 1;
+        }
+        hb_raw_syscall6(__NR_close, efd, 0, 0, 0, 0, 0);
+    }
+
+    /* 2b. /sys/fs/selinux/status ABI & deep fake_status penetration oracle (J2) */
     int st_open_err = 0, st_rd_ok = 0, st_mm_ok = 0, st_mm_err = 0;
-    int st_mm_off_err = 0, st_mm_2pg_err = 0, st_mprot_err = 0;
+    int st_mm_off_err = 0, st_mm_2pg_err = 0, st_mm_rw_err = 0, st_mprot_err = 0;
     int st_fstat_mismatch = 0, st_fdlink_mismatch = 0;
+    int st_magic_ok = -1, st_pread_ok = -1;
+    long long st_size = -1;
     int st_vmflags_ok = -1;
     char st_vmflags[96] = "";
     char st_fdlink[160] = "";
@@ -517,7 +661,12 @@ char *hb_run_appzygote_probe_json_alloc(void) {
     } else {
         struct stat pst, fst;
         if (stat("/sys/fs/selinux/status", &pst) == 0 && fstat((int)sfd, &fst) == 0) {
+            st_size = (long long)fst.st_size;
             if (pst.st_dev != fst.st_dev || pst.st_ino != fst.st_ino) st_fstat_mismatch = 1;
+        }
+        struct statfs sfs;
+        if (fstatfs((int)sfd, &sfs) == 0) {
+            st_magic_ok = ((unsigned long)sfs.f_type == 0xf97cff8cUL) ? 1 : 0; /* SELINUX_MAGIC */
         }
         char fdp[64];
         snprintf(fdp, sizeof(fdp), "/proc/self/fd/%ld", sfd);
@@ -530,13 +679,18 @@ char *hb_run_appzygote_probe_json_alloc(void) {
 
         if (read((int)sfd, &rs, sizeof(rs)) == (ssize_t)sizeof(rs)) st_rd_ok = 1;
 
+        /* J2: pread64(offset=4) MUST return 16B starting at rs.sequence (catches naive read hooks ignoring *ppos!) */
+        if (st_rd_ok) {
+            uint32_t pbuf[4] = {0};
+            long pr = hb_raw_syscall6(__NR_pread64, sfd, (long)(uintptr_t)pbuf, 16, 4, 0, 0);
+            st_pread_ok = (pr == 16 && pbuf[0] == rs.sequence) ? 1 : 0;
+        }
+
         void *p = mmap(NULL, pg, PROT_READ, MAP_SHARED, (int)sfd, 0);
         if (p != MAP_FAILED) {
             memcpy(&ms, p, sizeof(ms));
             st_mm_ok = 1;
 
-            /* Inspect VmFlags in /proc/self/smaps for this exact mapping!
-             * Native selinuxfs sel_mmap_status sets VM_IO|VM_PFNMAP|VM_DONTEXPAND|VM_DONTDUMP and clears VM_MAYWRITE. */
             char *sm = NULL;
             if (hb_raw_read_file("/proc/self/smaps", &sm, NULL, NULL) == 0 && sm) {
                 char hex_start[32];
@@ -563,7 +717,6 @@ char *hb_run_appzygote_probe_json_alloc(void) {
                 free(sm);
             }
 
-            /* mprotect(PROT_READ|PROT_WRITE) MUST fail with EACCES (13) on native status page */
             if (mprotect(p, pg, PROT_READ | PROT_WRITE) == 0) st_mprot_err = 0;
             else st_mprot_err = errno;
 
@@ -572,7 +725,10 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             st_mm_err = errno;
         }
 
-        /* Native selinuxfs ABI: non-zero offset (pg) and size > 1 page (2*pg) MUST return -EIO (5)! */
+        void *p_rw = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_SHARED, (int)sfd, 0);
+        if (p_rw != MAP_FAILED) { st_mm_rw_err = 0; munmap(p_rw, pg); }
+        else st_mm_rw_err = errno;
+
         void *p_off = mmap(NULL, pg, PROT_READ, MAP_SHARED, (int)sfd, (off_t)pg);
         if (p_off != MAP_FAILED) { st_mm_off_err = 0; munmap(p_off, pg); }
         else st_mm_off_err = errno;
@@ -584,43 +740,63 @@ char *hb_run_appzygote_probe_json_alloc(void) {
         hb_raw_syscall6(__NR_close, sfd, 0, 0, 0, 0, 0);
     }
 
-    /* 3. Mountinfo summary for D2 cross-process diff */
+    /* 3. Mountinfo summary + J4 lightweight C1/C4 inside AppZygote (90xxx) */
     char *mibuf = NULL;
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
-        ro_hash = hash_ro_mountinfo(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         free(mibuf);
     }
+    int az_erofs_anom = 0, az_rename_anom = 0;
+    probe_light_erofs_and_rename(&az_erofs_anom, &az_rename_anom);
 
     uint64_t dur = hb_monotonic_us() - t0;
-    char *out = (char *)malloc(4096);
+    char *out = (char *)malloc(8192);
     if (out) {
-        snprintf(out, 4096,
+        snprintf(out, 8192,
             "{"
             "\"role\":\"app_zygote\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
-            "\"accSu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
-            "\"accKsu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
-            "\"accMagisk\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
-            "\"accBase\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u},"
+            "\"cls\":{\"proc\":%d,\"proc2\":%d,\"cap\":%d,\"file\":%d},"
+            "\"ctxOracle\":{\"posRc\":%d,\"negRc\":%d,\"negErr\":%d,"
+            "\"unshareLockRc\":%d,\"lsposedFileRc\":%d,\"ksuRc\":%d,\"ksuFileRc\":%d,"
+            "\"adbrootRc\":%d,\"magiskRc\":%d,\"magiskFileRc\":%d},"
+            "\"accSu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u,\"seq\":%u},"
+            "\"accKsu\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u,\"seq\":%u},"
+            "\"accMagisk\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u,\"seq\":%u},"
+            "\"accBase\":{\"rc\":%d,\"err\":%d,\"allow\":\"0x%x\",\"flags\":%u,\"seq\":%u},"
+            "\"edges\":{\"ssExecmem\":%d,\"zygExecmem\":%d,\"zygChroot\":%d,\"zygNsfsOr\":%d,"
+            "\"ssApkExec\":%d,\"artdNosuid\":%d,\"instNosuid\":%d},"
+            "\"enfFileErr\":%d,\"enfFileVal\":%d,"
             "\"statusOpenErr\":%d,\"fstatMismatch\":%d,\"fdlinkMismatch\":%d,\"fdlink\":\"%s\","
+            "\"stMagicOk\":%d,\"stSize\":%lld,\"stPreadOk\":%d,"
             "\"rdOk\":%d,\"rdSeq\":%u,\"rdEnf\":%u,\"rdPl\":%u,"
             "\"mmOk\":%d,\"mmErr\":%d,\"mmSeq\":%u,\"mmEnf\":%u,\"mmPl\":%u,"
-            "\"mmOffErr\":%d,\"mm2PgErr\":%d,\"mprotErr\":%d,"
+            "\"mmOffErr\":%d,\"mm2PgErr\":%d,\"mmRwErr\":%d,\"mprotErr\":%d,"
             "\"vmFlagsOk\":%d,\"vmFlags\":\"%s\","
-            "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\",\"nonStdDebugfs\":%d"
+            "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
+            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
             "}",
             pid, uid, se_ctx, (unsigned long long)dur,
-            acc_su_rc, acc_su_err, acc_su_allow, acc_su_flags,
-            acc_ksu_rc, acc_ksu_err, acc_ksu_allow, acc_ksu_flags,
-            acc_mag_rc, acc_mag_err, acc_mag_allow, acc_mag_flags,
-            acc_base_rc, acc_base_err, acc_base_allow, acc_base_flags,
+            cls_proc, cls_proc2, cls_cap, cls_file,
+            ctx_pos_rc, ctx_neg_rc, ctx_neg_err,
+            ctx_unshare_rc, ctx_lspfile_rc, ctx_ksu_rc, ctx_ksufile_rc,
+            ctx_adbroot_rc, ctx_mag_rc, ctx_magfile_rc,
+            acc_su_rc, acc_su_err, acc_su_allow, acc_su_flags, acc_su_seq,
+            acc_ksu_rc, acc_ksu_err, acc_ksu_allow, acc_ksu_flags, acc_ksu_seq,
+            acc_mag_rc, acc_mag_err, acc_mag_allow, acc_mag_flags, acc_mag_seq,
+            acc_base_rc, acc_base_err, acc_base_allow, acc_base_flags, acc_base_seq,
+            ss_execmem, zyg_execmem, zyg_chroot, zyg_nsfs_or,
+            ss_apk_exec, artd_nosuid, inst_nosuid,
+            enf_file_err, enf_file_val,
             st_open_err, st_fstat_mismatch, st_fdlink_mismatch, st_fdlink,
+            st_magic_ok, st_size, st_pread_ok,
             st_rd_ok, rs.sequence, rs.enforcing, rs.policyload,
             st_mm_ok, st_mm_err, ms.sequence, ms.enforcing, ms.policyload,
-            st_mm_off_err, st_mm_2pg_err, st_mprot_err,
+            st_mm_off_err, st_mm_2pg_err, st_mm_rw_err, st_mprot_err,
             st_vmflags_ok, st_vmflags,
-            mi_lines, ro_lines, ro_hash, dbg_cnt);
+            mi_lines, ro_lines, ro_hash,
+            dbg_cnt, az_erofs_anom, az_rename_anom);
     }
     return out;
 }
@@ -642,40 +818,12 @@ char *hb_run_isolated_view_json_alloc(void) {
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
-        ro_hash = hash_ro_mountinfo(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
         free(mibuf);
     }
 
-    /* Quick EROFS statx check on /vendor/etc/display + /system/etc to spot umount/NoMount leaks in 99xxx */
-    int erofs_anom = 0;
-    static const char *const k_dirs[] = { "/vendor/etc/display", "/system/etc" };
-    for (size_t i = 0; i < 2; i++) {
-        struct statfs sfs;
-        if (statfs(k_dirs[i], &sfs) != 0 || (unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1) continue;
-        long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_dirs[i],
-                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
-        if (dfd < 0) continue;
-        char dbuf[4096];
-        long nr = hb_raw_syscall6(__NR_getdents64, dfd, (long)(uintptr_t)dbuf, sizeof(dbuf), 0, 0, 0);
-        int checked = 0;
-        for (long pos = 0; pos < nr && checked < 64; ) {
-            const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
-            pos += de->d_reclen;
-            if (de->d_name[0] == '.') continue;
-            hb_statx_t stx;
-            if (hb_raw_statx((int)dfd, de->d_name, AT_SYMLINK_NOFOLLOW,
-                             HB_STATX_BASIC_STATS | HB_STATX_BTIME, &stx) == 0 && S_ISREG(stx.stx_mode)) {
-                checked++;
-                uint64_t fsm = stx.stx_attributes_mask & HB_FS_ATTR_MASK_FILTER;
-                if (fsm != (HB_STATX_ATTR_COMPRESSED | HB_STATX_ATTR_IMMUTABLE) ||
-                    (stx.stx_attributes & HB_STATX_ATTR_IMMUTABLE) == 0 ||
-                    (stx.stx_mask & HB_STATX_BTIME) != 0) {
-                    erofs_anom++;
-                }
-            }
-        }
-        hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
-    }
+    int erofs_anom = 0, rename_anom = 0;
+    probe_light_erofs_and_rename(&erofs_anom, &rename_anom);
 
     uint64_t dur = hb_monotonic_us() - t0;
     char *out = (char *)malloc(1024);
@@ -684,10 +832,10 @@ char *hb_run_isolated_view_json_alloc(void) {
             "{"
             "\"role\":\"isolated_app\",\"pid\":%d,\"uid\":%d,\"selinuxCtx\":\"%s\",\"durationUs\":%llu,"
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
-            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d"
+            "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d"
             "}",
             pid, uid, se_ctx, (unsigned long long)dur,
-            mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom);
+            mi_lines, ro_lines, ro_hash, dbg_cnt, erofs_anom, rename_anom);
     }
     return out;
 }

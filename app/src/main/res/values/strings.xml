@@ -41,11 +41,11 @@
     <string name="scanning_title">Running 6-Phase Honeypot Probe Pipeline</string>
     <string name="scanning_subtitle">Executing zero-pollution snapshots, VFS, KeyMint matrix, Binder AIDL, and isolated process probes…</string>
     <string name="intro_title">Non-Root Honeypot Integrity Research</string>
-    <string name="intro_subtitle">4 Domains · 26 Probe Groups · 6-Phase Zero-Pollution Pipeline</string>
-    <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A7)</string>
-    <string name="intro_pillar_att_desc">AttestKey dual-engine check, Google 2016–2026 roots &amp; AKI↔SKI, Tag 710–717 + Vulkan GPU, libbinder_ndk AIDL, StrongBox slots &amp; sentinel key.</string>
-    <string name="intro_pillar_zygisk_title">Zygisk / Bionic / HMA-OSS (B1–B8)</string>
-    <string name="intro_pillar_zygisk_desc">RELRO CoW + ARMv9 BTI, UI-less Linker LIFO, atexit table, VMA↔Linker closure, full GOT/.text, Settings↔adbd split-brain &amp; anchor UIDs.</string>
+    <string name="intro_subtitle">4 Domains · 30 Probe Groups · 41 Probes · 6-Phase Pipeline</string>
+    <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A8)</string>
+    <string name="intro_pillar_att_desc">AttestKey dual-engine, Google 2016–2026 roots &amp; 1,822-entry CRL, RKP ProvisioningInfo CBOR, API 36 MODULE_HASH, eGreen/fOrange classification &amp; libbinder_ndk AIDL.</string>
+    <string name="intro_pillar_zygisk_title">Zygisk Next / LSPosed / Bionic / HMA (B1–B11)</string>
+    <string name="intro_pillar_zygisk_desc">RELRO shadow backup + ARMv9 BTI, CFI Shadow zero-residue, @lsp_dex2oat socket oracle, Resources ctor audit, mlock trampolines, AppZygote SEPolicy &amp; Settings↔adbd.</string>
     <string name="intro_pillar_ksu_title">VFS / Meta-Modules &amp; Kernel Base (C1–C6 · D1–D5)</string>
     <string name="intro_pillar_ksu_desc">EROFS statx/getdents64, child-process mmap+W_OK, renameat2, STATX_MNT_ID_UNIQUE, AppZygote SELinux, property_info diff &amp; [vdso]/__NR_truncate.</string>
 

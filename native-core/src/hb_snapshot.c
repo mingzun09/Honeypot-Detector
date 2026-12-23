@@ -176,6 +176,49 @@ int hb_is_ro_system_partition(const char *mp) {
     return 0;
 }
 
+uint32_t hb_hash_ro_mountinfo_buf(const char *buf, int *out_lines, int *out_ro_lines, int *out_debugfs) {
+    uint32_t h = 2166136261u;
+    int lines = 0, ro_lines = 0, dbg = 0;
+    if (buf) {
+        const char *p = buf;
+        while (*p) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            lines++;
+            char tmp[512];
+            if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, p, len);
+            tmp[len] = '\0';
+            int mid = 0, pid = 0;
+            unsigned maj = 0, min = 0;
+            char root[96] = "", mp[160] = "", opts[96] = "";
+            if (sscanf(tmp, "%d %d %u:%u %95s %159s %95s", &mid, &pid, &maj, &min, root, mp, opts) == 7) {
+                char *sep = strstr(tmp, " - ");
+                char fs[40] = "";
+                if (sep) sscanf(sep + 3, "%39s", fs);
+                if (strcmp(fs, "debugfs") == 0 && strncmp(mp, "/sys/kernel/debug", 17) != 0) dbg++;
+                if (strncmp(mp, "/system", 7) == 0 || strncmp(mp, "/vendor", 7) == 0 ||
+                    strncmp(mp, "/product", 8) == 0 || strncmp(mp, "/odm", 4) == 0 ||
+                    strncmp(mp, "/my_", 4) == 0) {
+                    ro_lines++;
+                    char canon[220];
+                    int cl = snprintf(canon, sizeof(canon), "%s|%s|%u:%u", mp, fs, maj, min);
+                    for (int k = 0; k < cl; k++) {
+                        h ^= (uint8_t)canon[k];
+                        h *= 16777619u;
+                    }
+                }
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    if (out_lines) *out_lines = lines;
+    if (out_ro_lines) *out_ro_lines = ro_lines;
+    if (out_debugfs) *out_debugfs = dbg;
+    return h;
+}
+
 static int hb_path_matches_mp(const char *path, const char *mp) {
     size_t mplen = strlen(mp);
     if (mplen == 1 && mp[0] == '/') return path[0] == '/';
@@ -404,13 +447,15 @@ static void parse_smaps_buffer(hb_proc_snap_t *snap, char *buf, int is_smaps) {
             else if (strncmp(line, "Shared_Dirty:", 13) == 0) cur->shared_dirty_kb = atol(line + 13);
             else if (strncmp(line, "Private_Dirty:", 14) == 0) cur->private_dirty_kb = atol(line + 14);
             else if (strncmp(line, "Anonymous:", 10) == 0) cur->anon_kb = atol(line + 10);
+            else if (strncmp(line, "Locked:", 7) == 0) cur->locked_kb = atol(line + 7);
             else if (strncmp(line, "VmFlags:", 8) == 0) {
                 char *vf = line + 8;
-                /* Check space-delimited two-letter flags "bt" and "mt" */
+                /* Check space-delimited two-letter flags "bt", "mt", and "lo" */
                 char *saveptr = NULL;
                 for (char *t = strtok_r(vf, " \t", &saveptr); t; t = strtok_r(NULL, " \t", &saveptr)) {
                     if (strcmp(t, "bt") == 0) cur->has_bt = 1;
                     else if (strcmp(t, "mt") == 0) cur->has_mt = 1;
+                    else if (strcmp(t, "lo") == 0) cur->has_lo = 1;
                 }
             }
         }
@@ -452,7 +497,7 @@ static void load_mounts_snapshot(hb_proc_snap_t *snap) {
     int err = 0;
 
     if (hb_raw_read_file("/proc/self/mountinfo", &mi_buf, NULL, &err) == 0 && mi_buf) {
-        snap->mountinfo_lines = count_buf_lines(mi_buf, NULL);
+        snap->ro_mount_hash = hb_hash_ro_mountinfo_buf(mi_buf, &snap->mountinfo_lines, &snap->ro_mount_lines, NULL);
         char *line = mi_buf;
         while (line && *line && snap->mnts && snap->mnt_count < HB_MAX_MOUNTS) {
             char *nl = strchr(line, '\n');
@@ -498,6 +543,20 @@ static void load_mounts_snapshot(hb_proc_snap_t *snap) {
 
     struct stat dst;
     if (lstat("/data", &dst) == 0) snap->data_dev = dst.st_dev;
+
+    /* J5: Capture Linux 6.8+ monotonic 64-bit mnt_id_unique for /data (mounted after early RO partitions) */
+    hb_statx_t data_stx64;
+    if (hb_raw_statx(AT_FDCWD, "/data", AT_SYMLINK_NOFOLLOW, HB_STATX_MNT_ID_UNIQUE, &data_stx64) == 0 &&
+        (data_stx64.stx_mask & HB_STATX_MNT_ID_UNIQUE)) {
+        snap->data_mnt_id_unique = data_stx64.stx_mnt_id;
+    } else {
+        char cwd[256] = "";
+        if (getcwd(cwd, sizeof(cwd)) != NULL && strncmp(cwd, "/data/", 6) == 0 &&
+            hb_raw_statx(AT_FDCWD, cwd, AT_SYMLINK_NOFOLLOW, HB_STATX_MNT_ID_UNIQUE, &data_stx64) == 0 &&
+            (data_stx64.stx_mask & HB_STATX_MNT_ID_UNIQUE)) {
+            snap->data_mnt_id_unique = data_stx64.stx_mnt_id;
+        }
+    }
 }
 
 static void load_auxv_snapshot(hb_proc_snap_t *snap) {
@@ -687,6 +746,8 @@ void hb_snapshot_init(hb_ctx_t *ctx) {
         ctx->rep->mounts_lines = snap->mounts_lines;
         ctx->rep->mountstats_lines = snap->mountstats_lines;
         ctx->rep->mountstats_errno = snap->mountstats_errno;
+        ctx->rep->ro_mount_lines = snap->ro_mount_lines;
+        ctx->rep->ro_mount_hash = snap->ro_mount_hash;
     }
 
     snap->initialized = 1;
@@ -820,13 +881,29 @@ static void hb_walk_ro_dir(
         }
     }
 
-    /* Check 64-bit STATX_MNT_ID_UNIQUE on directory */
+    /* Check 64-bit STATX_MNT_ID_UNIQUE on directory (+ J5 late-load time-arrow check on 5 core partitions) */
     hb_statx_t dstx64;
     uint64_t dir_uniq_id = 0;
+    int is_core_first_stage_part = (strcmp(part_mnt->mp, "/system") == 0 ||
+                                    strcmp(part_mnt->mp, "/vendor") == 0 ||
+                                    strcmp(part_mnt->mp, "/product") == 0 ||
+                                    strcmp(part_mnt->mp, "/system_ext") == 0 ||
+                                    strcmp(part_mnt->mp, "/odm") == 0);
     if (hb_raw_statx(AT_FDCWD, dir_path, AT_SYMLINK_NOFOLLOW, HB_STATX_MNT_ID_UNIQUE, &dstx64) == 0 &&
         (dstx64.stx_mask & HB_STATX_MNT_ID_UNIQUE)) {
         w->c5_statx_unique_supported = 1;
         dir_uniq_id = dstx64.stx_mnt_id;
+        if (is_core_first_stage_part && snap->data_mnt_id_unique > 0 &&
+            dir_uniq_id > snap->data_mnt_id_unique &&
+            strcmp(dir_path, "/vendor/firmware_mnt") != 0) {
+            w->c5_late_mount_inv_hits++;
+            if (w->c5_first_ev[0] == '\0') {
+                snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
+                         "dir %s: late-mount mnt_id_unique=%llu > /data=%llu",
+                         dir_path, (unsigned long long)dir_uniq_id,
+                         (unsigned long long)snap->data_mnt_id_unique);
+            }
+        }
     }
 
     char dir_ctx[96] = "";

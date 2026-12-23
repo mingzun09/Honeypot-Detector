@@ -115,8 +115,10 @@ char *hb_native_report_to_json_alloc(const hb_native_report_t *rep) {
 
     jb_fmt(&jb, "  \"metrics\": {\n");
     jb_fmt(&jb, "    \"mountinfoLines\":%d,\"mountsLines\":%d,\"mountstatsLines\":%d,\"mountstatsErrno\":%d,"
+                "\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
                 "\"mountOrphans\":%d,\"mountHoles\":%d,\n",
            rep->mountinfo_lines, rep->mounts_lines, rep->mountstats_lines, rep->mountstats_errno,
+           rep->ro_mount_lines, rep->ro_mount_hash,
            rep->mount_orphans, rep->mount_holes);
     jb_fmt(&jb, "    \"roFilesScanned\":%d,\"roDirsScanned\":%d,\"hiddenMountHits\":%d,"
                 "\"erofsRedirectHits\":%d,\"dpathLeakHits\":%d,\"direntAnomalyHits\":%d,"

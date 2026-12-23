@@ -311,7 +311,7 @@ private fun HoneypotApp(
                 val result = runCatching {
                     val flags = if (includeRaw) ProbeBridge.OPT_RAW_EVIDENCE else 0
                     val probeTokens = probeCsv.trim().uppercase().split(',', ';', ' ').filter { it.isNotEmpty() }.toSet()
-                    val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B2", "D1", "D2") }
+                    val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B2", "B9", "D1", "D2") }
                     val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8") }
                     val isHmaSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B6A", "B7", "B8") }
                     val isSingleNative = !isBatch2Single && !isAttSingle && !isHmaSingle && (probeCsv.isNotEmpty() || phaseMask != 0)
@@ -321,7 +321,10 @@ private fun HoneypotApp(
                         else -> ProbeBridge.nativeRunHoneyBadger()
                     }
                     val natObj = runCatching { org.json.JSONObject(nativeJson) }.getOrNull()
-                    val mainMiLines = natObj?.optJSONObject("metrics")?.optInt("mountinfoLines", -1) ?: -1
+                    val natMet = natObj?.optJSONObject("metrics")
+                    val mainMiLines = natMet?.optInt("mountinfoLines", -1) ?: -1
+                    val mainRoLines = natMet?.optInt("roMountLines", -1) ?: -1
+                    val mainRoHash = natMet?.optString("roMountHash", "") ?: ""
 
                     val (attTel, attFindings) = when {
                         isAttSingle -> KeyAttestationHoneyBadger.run(context, onlyCodes = probeTokens)
@@ -350,15 +353,17 @@ private fun HoneypotApp(
                         isBatch2Single -> Batch2IsolatedRunner.run(
                             context = context,
                             mainMountinfoLines = mainMiLines,
-                            mainRoMountLines = -1,
+                            mainRoMountLines = mainRoLines,
+                            mainRoMountHash = mainRoHash,
                             runB2 = "B2" in probeTokens,
-                            runD1D2 = "D1" in probeTokens || "D2" in probeTokens,
+                            runD1D2 = "D1" in probeTokens || "D2" in probeTokens || "B9" in probeTokens,
                         )
                         isSingleNative || isAttSingle || isHmaSingle -> emptyList()
                         else -> Batch2IsolatedRunner.run(
                             context = context,
                             mainMountinfoLines = mainMiLines,
-                            mainRoMountLines = -1,
+                            mainRoMountLines = mainRoLines,
+                            mainRoMountHash = mainRoHash,
                             runB2 = true,
                             runD1D2 = true,
                         )

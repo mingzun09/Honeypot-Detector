@@ -238,22 +238,25 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
         snprintf(raw, sizeof(raw),
                  "{\"mountinfo\":%d,\"mounts\":%d,\"mountstats\":%d,\"mountstatsErrno\":%d,"
                  "\"orphans\":%d,\"holes\":%d,\"dlkmTampered\":%d,\"roPolluted\":%d,"
-                 "\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,"
-                 "\"hiddenDev\":%d,\"ghostMntId\":%d,\"split32vs64\":%d,\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
+                 "\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,\"dataMntIdUnique\":%llu,"
+                 "\"lateMountInv\":%d,\"hiddenDev\":%d,\"ghostMntId\":%d,\"split32vs64\":%d,"
+                 "\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
                  snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_lines, snap->mountstats_errno,
                  orphans, holes, dlkm_tampered, ro_polluted, oem_legit_overlays,
                  w->c5_statx_unique_supported ? "true" : "false",
+                 (unsigned long long)snap->data_mnt_id_unique, w->c5_late_mount_inv_hits,
                  w->c5_hidden_dev_hits, w->c5_ghost_mntid_hits,
                  w->c5_mntid_32_64_split_hits, w->c5_starburst_dir_hits, w->c5_hidden_mnt_root_hits);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (view_mismatch || mountstats_enoent || orphans > 0 || dlkm_tampered > 0 || ro_polluted > 0 || statx_hidden > 0) {
+    if (view_mismatch || mountstats_enoent || orphans > 0 || dlkm_tampered > 0 || ro_polluted > 0 ||
+        statx_hidden > 0 || w->c5_late_mount_inv_hits > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Mount/statx matrix break: views=%d/%d(ms_err=%d) orph=%d dlkm=%d poll=%d statx_hid=%d",
+                 "Mount/statx matrix break: views=%d/%d(ms_err=%d) orph=%d dlkm=%d poll=%d statx_hid=%d late_inv=%d",
                  snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_errno,
-                 orphans, dlkm_tampered, ro_polluted, statx_hidden);
+                 orphans, dlkm_tampered, ro_polluted, statx_hidden, w->c5_late_mount_inv_hits);
         hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
                           "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
@@ -846,26 +849,43 @@ void hb_probe_d2s_selinux_active(hb_ctx_t *ctx) {
     hb_native_report_t *rep = ctx->rep;
     size_t pg = ctx->snap.page_size ? ctx->snap.page_size : 4096;
 
-    int fw = open("/sys/fs/selinux/enforce", O_WRONLY | O_CLOEXEC);
-    int ew = (fw >= 0) ? 0 : errno;
-    if (fw >= 0) close(fw);
+    /* J1: Fix DAC-masking-MAC flaw!
+     * /sys/fs/selinux/{enforce (0644), status (0444), policyvers (0444)} are DAC world-readable;
+     * on Enforcing untrusted_app, AOSP CTS neverallow guarantees open(O_RDONLY) MUST return -EACCES.
+     * In Permissive jailbreak mode, open(O_RDONLY) succeeds (fd >= 0) even if selinux_hide spoofs content! */
+    int is_untrusted = (rep->uid >= 10000 && strstr(rep->selinux_ctx, "untrusted_app") != NULL);
 
-    int fk = open("/proc/kmsg", O_RDONLY | O_CLOEXEC);
-    int ek = (fk >= 0) ? 0 : errno;
-    if (fk >= 0) close(fk);
+    long fe_rd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/enforce",
+                                 O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    int enf_rd_err = (fe_rd >= 0) ? 0 : (int)(-fe_rd);
+    int enf_byte = -1;
+    if (fe_rd >= 0) {
+        char c = 0;
+        if (hb_raw_syscall6(__NR_read, fe_rd, (long)(uintptr_t)&c, 1, 0, 0, 0) == 1) enf_byte = (unsigned char)c;
+        hb_raw_syscall6(__NR_close, fe_rd, 0, 0, 0, 0, 0);
+    }
 
-    rep->selinux_enforcing_verified = ((ew == EACCES || ew == EPERM) && (ek == EACCES || ek == EPERM));
+    long fpv = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/policyvers",
+                               O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    int pv_rd_err = (fpv >= 0) ? 0 : (int)(-fpv);
+    if (fpv >= 0) hb_raw_syscall6(__NR_close, fpv, 0, 0, 0, 0, 0);
 
-    int sfd = open("/sys/fs/selinux/status", O_RDONLY | O_CLOEXEC);
-    int se_err = (sfd >= 0) ? 0 : errno;
+    long fmod = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/proc/modules",
+                                O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    int mod_rd_err = (fmod >= 0) ? 0 : (int)(-fmod);
+    if (fmod >= 0) hb_raw_syscall6(__NR_close, fmod, 0, 0, 0, 0, 0);
+
+    long sfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)"/sys/fs/selinux/status",
+                               O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    int se_err = (sfd >= 0) ? 0 : (int)(-sfd);
     int rd_ok = 0, mm_ok = 0, mm_err = 0;
     struct hb_se_status_t rs, ms;
     memset(&rs, 0, sizeof(rs));
     memset(&ms, 0, sizeof(ms));
 
     if (sfd >= 0) {
-        if (read(sfd, &rs, sizeof(rs)) == (ssize_t)sizeof(rs)) rd_ok = 1;
-        void *p = mmap(NULL, pg, PROT_READ, MAP_SHARED, sfd, 0);
+        if (read((int)sfd, &rs, sizeof(rs)) == (ssize_t)sizeof(rs)) rd_ok = 1;
+        void *p = mmap(NULL, pg, PROT_READ, MAP_SHARED, (int)sfd, 0);
         if (p != MAP_FAILED) {
             memcpy(&ms, p, sizeof(ms));
             mm_ok = 1;
@@ -873,29 +893,44 @@ void hb_probe_d2s_selinux_active(hb_ctx_t *ctx) {
         } else {
             mm_err = errno;
         }
-        close(sfd);
+        hb_raw_syscall6(__NR_close, sfd, 0, 0, 0, 0, 0);
     }
+
+    int mac_bypass_cnt = 0;
+    if (is_untrusted) {
+        if (enf_rd_err == 0) mac_bypass_cnt++;
+        if (se_err == 0) mac_bypass_cnt++;
+        if (pv_rd_err == 0) mac_bypass_cnt++;
+    }
+    int permissive_val = (enf_byte == '0') || (rd_ok && rs.enforcing == 0) || (mm_ok && ms.enforcing == 0);
+    rep->selinux_enforcing_verified = (mac_bypass_cnt == 0 && !permissive_val);
 
     char sev[340];
     snprintf(sev, sizeof(sev),
-             "enforce_wr=%d kmsg_rd=%d status_open=%d rd=%d(seq=%u pl=%u) mm=%d(err=%d seq=%u pl=%u) ctx=%s",
-             ew, ek, se_err, rd_ok, rs.sequence, rs.policyload, mm_ok, mm_err, ms.sequence, ms.policyload,
+             "ro_open(enf=%d[b=%d],status=%d,pv=%d,mods=%d) macBypass=%d rd=%d(seq=%u enf=%u pl=%u) mm=%d(seq=%u enf=%u pl=%u) ctx=%s",
+             enf_rd_err, enf_byte, se_err, pv_rd_err, mod_rd_err, mac_bypass_cnt,
+             rd_ok, rs.sequence, rs.enforcing, rs.policyload,
+             mm_ok, ms.sequence, ms.enforcing, ms.policyload,
              rep->selinux_ctx[0] ? rep->selinux_ctx : "?");
 
-    char raw[320] = "";
+    char raw[420] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
-                 "{\"enforceWrErr\":%d,\"kmsgRdErr\":%d,\"statusOpenErr\":%d,\"pageSize\":%zu,"
-                 "\"rdOk\":%d,\"rdSeq\":%u,\"rdPl\":%u,\"mmOk\":%d,\"mmErr\":%d,\"mmSeq\":%u,\"mmPl\":%u}",
-                 ew, ek, se_err, pg, rd_ok, rs.sequence, rs.policyload, mm_ok, mm_err, ms.sequence, ms.policyload);
+                 "{\"isUntrusted\":%s,\"enforceRdErr\":%d,\"enforceByte\":%d,\"statusOpenErr\":%d,"
+                 "\"policyversRdErr\":%d,\"procModulesRdErr\":%d,\"macBypassCount\":%d,"
+                 "\"pageSize\":%zu,\"rdOk\":%d,\"rdSeq\":%u,\"rdEnf\":%u,\"rdPl\":%u,"
+                 "\"mmOk\":%d,\"mmErr\":%d,\"mmSeq\":%u,\"mmEnf\":%u,\"mmPl\":%u}",
+                 is_untrusted ? "true" : "false", enf_rd_err, enf_byte, se_err, pv_rd_err, mod_rd_err,
+                 mac_bypass_cnt, pg, rd_ok, rs.sequence, rs.enforcing, rs.policyload,
+                 mm_ok, mm_err, ms.sequence, ms.enforcing, ms.policyload);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (ew == 0 || ek == 0) {
+    if (mac_bypass_cnt > 0 || permissive_val) {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
                           "SELinux 强制态与 status 分裂脑审计",
                           1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
-                          "SELinux enforcement bypassed (privileged open succeeded!)",
+                          "SELinux Permissive / MAC bypass detected (untrusted_app opened selinuxfs!)",
                           sev, raw[0] ? raw : NULL);
     } else if (rd_ok && mm_ok &&
                (rs.sequence != ms.sequence || rs.policyload != ms.policyload || rs.enforcing != ms.enforcing)) {
@@ -913,8 +948,8 @@ void hb_probe_d2s_selinux_active(hb_ctx_t *ctx) {
     } else {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
                           "SELinux 强制态与 status 分裂脑审计",
-                          2, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
-                          "SELinux active enforcement verified",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "SELinux Enforcing MAC verified (all world-readable selinuxfs nodes denied EACCES)",
                           sev, raw[0] ? raw : NULL);
     }
 }
@@ -1048,6 +1083,9 @@ static int is_security_immutable_ro_prop(const char *name) {
         "ro.boot.vbmeta.public_key_digest",
         "ro.boot.veritymode",
         "ro.boot.warranty_bit",
+        "ro.boot.selinux",
+        "ro.boot.mode",
+        "ro.boot.bootreason",
         "ro.debuggable",
         "ro.secure",
         "ro.adb.secure",
@@ -1058,6 +1096,109 @@ static int is_security_immutable_ro_prop(const char *name) {
         if (strcmp(name, k_sec[i]) == 0) return 1;
     }
     return 0;
+}
+
+/* J3: Bionic prop_area bump-allocator conservation & resetprop --delete empty-leaf audit */
+typedef struct {
+    const uint8_t *data;
+    uint32_t data_size;
+    uint32_t bytes_used;
+    int nodes_visited;
+    int empty_leaves;
+    uint64_t accounted_bytes;
+} pa_walk_t;
+
+static void walk_prop_bt(pa_walk_t *w, uint32_t off, int depth) {
+    if (depth > 48 || w->nodes_visited > 2048) return;
+    if (off + 20u > w->bytes_used || off + 20u > w->data_size) return;
+    w->nodes_visited++;
+
+    uint32_t namelen = 0, prop_off = 0, left = 0, right = 0, children = 0;
+    memcpy(&namelen,  w->data + off + 0,  4);
+    memcpy(&prop_off, w->data + off + 4,  4);
+    memcpy(&left,     w->data + off + 8,  4);
+    memcpy(&right,    w->data + off + 12, 4);
+    memcpy(&children, w->data + off + 16, 4);
+    if (namelen > 256u || off + 20u + namelen + 1u > w->data_size) return;
+
+    w->accounted_bytes += ((20u + namelen + 1u + 3u) & ~3u);
+
+    /* Non-root prop_bt with children==0 && prop==0 cannot exist in stock init (resetprop --delete tombstone!) */
+    if (off != 0 && children == 0 && prop_off == 0) {
+        w->empty_leaves++;
+    }
+
+    if (prop_off != 0 && prop_off + 96u <= w->bytes_used && prop_off + 96u <= w->data_size) {
+        uint32_t ser = 0;
+        memcpy(&ser, w->data + prop_off, 4);
+        const char *pname = (const char *)(w->data + prop_off + 96u);
+        size_t maxn = (size_t)(w->data_size - (prop_off + 96u));
+        size_t nlen = strnlen(pname, maxn);
+        if (nlen < maxn) {
+            w->accounted_bytes += ((96u + (uint32_t)nlen + 1u + 3u) & ~3u);
+        }
+        if (ser & (1u << 16)) { /* kLongFlag */
+            uint32_t loff = 0;
+            memcpy(&loff, w->data + prop_off + 4u + 56u, 4);
+            if (loff > 0 && prop_off + loff < w->data_size) {
+                const char *lval = (const char *)(w->data + prop_off + loff);
+                size_t maxl = (size_t)(w->data_size - (prop_off + loff));
+                size_t llen = strnlen(lval, maxl);
+                if (llen < maxl) {
+                    w->accounted_bytes += (((uint32_t)llen + 1u + 3u) & ~3u);
+                }
+            }
+        }
+    }
+
+    if (left != 0 && left != off) walk_prop_bt(w, left, depth + 1);
+    if (right != 0 && right != off) walk_prop_bt(w, right, depth + 1);
+    if (children != 0 && children != off) walk_prop_bt(w, children, depth + 1);
+}
+
+static void audit_mapped_prop_areas(const hb_proc_snap_t *snap, int *out_areas,
+                                    int *out_empty_leaves, int *out_tombstone_areas,
+                                    char *ev, size_t ev_sz) {
+    *out_areas = 0;
+    *out_empty_leaves = 0;
+    *out_tombstone_areas = 0;
+    if (!snap || !snap->vmas) return;
+
+    for (int i = 0; i < snap->vma_count; i++) {
+        const hb_vma_t *v = &snap->vmas[i];
+        if (!v->r || v->end <= v->start) continue;
+        if (strncmp(v->path, "/dev/__properties__/u:object_r:", 31) != 0) continue;
+        size_t sz = (size_t)(v->end - v->start);
+        if (sz < 256 || sz > 256 * 1024) continue;
+
+        const uint8_t *base = (const uint8_t *)v->start;
+        uint32_t bytes_used = 0, magic = 0, ver = 0;
+        memcpy(&bytes_used, base + 0, 4);
+        memcpy(&magic,      base + 8, 4);
+        memcpy(&ver,        base + 12, 4);
+        if (magic != 0x504f5250U || ver != 0xfc6ed0abU) continue;
+        uint32_t data_sz = (uint32_t)(sz - 128u);
+        if (bytes_used == 0 || bytes_used > data_sz) continue;
+
+        (*out_areas)++;
+        pa_walk_t w;
+        memset(&w, 0, sizeof(w));
+        w.data = base + 128u;
+        w.data_size = data_sz;
+        w.bytes_used = bytes_used;
+        walk_prop_bt(&w, 0, 0);
+
+        if (w.empty_leaves > 0 && bytes_used + 4096u < data_sz) {
+            *out_empty_leaves += w.empty_leaves;
+            if (ev[0] == '\0') {
+                snprintf(ev, ev_sz, "resetprop --delete empty leaf in %s (empty=%d used=%u acct=%llu)",
+                         v->path + 20, w.empty_leaves, bytes_used, (unsigned long long)w.accounted_bytes);
+            }
+        }
+        if (bytes_used + 4096u < data_sz && bytes_used > w.accounted_bytes + 96u) {
+            (*out_tombstone_areas)++;
+        }
+    }
 }
 
 static void ro_serial_read_cb(void *cookie, const char *name, const char *value, uint32_t ser) {
@@ -1118,15 +1259,26 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
     memset(&rsc, 0, sizeof(rsc));
     __system_property_foreach(ro_serial_cb, &rsc);
 
-    /* adb_root contradiction on production user build */
+    /* adb_root & ro.boot.selinux=permissive contradiction on production user build */
     char ro_dbg[PROP_VALUE_MAX] = "", ro_sec[PROP_VALUE_MAX] = "";
     char adb_root[PROP_VALUE_MAX] = "", adb_sec[PROP_VALUE_MAX] = "";
+    char ro_btype[PROP_VALUE_MAX] = "", ro_bsel[PROP_VALUE_MAX] = "";
     __system_property_get("ro.debuggable", ro_dbg);
     __system_property_get("ro.secure", ro_sec);
     __system_property_get("service.adb.root", adb_root);
     __system_property_get("ro.adb.secure", adb_sec);
+    __system_property_get("ro.build.type", ro_btype);
+    __system_property_get("ro.boot.selinux", ro_bsel);
     int adb_root_hit = (strcmp(ro_dbg, "0") == 0 && strcmp(ro_sec, "1") == 0 &&
                         (strcmp(adb_root, "1") == 0 || strcmp(adb_sec, "0") == 0));
+    int boot_selinux_perm = (strcmp(ro_btype, "user") == 0 && strcasecmp(ro_bsel, "permissive") == 0);
+
+    int pa_areas = 0, pa_empty_leaves = 0, pa_tombstone_areas = 0;
+    audit_mapped_prop_areas(&ctx->snap, &pa_areas, &pa_empty_leaves, &pa_tombstone_areas, ev, sizeof(ev));
+
+    if (boot_selinux_perm && ev[0] == '\0') {
+        snprintf(ev, sizeof(ev), "ro.build.type=user yet ro.boot.selinux='%s' (Fastboot/Magica jailbreak!)", ro_bsel);
+    }
     if (adb_root_hit && ev[0] == '\0') {
         snprintf(ev, sizeof(ev), "ro.debuggable=0 & ro.secure=1 yet service.adb.root='%s' ro.adb.secure='%s'",
                  adb_root, adb_sec);
@@ -1135,28 +1287,30 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
         snprintf(ev, sizeof(ev), "resetprop security ro.* serial>0: %s", rsc.first_mod);
     }
 
-    rep->prop_diff_hits = diff_hits + rsc.ro_sec_modified + adb_root_hit;
+    rep->prop_diff_hits = diff_hits + rsc.ro_sec_modified + adb_root_hit + boot_selinux_perm + pa_empty_leaves;
 
-    char raw[512] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"propInfoVer\":%u,\"memContexts\":%d,\"diskContexts\":%d,\"diskFiles\":%d,"
                  "\"diffValid\":%s,\"diffHits\":%d,\"roTotal\":%d,\"roSecSerialMod\":%d,"
-                 "\"roOtherSerialMod\":%d,\"adbRootHit\":%d}",
+                 "\"roOtherSerialMod\":%d,\"adbRootHit\":%d,\"roBootSelinux\":\"%s\","
+                 "\"bootSelinuxPerm\":%d,\"propAreasChecked\":%d,\"paEmptyLeaves\":%d,\"paTombstoneAreas\":%d}",
                  pi_ver, mem_ctx ? mem_ctx->count : 0, disk_ctx ? disk_ctx->count : 0,
                  disk_files, diff_valid ? "true" : "false", diff_hits,
-                 rsc.ro_total, rsc.ro_sec_modified, rsc.ro_other_modified, adb_root_hit);
+                 rsc.ro_total, rsc.ro_sec_modified, rsc.ro_other_modified, adb_root_hit,
+                 ro_bsel, boot_selinux_perm, pa_areas, pa_empty_leaves, pa_tombstone_areas);
     }
 
     free(mem_ctx);
     free(disk_ctx);
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (diff_hits > 0 || rsc.ro_sec_modified > 0 || adb_root_hit > 0) {
+    if (diff_hits > 0 || rsc.ro_sec_modified > 0 || adb_root_hit > 0 || boot_selinux_perm > 0 || pa_empty_leaves > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Property integrity break: ctx_diff=%d ro_sec_mod=%d adb_root=%d (%d ro.* checked)",
-                 diff_hits, rsc.ro_sec_modified, adb_root_hit, rsc.ro_total);
+                 "Property integrity break: ctx_diff=%d ro_sec_mod=%d adb_root=%d boot_sel=%d del_leaf=%d (%d ro.*)",
+                 diff_hits, rsc.ro_sec_modified, adb_root_hit, boot_selinux_perm, pa_empty_leaves, rsc.ro_total);
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
                           "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
                           1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
@@ -1164,8 +1318,8 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
     } else {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Property trie & security ro.* serials intact (0 ctx_diff, 0 sec_resetprop, %d OEM overrides)",
-                 rsc.ro_other_modified);
+                 "Property trie, %d prop_areas & security ro.* serials intact (0 ctx_diff, 0 resetprop)",
+                 pa_areas);
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
                           "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,

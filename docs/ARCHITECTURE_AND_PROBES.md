@@ -51,7 +51,13 @@
   - 同源核对 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`（绝不跨分区互比，规避 Vendor SPL 合法滞后 1–6 个月）；
   - 首次运行生成持久密钥 `hb_sentinel_v2` 锚定其证书链 SHA-256，后续会话读取比对，检测对既有硬件密钥证书链的静默修改。
 
-### 域 B：Zygisk / Bionic Linker / ART / 远端 `system_server`（`B1–B8`）
+- **`A8`（RKP `ProvisioningInfo` CBOR + Google 官方 CRL + API 36 `MODULE_HASH` + 6 态 `eGreen`/`fOrange` 判别）**：
+  - 零依赖 RFC 8949 CBOR Map 解码器解析 RKP 证书链 `ProvisioningInfo (OID 1.3.6.1.4.1.11129.2.1.30)` 的 `attested_entity (4)`、`vb_state (8)`、`certs_issued (1)`、`is_lost_device (6)`，克制「复用真机 RKP 中间证重签叶子」；
+  - 内置 1,822 条 Google 官方离线 CRL 快照（`assets/attestation_status_snapshot.json`），同时匹配 hex/decimal 序列号并遵守 `f92009e853b6b045` 非叶子过期豁免；
+  - 在 Android 16/17（API 36+ & KeyMint ≥ 400）调用 `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)`，与证书 `Tag 724` 逐字节比对 SHA-256（解决无 Root 沙盒不可读 `/apex/apex-info-list.xml` 的痛点）；
+  - 输出严谨的 6 态工程判别：`NATIVE_GREEN` / `SELF_SIGNED_YELLOW` / `NATIVE_ORANGE` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)` / `FAILED_RED`；同时在 `A2` 加入无证明 StrongBox 活体探测以兼容国行未预置 RKP StrongBox，在 `A1` 兼容联发科天玑 KeyMint 3.0 `K_attest` X.509 模板特异行为。
+
+### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 远端 `system_server`（`B1–B11`）
 
 - **`B1`（核心 ELF `smaps` 三维物理不变量）**：
   - 仅针对 6 个 Zygote 预加载核心库（`app_process64`、`libc.so`、`libandroid_runtime.so`、`libart.so`、`libbinder.so`、`linker64`，排除 fork 后动态加载库与 16KB 兼容模式低对齐库）；
@@ -69,6 +75,17 @@
   - `B6` 采用无降权 `setpriority(PRIO_USER, u, -20)` 与 Profile 感知窗口（`myUserId = uid / 100000`），并辅以零权限 `MediaProvider`/默认桌面存活锚点 UID；
   - `B7` 交叉校验 `Settings.Global.ADB_ENABLED`（`call` vs `query`）、Bionic 共享内存 `init.svc.adbd` 与粘性 `USB_STATE` 广播（使用 `RECEIVER_NOT_EXPORTED` 兼容 Android 14+），以及只读系统包与自身 `InstallSourceInfo` 签名闭环（兼容 `adb install` `com.android.shell` 空签名信息）；
   - `B8` 核验 `PackageManager` 内部等价类、`IWebViewUpdateService` 反查、核心 UID 锚点，以及 ART 纯 Java 方法 `Modifier.isNative` 与沿父类链定位的 `ApplicationPackageManager.mPM`。
+
+- **`B9`（`AppZygote` 动态 SEPolicy 与 AOSP CTS `neverallow` 预言机 — `ZN-1` + `LSP-B2`）**：
+  - 在 `u:r:app_zygote:s0` 中动态解析 `/sys/fs/selinux/class/*/index` 与 `perms/*`（零硬编码，Android 13–18 通用），探测专属类型 `unshare_lock_file`（Zygisk Next 1.5.x）与 `lsposed_file`（LSPosed v2.2.x），并校验违反 AOSP CTS `neverallow` 的 4 类全局策略边（`system_server:self execmem`、`zygote:self execmem`、`zygote:self sys_chroot + nsfs:{open,read}`、`system_server -> apk_data_file:file execute`），**100% 穿透最严 DenyList、`cleanns` 与未勾选作用域**。
+- **`B10`（`[anon:cfi shadow]` 零残影不变量 — `ZN-2`）**：
+  - 按 `sysconf(_SC_PAGESIZE)` 分块调用 `mincore()` 仅扫描已驻留的 `[anon:cfi shadow]` 物理页（0 B RSS 增量），捕获与全部 `dl_iterate_phdr()` 对象及 `[vdso]` 零交集的永久残留 `0x0001` (`CFIShadow::kUncheckedShadow`) 256 KiB 颗粒，**100% 穿透 Zygisk Next 内置链接器 + 匿名内存 + `DLCLOSE` 完整自卸载**。
+- **`B11`（`@lsp_dex2oat<stat_hex>` 抽象 UNIX Socket 预言机与降级审计 — `LSP-B1` + `LSP-B3`）**：
+  - 按 `dex2oat` 实证算法从 `/apex/com.android.art/bin/dex2oat*` 的 5 维 `stat()` 字段（`st_ino`/`st_dev`/`st_mtim.tv_nsec`/`st_mtim.tv_sec`/`st_size`）低 nibble 优先派生 40 字节抽象 Socket 名，利用 Linux `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED`（附阴性对照组）精确差异，**零权限、无需 `AppZygote` 即可 100% 穿透未勾选作用域场景 B**；辅以 `dalvik.vm.dex2oat-flags` 与 `faccessat(W_OK)` 降级检查。
+- **针对闭源隐身的既有探针增强（`ZN-3`/`ZN-4`/`ZN-5`/`LSP-A1`/`LSP-A2`）**：
+  - `B1` 新增全量 ELF `PT_GNU_RELRO` 匿名化 + 同 `inode` 孤立 `---p` 影子备份 VMA 对称探测（对抗 `mremap` PLT Hook）；
+  - `B4` 新增 `[anon:zn_tls_alloc]` / 无名 `"LMA\x01"` `ZNAllocator` 扫描、`"/jit-cache"` 幻影路径审计、未加载 `.so` `mlock` (`VmFlags: lo`) 跳板（禁止被 GPU/WebView 降级）与 4 页脏 `---p` 故障陷阱 VMA；
+  - `B8` 新增 `Resources()` 与 `TypedArray(Resources)` 构造器 `Modifier.PROTECTED` 突变检测（穿透无内联挂钩与 DEX 混淆）。
 
 ### 域 C：VFS / 元模块 / 挂载拓扑（`C1–C6`）
 
@@ -88,6 +105,13 @@
 - **`D3`（`/dev/__properties__/property_info` 域差集与安全 `ro.*` `serial`）**：解析二进制 `PropertyInfoArea`（校验 `minimum_supported_version <= 1` 向前防御 Android 18）并与磁盘只读 `*_property_contexts` 求差集；枚举 12 项 bootloader/cmdline 不可变安全 `ro.*` 的 `(serial >> 1) & 0x7fffU`（剥离 `kLongFlag` 并排除 OEM 多分区 `build.prop` 合法覆盖）。
 - **`D4`（`auxv` `AT_ENTRY` + `[vdso]` `.note.Linux` + `MIDR_EL1`）**：核验 `getauxval(AT_ENTRY)`、`/proc/self/auxv` 与主可执行文件 `base + e_entry` 三源一致；解析 `[vdso]` 二进制 `LINUX_VERSION_CODE` 对照 `uname()`；隔离子进程读取 EL0 `MRS MIDR_EL1` 对照 `/proc/cpuinfo`。
 - **`D1A / D2S / D5`（可抛弃 `fork()` ABI 预言机、SELinux 强制态与 `__NR_truncate` 双模）**：所有可能触发 `SIGSYS` 或页表扰动的边界挑衅均运行在 `g_pg` 动态对齐的一次性 `fork()` 子进程中；`D5` 按内核 `< 6.7` / `>= 6.7` 区分懒分配页 `mincore 0→1` 与 32MB 已驻留冷页 3 轮交错采样。
+
+- **`D1 / D2 / D2S / D3 / C5`（针对 KernelSU 越狱模式 `late-load` 与 `selinux_hide` 的 `J1–J5` 增强）**：
+  - **`J1` (`D2S`)**：改用 `openat(O_RDONLY)` 探测 DAC 世界可读（`0644`/`0444`）但 SELinux 强禁的 `/sys/fs/selinux/{enforce,status,policyvers}`，彻底修复原 DAC 掩盖 Permissive 的盲区；
+  - **`J2` (`D1`)**：在 `AppZygote` 中校验 `/sys/fs/selinux/access` 第 5 字段 `avd.seqno == status.policyload`、`/sys/fs/selinux/enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)` 偏移行为及 `mmap(RW) == EACCES`；
+  - **`J3` (`D3`)**：新增 `ro.boot.selinux=permissive` 校验与 Bionic `prop_area` 线性分配器空叶墓碑（`resetprop --delete`）审计；
+  - **`J4` (`D2`)**：补齐主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希闭环，并在 `AppZygote` 内下沉轻量 EROFS/`renameat2`；
+  - **`J5` (`C5`)**：在 Linux 6.8+ 上以 `/data` 的 `STATX_MNT_ID_UNIQUE` 为时间基线检测核心 5 大只读分区的后置挂载倒置，并扩充 HyperOS 4 `/mnt/vendor/mi_product/` 只读白名单。
 
 ---
 
