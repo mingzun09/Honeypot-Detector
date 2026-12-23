@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Used strictly for manual update.json check in Settings; all 42 detection probes remain 100% offline -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Zero special/root permissions: runs strictly in standard untrusted_app sandbox -->
     <application
         android:allowBackup="false"

@@ -25,9 +25,11 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -35,6 +37,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -58,6 +62,9 @@ import androidx.compose.ui.unit.sp
 import com.scdetector.app.BuildConfig
 import com.scdetector.app.R
 import com.scdetector.app.UnifiedHoneyBadgerReport
+import com.scdetector.app.UpdateCheckState
+import com.scdetector.app.UpdateChecker
+import com.scdetector.app.ui.i18n.ProbeLocalizer
 import com.scdetector.app.ui.theme.ThemeMode
 
 private const val REPO_URL = "https://github.com/mingzun09/Honeypot-Detector"
@@ -68,6 +75,8 @@ fun SettingsScreen(
     report: UnifiedHoneyBadgerReport?,
     themeMode: ThemeMode,
     dynamicColor: Boolean,
+    updateState: UpdateCheckState,
+    onCheckUpdate: () -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -77,6 +86,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
+    val isZh = ProbeLocalizer.isChinese(LocalConfiguration.current)
     val pageSizeKb = remember {
         runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) / 1024L }.getOrDefault(4L)
     }
@@ -89,6 +99,7 @@ fun SettingsScreen(
     )
     val copiedRepoToast = stringResource(R.string.toast_copied_repo)
     val copiedLicenseToast = stringResource(R.string.toast_copied_license)
+    val copiedUpdateUrlToast = stringResource(R.string.toast_copied_update_url)
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -170,7 +181,174 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Compact Appearance (System / Light / Dark + Dynamic Color) & Language Card
+        // 2. Manual Update Check (update.json) Card
+        item(key = "app_update") {
+            SettingsSectionCard(title = stringResource(R.string.settings_section_update)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_update_current_fmt, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_update_hint),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onCheckUpdate,
+                        enabled = updateState !is UpdateCheckState.Checking,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        if (updateState is UpdateCheckState.Checking) {
+                            LoadingIndicator(modifier = Modifier.size(16.dp))
+                        } else {
+                            Text(
+                                text = stringResource(R.string.btn_check_update),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+
+                when (updateState) {
+                    UpdateCheckState.Idle, UpdateCheckState.Checking -> Unit
+
+                    is UpdateCheckState.UpToDate -> {
+                        val info = updateState.info
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusPill(
+                                text = stringResource(R.string.update_status_latest),
+                                containerColor = cs.secondaryContainer,
+                                contentColor = cs.onSecondaryContainer,
+                                compact = true,
+                            )
+                            Text(
+                                text = "v${info.version} (${info.versionCode}) · ${info.releaseDate}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    is UpdateCheckState.UpdateAvailable -> {
+                        val info = updateState.info
+                        val notes = if (isZh) info.changelogZh.ifEmpty { info.changelogEn } else info.changelogEn.ifEmpty { info.changelogZh }
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusPill(
+                                text = stringResource(R.string.update_status_available_fmt, info.version),
+                                containerColor = cs.primary,
+                                contentColor = cs.onPrimary,
+                                compact = true,
+                            )
+                            if (info.releaseDate.isNotBlank()) {
+                                Text(
+                                    text = info.releaseDate,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        notes.forEach { line ->
+                            Text(
+                                text = "• $line",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        if (info.sha256.isNotBlank() && info.sha256 != "PENDING_RELEASE_BUILD") {
+                            Text(
+                                text = "SHA-256: ${info.sha256.take(24)}…",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.5.sp),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onOpenUrl(info.apkUrl) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(stringResource(R.string.btn_download_apk), style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenUrl(info.releaseUrl) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(stringResource(R.string.btn_open_releases), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    is UpdateCheckState.Error -> {
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                        Text(
+                            text = if (updateState.httpCode == 404 || updateState.httpCode == 401 || updateState.httpCode == 403) {
+                                stringResource(R.string.update_error_private_fmt, updateState.detail)
+                            } else {
+                                stringResource(R.string.update_error_network_fmt, updateState.detail)
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                            color = cs.error,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onOpenUrl(UpdateChecker.RELEASES_URL) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 6.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(stringResource(R.string.btn_open_releases), style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = { onCopyText("UpdateJsonUrl", UpdateChecker.UPDATE_JSON_URL, copiedUpdateUrlToast) },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 6.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("update.json", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Compact Appearance (System / Light / Dark + Dynamic Color) & Language Card
         item(key = "appearance") {
             SettingsSectionCard(title = stringResource(R.string.settings_section_appearance)) {
                 ExpressiveSegmentedGroup(

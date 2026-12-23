@@ -1,4 +1,4 @@
-# Honeypot Detector v2.0 架构设计、蜜罐探针原理与兼容性详解
+# Honeypot Detector v2.1 架构设计、蜜罐探针原理与兼容性详解
 
 > **声明**：本项目及其全部设计文档与实现均由 **Gemini Neon** 生成，**仅供参考与安全研究学习，不代表任何检测能力**。
 
@@ -12,7 +12,7 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
 4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
 
-因此 `v2.0.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) 中强制实施以下拓扑序：
+因此 `v2.1.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) 中强制实施以下拓扑序：
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
 | :--- | :--- | :--- | :--- |

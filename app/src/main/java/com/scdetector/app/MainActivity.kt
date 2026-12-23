@@ -234,6 +234,7 @@ private fun HoneypotApp(
     var report by remember { mutableStateOf<UnifiedHoneyBadgerReport?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var elapsedMs by remember { mutableStateOf(0L) }
+    var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var selectedFilter by rememberSaveable { mutableStateOf(DomainFilter.ALL) }
     var anomaliesOnly by rememberSaveable { mutableStateOf(false) }
 
@@ -603,6 +604,15 @@ private fun HoneypotApp(
                 report = rep,
                 themeMode = themeMode,
                 dynamicColor = dynamicColor,
+                updateState = updateState,
+                onCheckUpdate = {
+                    if (updateState !is UpdateCheckState.Checking) {
+                        updateState = UpdateCheckState.Checking
+                        scope.launch {
+                            updateState = UpdateChecker.check(BuildConfig.VERSION_CODE)
+                        }
+                    }
+                },
                 onThemeModeChange = onThemeModeChange,
                 onDynamicColorChange = onDynamicColorChange,
                 onOpenUrl = ::openUrl,

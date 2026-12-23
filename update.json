@@ -1,0 +1,26 @@
+{
+  "version": "2.1.0",
+  "versionCode": 210,
+  "tag": "v2.1.0",
+  "releaseDate": "2026-12-23",
+  "minSdk": 28,
+  "abi": "arm64-v8a",
+  "apkName": "HoneypotDetector-v2.1.0-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.1.0/HoneypotDetector-v2.1.0-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.1.0",
+  "sha256": "e44294efedc41998b96cdedf99e43426c412c138bed5e312b056d4a2080ec9d6",
+  "changelog": {
+    "zh": [
+      "新增 [A9] Keystore2 合成句柄与异常链蜜罐预言机（OMK-1 中止后空异常体 / OMK-2 db.rs 与 importWrappedKey 异源签名 / OMK-4 15x16B AES-GCM 延迟地板 / OMK-5 高通 QTI 槽位与速率限制差分）",
+      "强化 [A7]/[A8]：新增 OMK service.sh 单空格属性残痕、ROM 编译时间因果律审计、离线 local_rkp 无 VINTF 交叉告警，精准识别 SPOOFED_GREEN (eGreen)",
+      "强化 [D1] (J2)：新增内核静默 SEPolicy 热修脱节检测（avd.seqno>=4 vs status.policyload==0），对抗 KSU 越狱模式 late-load / selinux_hide",
+      "新增项目根目录 update.json 与设置页手动检查更新功能（探针零联网），并完成 Android 15–17 高通/联发科多机型零误报校准"
+    ],
+    "en": [
+      "Added [A9] Keystore2 Synthetic Handle & Exception Chain Honeypot Oracle (OMK-1 abort->finish empty msg / OMK-2 db.rs & importWrappedKey provenance / OMK-4 15x16B AES-GCM delay floor / OMK-5 QTI slot & rate-limit diff)",
+      "Enhanced [A7]/[A8]: added OMK service.sh whitespace property check, ROM build-date temporal causality, offline local_rkp without VINTF cross-check, and SPOOFED_GREEN (eGreen) classification",
+      "Enhanced [D1] (J2): added silent kernel policydb reload desync check (avd.seqno>=4 vs status.policyload==0) against KSU Jailbreak Mode late-load / selinux_hide",
+      "Added repo-level update.json & manual in-app update checker (probes stay 100% offline), plus Android 15–17 Qualcomm/MediaTek multi-device zero-FP calibration"
+    ]
+  }
+}

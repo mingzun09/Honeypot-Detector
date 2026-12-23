@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.0.0`)
+# 🍯 Honeypot Detector (`v2.1.0`)
 
 **面向 Android 13–18 无 Root 沙盒的确定性蜜罐探针与系统完整性研究框架**
 
@@ -25,16 +25,16 @@
 
 ## 项目亮点
 
-- **零特权沙盒边界**：严格运行在普通 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、零网络权限、零特殊权限）中，全部系统调用与接口均为 Android 13–18 公开允许路径，兼容 4KB / 16KB 页大小与 ARMv8–v9（PAC/TBI/MTE/BTI）。
+- **零特权沙盒边界**：严格运行在普通 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、探针全程离线零联网、零特殊权限；`INTERNET` 仅用于设置页手动拉取 `update.json` 检查更新）中，全部系统调用与接口均为 Android 13–18 公开允许路径，兼容 4KB / 16KB 页大小与 ARMv8–v9（PAC/TBI/MTE/BTI）。
 - **确定性蜜罐不变量（42 项全取证探针）**：彻底摒弃脆弱包名/路径黑名单与高噪声全局计时微基准，覆盖 **TEE/KeyMint/RKP/CRL/OMK**、**Zygisk Next 1.5.x / LSPosed v2.2.x / Bionic / HMA**、**VFS / EROFS / 元模块**、以及 **KernelSU 越狱模式（`late-load` / `selinux_hide` / `prop_area`）** 4 大技术域，每项探针均输出完整 `rawEvidence` JSON。
 - **离线证书链深度校验**：内置 2016–2026 Google 官方硬件根（含 PQC CA1）与 **1,822 条 Google 官方 CRL 离线快照**，支持零依赖 RFC 8949 CBOR 解码 RKP `ProvisioningInfo (OID .30)`、Android 16/17 API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)` 密码学闭环，以及 **`NATIVE_GREEN` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)`** 六态工程判别。
-- **现代 Material 3 Expressive 客户端**：全新蜜罐矢量自适应图标（含 Android 13–18 Material You 单色主题图标）、紧凑折叠卡片 + 展开全量原始取证、自动跟随系统中英双语（116 组界面资源 + 42 项探针全双语）、三档深浅色切换（跟随系统 / 浅色 / 深色 + 顶栏一键翻转 + 动态取色开关），以及 **`FileProvider` 结构化 `.md` 分析报告一键导出**。
+- **现代 Material 3 Expressive 客户端**：全新蜜罐矢量自适应图标（含 Android 13–18 Material You 单色主题图标）、紧凑折叠卡片 + 展开全量原始取证、自动跟随系统中英双语（130 组界面资源 + 42 项探针全双语）、三档深浅色切换（跟随系统 / 浅色 / 深色 + 顶栏一键翻转 + 动态取色开关）、设置页手动 `update.json` 更新检查，以及 **`FileProvider` 结构化 `.md` 分析报告一键导出**。
 
 ---
 
 ## 一、整体架构与零污染流水线
 
-为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.0.0` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**：
+为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.1.0` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**：
 
 ```mermaid
 flowchart TD
