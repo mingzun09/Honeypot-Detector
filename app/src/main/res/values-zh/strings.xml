@@ -5,8 +5,8 @@
     <string name="top_bar_settings_title">设置与关于</string>
     <string name="nav_home">检测</string>
     <string name="nav_settings">设置</string>
-    <string name="cd_copy_json">复制 JSON</string>
-    <string name="cd_share_json">分享 JSON</string>
+    <string name="cd_copy_json">复制 Markdown 报告</string>
+    <string name="cd_share_json">导出 .md 分析报告</string>
     <string name="cd_toggle_theme">切换深浅色主题</string>
     <string name="cd_expand">展开</string>
     <string name="cd_collapse">收起</string>
@@ -17,6 +17,8 @@
     <string name="error_execution_fmt">执行异常：%1$s</string>
 
     <string name="toast_copied_json_fmt">已复制完整 JSON 报告 (%1$d B)</string>
+    <string name="toast_copied_md_fmt">已复制 Markdown 分析报告 (%1$d B)</string>
+    <string name="toast_share_md_failed_fmt">导出 .md 文件失败：%1$s</string>
     <string name="toast_copied_telemetry">已复制硬件认证遥测明细</string>
     <string name="toast_copied_evidence_fmt">已复制 %1$s 完整取证</string>
     <string name="toast_no_browser_copied">未找到浏览器，已复制链接</string>
@@ -25,7 +27,7 @@
     <string name="toast_theme_switched_light">已切换为浅色主题</string>
     <string name="toast_theme_switched_dark">已切换为深色主题</string>
     <string name="share_subject_fmt">蜜罐检测报告 - %1$s</string>
-    <string name="share_chooser_title">分享蜜罐检测 JSON 报告</string>
+    <string name="share_chooser_title">导出蜜罐分析报告 (.md)</string>
 
     <string name="filter_all">全部</string>
     <string name="filter_all_count_fmt">全部(%1$d)</string>
@@ -121,7 +123,8 @@
     <string name="settings_kv_kernel">内核版本</string>
     <string name="settings_kv_probes">探针数量</string>
     <string name="settings_probes_count_fmt">%1$d 项（JSON %2$d B）</string>
-    <string name="btn_copy_full_json">复制完整 JSON</string>
-    <string name="btn_share_report">分享报告</string>
-    <string name="settings_no_scan_yet">尚未执行本次探测；在「检测」页点击「开始探测」后将在此显示完整沙盒与导出选项。</string>
+    <string name="btn_copy_full_json">复制原始 JSON</string>
+    <string name="btn_copy_md">复制 Markdown</string>
+    <string name="btn_share_report">导出 .md 报告</string>
+    <string name="settings_no_scan_yet">尚未执行本次探测；在「检测」页点击「开始探测」后将在此显示完整沙盒与结构化 .md 分析报告导出选项。</string>
 </resources>

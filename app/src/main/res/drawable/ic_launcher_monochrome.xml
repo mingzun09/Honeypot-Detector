@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome Honeypot + Dipper silhouette inside safe circle (r <= 31dp) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M63.6,28.6 C65.5,26.7 68.5,26.7 70.4,28.6 C72.3,30.5 72.3,33.5 70.4,35.4 C69.0,36.8 66.8,37.2 64.9,36.6 L61.5,40.0 L58.0,36.5 L61.4,33.1 C60.8,31.2 61.3,29.0 63.6,28.6 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,36.5 L70,36.5 C72.6,36.5 74.2,38.2 74.2,40.3 C74.2,42.2 73.0,43.7 70.8,44.0 C76.0,48.3 78,55.4 78,62.8 C78,73.2 70.0,80.0 54,80.0 C38.0,80.0 30,73.2 30,62.8 C30,55.4 32.0,48.3 37.2,44.0 C35.0,43.7 33.8,42.2 33.8,40.3 C33.8,38.2 35.4,36.5 38,36.5 Z M54,58.0 L47.8,61.6 L47.8,68.8 L54,72.4 L60.2,68.8 L60.2,61.6 Z"
+        android:fillType="evenOdd" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M73.0,36.4 C73.0,36.4 74.8,38.8 74.8,40.0 C74.8,41.0 74.0,41.8 73.0,41.8 C72.0,41.8 71.2,41.0 71.2,40.0 C71.2,38.8 73.0,36.4 73.0,36.4 Z" />
+</vector>

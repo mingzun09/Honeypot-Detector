@@ -113,7 +113,8 @@ static int hb_is_ro_oem_prefix(const char *p) {
     static const char *const k_prefixes[] = {
         "/system", "/system_ext", "/vendor", "/product", "/odm",
         "/vendor_dlkm", "/system_dlkm", "/my_", "/mnt/vendor/my_",
-        "/mnt/vendor/mi_ext", "/mi_ext", "/mnt/opex",
+        "/mnt/vendor/mi_", "/mi_", "/mnt/opex", "/mnt/product",
+        "/mnt/vendor/cust", "/mnt/vendor/oem", "/mnt/vendor/preload",
         "/prism", "/optics", "/carrier", "/omr", "/spu",
         "/vgc", "/oem", "/cust", "/hw_product", "/version",
         "/preas", "/preload", "/odm_ext", "/fsg", "/idd", "/xrom"
@@ -131,11 +132,12 @@ int hb_is_legit_oem_overlay(const hb_mnt_t *m) {
     if (!m->is_ro) return 0;
     /* 2. Must NOT contain upperdir= or workdir= */
     if (strstr(m->super_opts, "upperdir=") != NULL || strstr(m->super_opts, "workdir=") != NULL) return 0;
-    /* 3. Must NOT reference /data/, /cache/, /debug_ramdisk, /mnt/adb */
+    /* 3. Must NOT reference /data/, /cache/, /debug_ramdisk, /mnt/adb, /dev/ */
     if (strstr(m->super_opts, "/data/") != NULL ||
         strstr(m->super_opts, "/cache/") != NULL ||
         strstr(m->super_opts, "/debug_ramdisk") != NULL ||
-        strstr(m->super_opts, "/mnt/adb") != NULL) return 0;
+        strstr(m->super_opts, "/mnt/adb") != NULL ||
+        strstr(m->super_opts, "/dev/") != NULL) return 0;
 
     /* 4. Every colon-separated segment in lowerdir= must reside inside RO system/OEM prefixes */
     const char *ld = strstr(m->super_opts, "lowerdir=");
@@ -165,7 +167,7 @@ int hb_is_ro_system_partition(const char *mp) {
         "/my_product", "/my_stock", "/my_region", "/my_preload",
         "/my_heytap", "/my_engineering", "/my_bigball", "/my_carrier",
         "/my_manifest", "/my_company",
-        "/mi_ext", "/mnt/vendor/mi_ext",
+        "/mi_ext", "/mnt/vendor/mi_ext", "/mi_product", "/mnt/vendor/mi_product",
         "/prism", "/optics", "/vgc", "/hw_product", "/cust", "/odm_ext"
     };
     for (size_t i = 0; i < sizeof(k_roots) / sizeof(k_roots[0]); i++) {

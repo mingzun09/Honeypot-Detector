@@ -3,6 +3,7 @@ package com.scdetector.app.ui.components
 import android.os.Build
 import android.system.Os
 import android.system.OsConstants
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,8 +28,6 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,7 +72,8 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onOpenUrl: (String) -> Unit,
     onCopyText: (label: String, text: String, toast: String) -> Unit,
-    onShareJson: (String) -> Unit,
+    onCopyMarkdown: (UnifiedHoneyBadgerReport) -> Unit,
+    onShareMarkdown: (UnifiedHoneyBadgerReport) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -111,16 +113,15 @@ fun SettingsScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(48.dp)
                                 .clip(MaterialShapes.Cookie9Sided.toShape())
                                 .background(cs.primary),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
                                 contentDescription = null,
-                                tint = cs.onPrimary,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(56.dp),
                             )
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -372,23 +373,32 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
-                            onClick = { onCopyText("HoneypotReport", report.rawJson, copiedJsonToast) },
+                            onClick = { onShareMarkdown(report) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.btn_share_report), style = MaterialTheme.typography.labelMedium)
+                        }
+                        FilledTonalButton(
+                            onClick = { onCopyMarkdown(report) },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(vertical = 8.dp),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text(stringResource(R.string.btn_copy_full_json), style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.btn_copy_md), style = MaterialTheme.typography.labelMedium)
                         }
-                        FilledTonalButton(
-                            onClick = { onShareJson(report.rawJson) },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(vertical = 8.dp),
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text(stringResource(R.string.btn_share_report), style = MaterialTheme.typography.labelMedium)
-                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onCopyText("HoneypotReport", report.rawJson, copiedJsonToast) },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.btn_copy_full_json), style = MaterialTheme.typography.labelSmall)
                     }
                 } else {
                     Row(

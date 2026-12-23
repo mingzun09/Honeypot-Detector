@@ -15,6 +15,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -71,10 +72,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.scdetector.app.ui.components.ExpressiveAttestationCard
 import com.scdetector.app.ui.components.ExpressiveFindingCard
 import com.scdetector.app.ui.components.ExpressiveHeroVerdictCard
@@ -88,7 +91,10 @@ import com.scdetector.app.ui.theme.ThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
 import java.time.Instant
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val externalScanTrigger = mutableIntStateOf(0)
@@ -186,12 +192,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class AppTab(@StringRes val labelRes: Int) {
+private enum class AppTab(@param:StringRes val labelRes: Int) {
     HOME(R.string.nav_home),
     SETTINGS(R.string.nav_settings),
 }
 
-private enum class DomainFilter(val key: String, @StringRes val labelRes: Int) {
+private enum class DomainFilter(val key: String, @param:StringRes val labelRes: Int) {
     ALL("all", R.string.filter_all),
     ATTESTATION("attestation", R.string.filter_attestation),
     ZYGISK("zygisk", R.string.filter_zygisk),
@@ -253,13 +259,45 @@ private fun HoneypotApp(
         }
     }
 
-    fun shareJson(json: String) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subject_fmt, Build.MODEL))
-            putExtra(Intent.EXTRA_TEXT, json)
+    fun copyMarkdown(target: UnifiedHoneyBadgerReport) {
+        val md = MarkdownReportFormatter.format(context, target)
+        copyText(
+            "HoneypotMarkdownReport",
+            md,
+            context.getString(R.string.toast_copied_md_fmt, md.toByteArray(Charsets.UTF_8).size),
+        )
+    }
+
+    fun shareMarkdown(target: UnifiedHoneyBadgerReport) {
+        runCatching {
+            val md = MarkdownReportFormatter.format(context, target)
+            val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+            // Prune stale temporary .md exports so cache stays tiny
+            dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
+            val safeModel = Build.MODEL.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outFile = File(dir, "Honeypot_Report_${safeModel}_$ts.md")
+            outFile.writeText(md, Charsets.UTF_8)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                outFile,
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/markdown"
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.share_subject_fmt, Build.MODEL))
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(outFile.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_chooser_title)))
+        }.onFailure { err ->
+            Toast.makeText(
+                context,
+                context.getString(R.string.toast_share_md_failed_fmt, err.message ?: err.javaClass.simpleName),
+                Toast.LENGTH_SHORT,
+            ).show()
         }
-        context.startActivity(Intent.createChooser(intent, context.getString(R.string.share_chooser_title)))
     }
 
     fun triggerScan(probeCsv: String = "", phaseMask: Int = 0, includeRaw: Boolean = true) {
@@ -274,7 +312,7 @@ private fun HoneypotApp(
                     val flags = if (includeRaw) ProbeBridge.OPT_RAW_EVIDENCE else 0
                     val probeTokens = probeCsv.trim().uppercase().split(',', ';', ' ').filter { it.isNotEmpty() }.toSet()
                     val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B2", "D1", "D2") }
-                    val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7") }
+                    val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8") }
                     val isHmaSingle = probeTokens.isNotEmpty() && probeTokens.all { it in setOf("B6A", "B7", "B8") }
                     val isSingleNative = !isBatch2Single && !isAttSingle && !isHmaSingle && (probeCsv.isNotEmpty() || phaseMask != 0)
                     val nativeJson = when {
@@ -342,6 +380,12 @@ private fun HoneypotApp(
                             "latest_report.json"
                         }
                         File(context.filesDir, outName).writeText(unified.rawJson)
+                        if (outName == "latest_report.json") {
+                            File(context.filesDir, "latest_report.md").writeText(
+                                MarkdownReportFormatter.format(context, unified),
+                                Charsets.UTF_8,
+                            )
+                        }
                         val domStr = unified.domains.joinToString(" ") {
                             "${it.key}=${it.verdict}(T1=${it.tier1Hits},S=${it.score})"
                         }
@@ -416,12 +460,20 @@ private fun HoneypotApp(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = if (currentTab == AppTab.HOME) Icons.Rounded.Shield else Icons.Rounded.Settings,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (currentTab == AppTab.HOME) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = null,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 },
                 title = {
@@ -442,13 +494,7 @@ private fun HoneypotApp(
                 actions = {
                     if (currentTab == AppTab.HOME && rep != null) {
                         FilledTonalIconButton(
-                            onClick = {
-                                copyText(
-                                    "HoneypotReport",
-                                    rep.rawJson,
-                                    context.getString(R.string.toast_copied_json_fmt, rep.rawJson.length),
-                                )
-                            },
+                            onClick = { copyMarkdown(rep) },
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
@@ -459,7 +505,7 @@ private fun HoneypotApp(
                         }
                         Spacer(Modifier.size(6.dp))
                         FilledTonalIconButton(
-                            onClick = { shareJson(rep.rawJson) },
+                            onClick = { shareMarkdown(rep) },
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
@@ -556,7 +602,8 @@ private fun HoneypotApp(
                 onDynamicColorChange = onDynamicColorChange,
                 onOpenUrl = ::openUrl,
                 onCopyText = ::copyText,
-                onShareJson = ::shareJson,
+                onCopyMarkdown = ::copyMarkdown,
+                onShareMarkdown = ::shareMarkdown,
                 modifier = Modifier.padding(innerPadding),
             )
         } else {

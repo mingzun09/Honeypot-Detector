@@ -51,6 +51,10 @@ data class AttestationTelemetry(
     val vendorPatchLevel: Int?,
     val hasModuleHash: Boolean,
     val derOrderValid: Boolean,
+    val bootStateClass: String = "UNKNOWN",
+    val rkpVbState: String = "",
+    val rkpAttestedEntity: String = "",
+    val crlStatus: String = "CLEAN",
 )
 
 data class UnifiedHoneyBadgerReport(
@@ -201,6 +205,10 @@ data class UnifiedHoneyBadgerReport(
                         put("vendorPatchLevel", attestationTelemetry.vendorPatchLevel)
                         put("hasModuleHash", attestationTelemetry.hasModuleHash)
                         put("derOrderValid", attestationTelemetry.derOrderValid)
+                        put("bootStateClass", attestationTelemetry.bootStateClass)
+                        put("rkpVbState", attestationTelemetry.rkpVbState)
+                        put("rkpAttestedEntity", attestationTelemetry.rkpAttestedEntity)
+                        put("crlStatus", attestationTelemetry.crlStatus)
                     },
                 )
                 put(

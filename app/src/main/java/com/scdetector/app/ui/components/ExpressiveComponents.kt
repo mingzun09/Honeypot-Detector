@@ -537,7 +537,7 @@ fun ExpressiveAttestationCard(
                         color = cs.onSurface,
                     )
                     Text(
-                        text = telemetry.rootClassification,
+                        text = "${telemetry.bootStateClass} · ${telemetry.rootClassification}",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
@@ -582,7 +582,10 @@ fun ExpressiveAttestationCard(
 
             AnimatedVisibility(visible = expanded) {
                 val rawBlock = buildString {
+                    appendLine("BootClass  : ${telemetry.bootStateClass}")
                     appendLine("Root       : ${telemetry.rootClassification}")
+                    appendLine("RKP Info   : entity=${telemetry.rkpAttestedEntity.ifBlank { "(none)" }}  vb_state=${telemetry.rkpVbState.ifBlank { "(none)" }}")
+                    appendLine("Google CRL : ${telemetry.crlStatus}")
                     appendLine("VBH (TEE)  : ${telemetry.verifiedBootHashHex.ifBlank { "(none)" }}")
                     appendLine("vbmeta     : ${telemetry.propVbmetaDigest.ifBlank { "(none)" }}")
                     appendLine("VBK (TEE)  : ${telemetry.verifiedBootKeyHex.ifBlank { "(none)" }}")
@@ -720,7 +723,7 @@ fun ExpressiveFindingCard(
     modifier: Modifier = Modifier,
 ) {
     var expanded by rememberSaveable(finding.id) {
-        mutableStateOf(finding.verdict == "DETECTED" || finding.verdict == "SUSPICIOUS")
+        mutableStateOf(false)
     }
     val cs = MaterialTheme.colorScheme
     val config = LocalConfiguration.current

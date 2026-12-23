@@ -5,8 +5,8 @@
     <string name="top_bar_settings_title">Settings &amp; About</string>
     <string name="nav_home">Detect</string>
     <string name="nav_settings">Settings</string>
-    <string name="cd_copy_json">Copy JSON</string>
-    <string name="cd_share_json">Share JSON</string>
+    <string name="cd_copy_json">Copy Markdown report</string>
+    <string name="cd_share_json">Export .md report</string>
     <string name="cd_toggle_theme">Toggle light or dark theme</string>
     <string name="cd_expand">Expand</string>
     <string name="cd_collapse">Collapse</string>
@@ -17,6 +17,8 @@
     <string name="error_execution_fmt">Execution error: %1$s</string>
 
     <string name="toast_copied_json_fmt">Copied full JSON report (%1$d B)</string>
+    <string name="toast_copied_md_fmt">Copied Markdown analysis report (%1$d B)</string>
+    <string name="toast_share_md_failed_fmt">Failed to export .md file: %1$s</string>
     <string name="toast_copied_telemetry">Copied hardware attestation telemetry</string>
     <string name="toast_copied_evidence_fmt">Copied full forensics for %1$s</string>
     <string name="toast_no_browser_copied">No browser found; link copied</string>
@@ -25,7 +27,7 @@
     <string name="toast_theme_switched_light">Switched to Light theme</string>
     <string name="toast_theme_switched_dark">Switched to Dark theme</string>
     <string name="share_subject_fmt">Honeypot Detector Report - %1$s</string>
-    <string name="share_chooser_title">Share Honeypot JSON Report</string>
+    <string name="share_chooser_title">Export Honeypot Analysis Report (.md)</string>
 
     <string name="filter_all">All</string>
     <string name="filter_all_count_fmt">All (%1$d)</string>
@@ -121,7 +123,8 @@
     <string name="settings_kv_kernel">Kernel</string>
     <string name="settings_kv_probes">Probes</string>
     <string name="settings_probes_count_fmt">%1$d probes (JSON %2$d B)</string>
-    <string name="btn_copy_full_json">Copy Full JSON</string>
-    <string name="btn_share_report">Share Report</string>
-    <string name="settings_no_scan_yet">No scan run in this session yet. Tap \"Start Scan\" on the Detect tab to inspect sandbox telemetry and export JSON.</string>
+    <string name="btn_copy_full_json">Copy Raw JSON</string>
+    <string name="btn_copy_md">Copy Markdown</string>
+    <string name="btn_share_report">Export .md Report</string>
+    <string name="settings_no_scan_yet">No scan run in this session yet. Tap \"Start Scan\" on the Detect tab to inspect sandbox telemetry and export a structured .md analysis report.</string>
 </resources>
