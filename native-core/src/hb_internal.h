@@ -343,6 +343,7 @@ void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx);
 void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx);
 void hb_probe_c4_renameat2_tmpfs(hb_ctx_t *ctx);
 void hb_probe_b6_priority_inline(hb_ctx_t *ctx);
+void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx);
 void hb_probe_d2s_selinux_active(hb_ctx_t *ctx);
 void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx);
 void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx);

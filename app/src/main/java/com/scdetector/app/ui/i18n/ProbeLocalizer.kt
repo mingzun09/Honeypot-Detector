@@ -4,7 +4,7 @@ import android.content.res.Configuration
 import com.scdetector.app.HoneyBadgerFinding
 
 /**
- * Provides clean bilingual (English / Simplified Chinese) localization for all 45 probe titles
+ * Provides clean bilingual (English / Simplified Chinese) localization for all 49 probe titles
  * and user-facing probe summaries, automatically following the active system Locale while keeping
  * raw forensic evidence strings intact.
  */
@@ -51,6 +51,7 @@ object ProbeLocalizer {
         "ksu_priority_inline" to "find_user Inline Hook & Bidirectional getpriority Probe (fgetpriority)",
         "hma_prio_anchors" to "Live System Anchor UID (MediaProvider/Launcher) vs fgetpriority",
         "tosya_kernel_hiding" to "Tosya Kernel Hiding Dual Oracle (Profile↔Data · Cgroup↔getpriority)",
+        "tosya_find_user_step" to "Tosya find_user <10000 Threshold Step-Cliff Oracle (TSY-H1)",
 
         // Domain C: VFS / Meta-Modules / Mount Topology
         "ksu_erofs_statx" to "Read-Only EROFS statx Driver-Layer Metadata Fingerprint (NoMount/Kasumi)",
@@ -98,7 +99,8 @@ object ProbeLocalizer {
         "zn_lsp_sepolicy_oracle" to "Kernel SEPolicy contains no unshare_lock_file, lsposed_file, or CTS neverallow violations.",
         "zygisk_sigaction" to "All active signal handlers and sigaltstack resolve inside registered file-backed .so segments.",
         "ksu_fdinfo_oracle" to "All RO O_PATH /proc/self/fdinfo mnt_id/ino and fstatfs f_fsid match statx and mountinfo.",
-        "tosya_kernel_hiding" to "Profile↔Data mirror and AppZygote cgroup↔getpriority checks are consistent.",
+        "tosya_kernel_hiding" to "Profile↔Data mirror and AppZygote cgroup.events(populated=1)↔getpriority selective checks are consistent.",
+        "tosya_find_user_step" to "No selective positive Tosya find_user <10000 step cliff detected across absent UIDs.",
         "kasumi_dir_lseek" to "All RO parent directories preserve POSIX SEEK_END idempotency, lseek(12), and native d_off.",
         "kasumi_inotify_fdinfo" to "All RO inotify fdinfo watches match statx sdev/ino and preserve exportfs fhandle-bytes.",
         "ksu_appzygote_selinux" to "AppZygote 5D SELinux cross-check, avd.seqno, and status deep ABI show no anomalies.",
@@ -117,7 +119,8 @@ object ProbeLocalizer {
         "lsp_dex2oat_oracle" to "未检出活跃 @lsp_dex2oat 抽象 Socket、dex2oat 包装挂载或降级属性。",
         "zygisk_sigaction" to "全部活跃信号处理器与 sigaltstack 均落入已注册文件映射 .so 代码段。",
         "ksu_priority_inline" to "系统与应用 UID 的 getpriority/setpriority(-20) 双向校验一致。",
-        "tosya_kernel_hiding" to "隔离进程 Profile↔Data 目录镜像与 AppZygote Cgroup↔getpriority 活体校验均一致。",
+        "tosya_kernel_hiding" to "隔离进程 Profile↔Data 目录镜像与 AppZygote cgroup.events(populated=1)↔getpriority 选择性活体校验均一致。",
+        "tosya_find_user_step" to "getpriority(-ESRCH) 在 UID 10000 边界无 Tosya 选择性正向阶跃特征。",
         "ksu_erofs_statx" to "全部纯 EROFS 只读文件均保持 0x14 驱动属性掩码、IMMUTABLE、无 BTIME 与物理 inode 上界。",
         "ksu_erofs_dirent" to "EROFS 目录 getdents64 物理布局（d_off/字典序/nlink/d_ino）与 O_PATH 真实路径完整。",
         "ksu_vfs_mmap_w_ok" to "隔离子进程 mmap/maps/xattr 四维互证与 faccessat(W_OK)=-EROFS 校验通过。",

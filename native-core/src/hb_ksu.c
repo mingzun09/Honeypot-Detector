@@ -2656,3 +2656,334 @@ void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
                           ev, raw[0] ? raw : NULL);
     }
 }
+
+/* ============================================================================
+ * [B14] TSY-H1: Tosya find_user <10000 Threshold Step-Function Oracle (Tier 2)
+ *
+ * Targets Tosya's fast-path branch (hooks_asm.S: cmp w0, #10000; b.lo .Lfu_orig)
+ * vs constant-shape tosya_find_user_ruled() (RCU + policy_lookup_slow + orig).
+ * Runs in a disposable zero-malloc fork() child pinned to a single online CPU
+ * (preferring CPU 0) using symmetric ABBA interleaved batches across 4 pairs
+ * of verified non-existent (-ESRCH) UIDs:
+ *   - ctrl_lo: 8998 -> 9998   (both <10000, must be flat)
+ *   - ctrl_hi: 19997 -> 19998 (both >=10000, must be flat)
+ *   - X1:      9998 -> 19998  (crosses 10000 threshold, positive step)
+ *   - X2:      9997 -> 19997  (independent cross-10000 pair, positive step)
+ *
+ * Strictly separates Tosya from fgetpriority:
+ *   1. Pre-flight gate requires otherAppVisible >= 2 (fgetpriority blocks all
+ *      sibling UIDs -> otherAppVisible == 0, handled exclusively by B6!).
+ *   2. Positive step sign (>= +8ns & >= +5%) opposes fgetpriority's short-circuit
+ *      (which skips orig_find_user() and yields <= 0ns delta).
+ *   3. All 3/3 consecutive rounds must satisfy flatness, SNR >= 3.5x, and X1/X2 symmetry.
+ * ============================================================================ */
+typedef struct {
+    double d_clo;
+    double d_chi;
+    double base_x1;
+    double d_x1;
+    double pct_x1;
+    double base_x2;
+    double d_x2;
+    double pct_x2;
+    int pass;
+} hb_b14_round_t;
+
+typedef struct {
+    int ok;
+    int blanket_blocked;
+    int pinned_cpu;
+    int other_app_vis;
+    long u_lo0;
+    long u_lo1;
+    long u_lo2;
+    long u_hi1;
+    long u_hi2;
+    int pass_rounds;
+    hb_b14_round_t rounds[3];
+} hb_b14_res_t;
+
+static inline double hb_b14_fabs(double v) {
+    return v < 0.0 ? -v : v;
+}
+
+static inline uint64_t hb_b14_mono_raw_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void hb_b14_sort_ll(long long *arr, int n) {
+    for (int i = 1; i < n; i++) {
+        long long key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && arr[j] > key) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
+}
+
+static long hb_b14_pick_absent_uid(long start_u, long min_u, long skip1, long skip2) {
+    for (long u = start_u; u >= min_u; u--) {
+        if (u == 9999L || u == skip1 || u == skip2) continue;
+        if (hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0) == -ESRCH) {
+            return u;
+        }
+    }
+    return -1L;
+}
+
+static void hb_b14_measure_abba(long uA, long uB, double *out_p50_a, double *out_p50_diff) {
+    enum { ITERS = 160, BATCH = 32 };
+    long long ta[ITERS];
+    long long df[ITERS];
+    for (int i = 0; i < ITERS; i++) {
+        uint64_t t0 = hb_b14_mono_raw_ns();
+        for (int k = 0; k < BATCH; k++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, uA, 0, 0, 0, 0);
+        }
+        uint64_t t1 = hb_b14_mono_raw_ns();
+        for (int k = 0; k < BATCH; k++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, uB, 0, 0, 0, 0);
+        }
+        uint64_t t2 = hb_b14_mono_raw_ns();
+        for (int k = 0; k < BATCH; k++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, uB, 0, 0, 0, 0);
+        }
+        uint64_t t3 = hb_b14_mono_raw_ns();
+        for (int k = 0; k < BATCH; k++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, uA, 0, 0, 0, 0);
+        }
+        uint64_t t4 = hb_b14_mono_raw_ns();
+
+        long long dA = (long long)((t1 - t0) + (t4 - t3));
+        long long dB = (long long)((t2 - t1) + (t3 - t2));
+        ta[i] = dA;
+        df[i] = dB - dA;
+    }
+    hb_b14_sort_ll(ta, ITERS);
+    hb_b14_sort_ll(df, ITERS);
+    const double denom = (double)(2 * BATCH);
+    *out_p50_a = (double)ta[ITERS / 2] / denom;
+    *out_p50_diff = (double)df[ITERS / 2] / denom;
+}
+
+void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) {
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          2, 0, 4, HB_ISO_FORK, hb_monotonic_us() - t0, HB_VERDICT_UNAVAILABLE,
+                          "pipe2 失败，跳过 TSY-H1 阶跃预言机", "pipe2 failed", NULL);
+        return;
+    }
+
+    int my_uid = rep->uid;
+    int user_id = rep->user_id;
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* Disposable child: ZERO malloc/free/stdio calls! Stack + raw syscalls only. */
+        hb_raw_syscall6(__NR_close, pfd[0], 0, 0, 0, 0, 0);
+        hb_b14_res_t res;
+        memset(&res, 0, sizeof(res));
+        res.pinned_cpu = -1;
+
+        /* Prefer pinning to CPU 0 (always-online little core with clean +10..17% SNR),
+         * falling back to the lowest online CPU in our affinity mask. */
+        cpu_set_t avail_set;
+        CPU_ZERO(&avail_set);
+        if (sched_getaffinity(0, sizeof(avail_set), &avail_set) == 0) {
+            for (int c = 0; c < CPU_SETSIZE && c < 128; c++) {
+                if (CPU_ISSET(c, &avail_set)) {
+                    cpu_set_t pin;
+                    CPU_ZERO(&pin);
+                    CPU_SET(c, &pin);
+                    if (sched_setaffinity(0, sizeof(pin), &pin) == 0) {
+                        res.pinned_cpu = c;
+                        break;
+                    }
+                }
+            }
+        }
+        if (res.pinned_cpu < 0) res.pinned_cpu = sched_getcpu();
+
+        /* Gate 1 (Anti-fgetpriority): count visible sibling third-party app UIDs */
+        long u_base = (long)user_id * 100000L + 10000L;
+        for (long u = u_base; u < u_base + 600L; u++) {
+            if (u == (long)my_uid) continue;
+            if (hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0) >= 0) {
+                res.other_app_vis++;
+            }
+        }
+        if (res.other_app_vis < 2) {
+            res.ok = 1;
+            res.blanket_blocked = 1;
+            (void)hb_raw_syscall6(__NR_write, pfd[1], (long)(uintptr_t)&res, sizeof(res), 0, 0, 0);
+            hb_raw_syscall6(__NR_close, pfd[1], 0, 0, 0, 0, 0);
+            _exit(0);
+        }
+
+        /* Gate 2: pick 5 dynamically verified non-existent (-ESRCH) UIDs */
+        res.u_lo0 = hb_b14_pick_absent_uid(8998L, 8000L, -1L, -1L);
+        res.u_lo1 = hb_b14_pick_absent_uid(9998L, 9100L, res.u_lo0, -1L);
+        res.u_lo2 = hb_b14_pick_absent_uid(res.u_lo1 > 9100L ? res.u_lo1 - 1L : 9997L, 9100L, res.u_lo0, res.u_lo1);
+        res.u_hi1 = hb_b14_pick_absent_uid(19998L, 19000L, -1L, -1L);
+        res.u_hi2 = hb_b14_pick_absent_uid(res.u_hi1 > 19000L ? res.u_hi1 - 1L : 19997L, 19000L, res.u_hi1, -1L);
+
+        if (res.u_lo0 < 0 || res.u_lo1 < 0 || res.u_lo2 < 0 || res.u_hi1 < 0 || res.u_hi2 < 0) {
+            res.ok = 0;
+            (void)hb_raw_syscall6(__NR_write, pfd[1], (long)(uintptr_t)&res, sizeof(res), 0, 0, 0);
+            hb_raw_syscall6(__NR_close, pfd[1], 0, 0, 0, 0, 0);
+            _exit(0);
+        }
+
+        /* Stabilize DVFS frequency and warm icache/dcache */
+        for (int w = 0; w < 1500; w++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, res.u_lo0, 0, 0, 0, 0);
+        }
+
+        /* 3 independent consecutive rounds of 4-pair ABBA step detection */
+        for (int r = 0; r < 3; r++) {
+            double a_clo = 0.0, a_chi = 0.0;
+            hb_b14_round_t *rd = &res.rounds[r];
+            hb_b14_measure_abba(res.u_lo0, res.u_lo1, &a_clo, &rd->d_clo);
+            hb_b14_measure_abba(res.u_hi2, res.u_hi1, &a_chi, &rd->d_chi);
+            hb_b14_measure_abba(res.u_lo1, res.u_hi1, &rd->base_x1, &rd->d_x1);
+            hb_b14_measure_abba(res.u_lo2, res.u_hi2, &rd->base_x2, &rd->d_x2);
+
+            rd->pct_x1 = (rd->base_x1 > 1.0) ? (rd->d_x1 * 100.0 / rd->base_x1) : 0.0;
+            rd->pct_x2 = (rd->base_x2 > 1.0) ? (rd->d_x2 * 100.0 / rd->base_x2) : 0.0;
+
+            double base_avg = (rd->base_x1 + rd->base_x2) * 0.5;
+            double ctrl_lim = base_avg * 0.03;
+            if (ctrl_lim < 8.0) ctrl_lim = 8.0;
+            double abs_clo = hb_b14_fabs(rd->d_clo);
+            double abs_chi = hb_b14_fabs(rd->d_chi);
+            double ctrl_max = (abs_clo > abs_chi) ? abs_clo : abs_chi;
+            double min_x = (rd->d_x1 < rd->d_x2) ? rd->d_x1 : rd->d_x2;
+            double max_x = (rd->d_x1 > rd->d_x2) ? rd->d_x1 : rd->d_x2;
+            double snr_floor = (ctrl_max > 2.0 ? ctrl_max : 2.0) * 3.5;
+
+            rd->pass = (abs_clo < ctrl_lim && abs_chi < ctrl_lim &&
+                        rd->d_x1 >= 8.0 && rd->pct_x1 >= 5.0 &&
+                        rd->d_x2 >= 8.0 && rd->pct_x2 >= 5.0 &&
+                        min_x >= snr_floor &&
+                        max_x <= min_x * 2.5) ? 1 : 0;
+            if (rd->pass) res.pass_rounds++;
+        }
+
+        res.ok = 1;
+        (void)hb_raw_syscall6(__NR_write, pfd[1], (long)(uintptr_t)&res, sizeof(res), 0, 0, 0);
+        hb_raw_syscall6(__NR_close, pfd[1], 0, 0, 0, 0, 0);
+        _exit(0);
+    }
+
+    hb_raw_syscall6(__NR_close, pfd[1], 0, 0, 0, 0, 0);
+    hb_b14_res_t res;
+    memset(&res, 0, sizeof(res));
+    ssize_t got = 0;
+    if (pid > 0) {
+        while (got < (ssize_t)sizeof(res)) {
+            long r = hb_raw_syscall6(__NR_read, pfd[0], (long)(uintptr_t)((uint8_t *)&res + got),
+                                     sizeof(res) - (size_t)got, 0, 0, 0);
+            if (r <= 0) break;
+            got += r;
+        }
+        int st = 0;
+        (void)waitpid(pid, &st, 0);
+    }
+    hb_raw_syscall6(__NR_close, pfd[0], 0, 0, 0, 0, 0);
+    uint64_t dur = hb_monotonic_us() - t0;
+
+    if (pid < 0 || got != (ssize_t)sizeof(res) || !res.ok) {
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
+                          "隔离子进程未完成采样，跳过 TSY-H1 阶跃预言机",
+                          "fork/pipe incomplete", NULL);
+        return;
+    }
+
+    /* Compute 3-round medians for concise summary & telemetry */
+    double med_clo = res.rounds[1].d_clo, med_chi = res.rounds[1].d_chi;
+    double med_x1 = res.rounds[1].d_x1, med_p1 = res.rounds[1].pct_x1;
+    double med_x2 = res.rounds[1].d_x2, med_p2 = res.rounds[1].pct_x2;
+    if (!res.blanket_blocked) {
+        /* Sort 3-element medians via simple middle-of-three */
+        double x1s[3] = { res.rounds[0].d_x1, res.rounds[1].d_x1, res.rounds[2].d_x1 };
+        double p1s[3] = { res.rounds[0].pct_x1, res.rounds[1].pct_x1, res.rounds[2].pct_x1 };
+        double x2s[3] = { res.rounds[0].d_x2, res.rounds[1].d_x2, res.rounds[2].d_x2 };
+        double p2s[3] = { res.rounds[0].pct_x2, res.rounds[1].pct_x2, res.rounds[2].pct_x2 };
+        for (int a = 0; a < 2; a++) {
+            for (int b = a + 1; b < 3; b++) {
+                if (x1s[a] > x1s[b]) { double t = x1s[a]; x1s[a] = x1s[b]; x1s[b] = t; t = p1s[a]; p1s[a] = p1s[b]; p1s[b] = t; }
+                if (x2s[a] > x2s[b]) { double t = x2s[a]; x2s[a] = x2s[b]; x2s[b] = t; t = p2s[a]; p2s[a] = p2s[b]; p2s[b] = t; }
+            }
+        }
+        med_x1 = x1s[1]; med_p1 = p1s[1];
+        med_x2 = x2s[1]; med_p2 = p2s[1];
+    }
+
+    char ev[356];
+    if (res.blanket_blocked) {
+        snprintf(ev, sizeof(ev),
+                 "cpu=%d otherAppVis=%d (<2: blanket fgetpriority gate blocked; attributed to B6)",
+                 res.pinned_cpu, res.other_app_vis);
+    } else {
+        snprintf(ev, sizeof(ev),
+                 "cpu=%d otherVis=%d pass=%d/3 | ctrl(lo=%+.1fns,hi=%+.1fns) | X1(%ld->%ld:%+.1fns/%+.1f%%) X2(%ld->%ld:%+.1fns/%+.1f%%)",
+                 res.pinned_cpu, res.other_app_vis, res.pass_rounds,
+                 med_clo, med_chi,
+                 res.u_lo1, res.u_hi1, med_x1, med_p1,
+                 res.u_lo2, res.u_hi2, med_x2, med_p2);
+    }
+
+    char raw[1024] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+            "{\"pinnedCpu\":%d,\"otherAppVisible\":%d,\"blanketGateBlocked\":%s,\"passRounds\":%d,"
+            "\"uids\":[%ld,%ld,%ld,%ld,%ld],"
+            "\"r1\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d},"
+            "\"r2\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d},"
+            "\"r3\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d}}",
+            res.pinned_cpu, res.other_app_vis, res.blanket_blocked ? "true" : "false", res.pass_rounds,
+            res.u_lo0, res.u_lo1, res.u_lo2, res.u_hi1, res.u_hi2,
+            res.rounds[0].d_clo, res.rounds[0].d_chi, res.rounds[0].base_x1, res.rounds[0].d_x1, res.rounds[0].pct_x1,
+            res.rounds[0].base_x2, res.rounds[0].d_x2, res.rounds[0].pct_x2, res.rounds[0].pass,
+            res.rounds[1].d_clo, res.rounds[1].d_chi, res.rounds[1].base_x1, res.rounds[1].d_x1, res.rounds[1].pct_x1,
+            res.rounds[1].base_x2, res.rounds[1].d_x2, res.rounds[1].pct_x2, res.rounds[1].pass,
+            res.rounds[2].d_clo, res.rounds[2].d_chi, res.rounds[2].base_x1, res.rounds[2].d_x1, res.rounds[2].pct_x1,
+            res.rounds[2].base_x2, res.rounds[2].d_x2, res.rounds[2].pct_x2, res.rounds[2].pass);
+    }
+
+    if (res.blanket_blocked) {
+        char sum[216];
+        snprintf(sum, sizeof(sum),
+                 "全局 sibling UID 不可见 (otherAppVis=%d)，属 fgetpriority 类全局拦截（由 B6 归因）或空沙盒，跳过 Tosya 阶跃判定",
+                 res.other_app_vis);
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (res.pass_rounds == 3) {
+        char sum[216];
+        snprintf(sum, sizeof(sum),
+                 "Tosya find_user <10000 正向阈值阶跃 (3/3 轮命中，非 fgetpriority): X1 %+.1fns (%+.1f%%), X2 %+.1fns (%+.1f%%), sibling 可见=%d",
+                 med_x1, med_p1, med_x2, med_p2, res.other_app_vis);
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          2, 35, 4, HB_ISO_FORK, dur, HB_VERDICT_SUSPICIOUS,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
+                          "getpriority(-ESRCH) 在 UID 10000 边界无 Tosya 选择性正向阶跃特征",
+                          ev, raw[0] ? raw : NULL);
+    }
+}

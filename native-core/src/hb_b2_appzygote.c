@@ -15,6 +15,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef AT_FDCWD
@@ -680,37 +681,82 @@ static void hb_collect_ro_scope_fp_json(const char *mibuf, char *out, size_t out
 }
 
 /* ============================================================================
- * [TSY-T2] AppZygote Cgroup v2 Live Process (st_nlink >= 3) vs getpriority(-ESRCH)
- * Sweeps user_id*100000 + [10000..10999] with 2-pass anti-race verification!
+ * [TSY-T2] AppZygote Cgroup v2 Live Process (cgroup.events "populated 1")
+ *          vs getpriority(-ESRCH), with Tosya vs fgetpriority discrimination!
+ *
+ * CRITICAL ZERO-FP RULES:
+ *  1. NEVER use lstat(uid_<U>).st_nlink >= 3: uninstalled/exited apps leave
+ *     stale empty pid_* subdirs with st_nlink >= 3 while populated == 0!
+ *  2. Require reading uid_<U>/cgroup.events and observing "populated 1"
+ *     (kernel-atomic subtree liveness; does not require dir getattr/stat).
+ *  3. Self-anchor uid_<my_uid>/cgroup.events MUST read "populated 1"; if
+ *     SELinux denies cgroup_v2:file read (-EACCES, stock AOSP / Android 18),
+ *     degrade cleanly to avail=false (UNAVAILABLE) with 0% false positives.
+ *  4. Track prioVisibleOther (other live populated-1 UIDs visible to
+ *     getpriority) so selective Tosya hiding (prioVisibleOther > 0) is
+ *     strictly separated from blanket fgetpriority (prioVisibleOther == 0).
  * ============================================================================ */
+static int read_cgroup_populated(const char *ev_path, int *out_err) {
+    if (out_err) *out_err = 0;
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)ev_path,
+                              O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) {
+        if (out_err) *out_err = (int)(-fd);
+        return -1;
+    }
+    char buf[128];
+    long nr = hb_raw_syscall6(__NR_read, fd, (long)(uintptr_t)buf, sizeof(buf) - 1, 0, 0, 0);
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    if (nr <= 0) {
+        if (out_err) *out_err = (nr < 0) ? (int)(-nr) : EIO;
+        return -1;
+    }
+    buf[nr] = '\0';
+    return (strstr(buf, "populated 1") != NULL) ? 1 : 0;
+}
+
 static void probe_az_cgroup_prio_split(
     int my_uid,
     int *out_avail,
     char *out_base, size_t base_cap,
-    int *out_active_uids,
+    int *out_self_err,
+    int *out_active_other,
+    int *out_prio_visible_other,
     int *out_split_hits,
     char *out_split_list, size_t list_cap
 ) {
     *out_avail = 0;
-    *out_active_uids = 0;
+    *out_self_err = 0;
+    *out_active_other = 0;
+    *out_prio_visible_other = 0;
     *out_split_hits = 0;
     out_base[0] = '\0';
     out_split_list[0] = '\0';
 
     static const char *const k_bases[] = { "/sys/fs/cgroup/apps", "/sys/fs/cgroup" };
     const char *base = NULL;
+    int last_err = ENOENT;
     for (size_t i = 0; i < 2; i++) {
-        struct stat st;
-        if (lstat(k_bases[i], &st) == 0 && S_ISDIR(st.st_mode)) {
-            char probe_self[96];
-            snprintf(probe_self, sizeof(probe_self), "%s/uid_%d", k_bases[i], my_uid);
-            if (lstat(probe_self, &st) == 0 || errno == ENOENT) {
-                base = k_bases[i];
-                break;
+        char self_ev[128];
+        snprintf(self_ev, sizeof(self_ev), "%s/uid_%d/cgroup.events", k_bases[i], my_uid);
+        int e = 0;
+        int pop = read_cgroup_populated(self_ev, &e);
+        if (pop == 1) {
+            base = k_bases[i];
+            *out_self_err = 0;
+            break;
+        }
+        if (e != 0) {
+            if (last_err != EACCES) last_err = e;
+            if (!out_base[0] && e == EACCES) {
+                snprintf(out_base, base_cap, "%s", k_bases[i]);
             }
         }
     }
-    if (!base) return;
+    if (!base) {
+        *out_self_err = last_err;
+        return;
+    }
 
     *out_avail = 1;
     snprintf(out_base, base_cap, "%s", base);
@@ -720,23 +766,28 @@ static void probe_az_cgroup_prio_split(
     size_t ll = 0;
 
     for (long u = u_start; u <= u_end; u++) {
-        char p[96];
-        snprintf(p, sizeof(p), "%s/uid_%ld", base, u);
-        struct stat st1;
-        if (lstat(p, &st1) != 0 || !S_ISDIR(st1.st_mode) || st1.st_nlink < 3) continue;
-        (*out_active_uids)++;
+        if (u == (long)my_uid) continue;
+        char evp[128];
+        snprintf(evp, sizeof(evp), "%s/uid_%ld/cgroup.events", base, u);
+        if (read_cgroup_populated(evp, NULL) != 1) continue;
+        (*out_active_other)++;
 
         long gp1 = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
-        if (gp1 == -ESRCH) {
-            /* 2nd-pass anti-race confirmation: eliminate transient process exit between syscalls */
-            struct stat st2;
+        if (gp1 >= 0) {
+            (*out_prio_visible_other)++;
+        } else if (gp1 == -ESRCH) {
+            /* 2nd-pass anti-race confirmation (5ms gap): eliminate transient process teardown */
+            struct timespec ts = { 0, 5000000L };
+            nanosleep(&ts, NULL);
             long gp2 = hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0);
-            if (gp2 == -ESRCH && lstat(p, &st2) == 0 && S_ISDIR(st2.st_mode) && st2.st_nlink >= 3) {
+            if (gp2 == -ESRCH && read_cgroup_populated(evp, NULL) == 1) {
                 (*out_split_hits)++;
                 if (*out_split_hits <= 8) {
-                    ll = hb_sb_appendf(out_split_list, list_cap, ll, "%s%ld(nl=%lu)",
-                                       *out_split_hits > 1 ? "," : "", u, (unsigned long)st2.st_nlink);
+                    ll = hb_sb_appendf(out_split_list, list_cap, ll, "%s%ld(pop=1)",
+                                       *out_split_hits > 1 ? "," : "", u);
                 }
+            } else if (gp2 >= 0) {
+                (*out_prio_visible_other)++;
             }
         }
     }
@@ -1138,10 +1189,13 @@ char *hb_run_appzygote_probe_json_alloc(void) {
         free(mibuf);
     }
 
-    int cg_avail = 0, cg_active_uids = 0, cg_split_hits = 0;
+    int cg_avail = 0, cg_self_err = 0, cg_active_other = 0, cg_prio_vis_other = 0, cg_split_hits = 0;
     char cg_base[64] = "", cg_split_list[256] = "";
     probe_az_cgroup_prio_split(uid, &cg_avail, cg_base, sizeof(cg_base),
-                               &cg_active_uids, &cg_split_hits, cg_split_list, sizeof(cg_split_list));
+                               &cg_self_err, &cg_active_other, &cg_prio_vis_other,
+                               &cg_split_hits, cg_split_list, sizeof(cg_split_list));
+    int cg_selective = (cg_split_hits > 0 && cg_prio_vis_other > 0) ? 1 : 0;
+    int cg_global_blanket = (cg_active_other >= 3 && cg_prio_vis_other == 0 && cg_split_hits == cg_active_other) ? 1 : 0;
 
     char esc_se_ctx[256], esc_fdlink[320], esc_vmflags[192], esc_cg_list[384];
     hb_json_escape_str(se_ctx, esc_se_ctx, sizeof(esc_se_ctx));
@@ -1174,7 +1228,8 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             "\"vmFlagsOk\":%d,\"vmFlags\":\"%s\","
             "\"mountinfoLines\":%d,\"roMountLines\":%d,\"roMountHash\":\"0x%08x\","
             "\"nonStdDebugfs\":%d,\"erofsAnom\":%d,\"renameAnom\":%d,"
-            "\"cgPrioSplit\":{\"avail\":%s,\"base\":\"%s\",\"activeUids\":%d,\"splitHits\":%d,\"splitList\":\"%s\"},"
+            "\"cgPrioSplit\":{\"avail\":%s,\"base\":\"%s\",\"selfErr\":%d,\"activeOther\":%d,"
+            "\"prioVisibleOther\":%d,\"splitHits\":%d,\"selective\":%s,\"globalBlanket\":%s,\"splitList\":\"%s\"},"
             "\"roScope\":%s"
             "}",
             pid, uid, esc_se_ctx, (unsigned long long)dur,
@@ -1197,7 +1252,10 @@ char *hb_run_appzygote_probe_json_alloc(void) {
             st_vmflags_ok, esc_vmflags,
             mi_lines, ro_lines, ro_hash,
             dbg_cnt, az_erofs_anom, az_rename_anom,
-            cg_avail ? "true" : "false", cg_base, cg_active_uids, cg_split_hits, esc_cg_list,
+            cg_avail ? "true" : "false", cg_base, cg_self_err, cg_active_other,
+            cg_prio_vis_other, cg_split_hits,
+            cg_selective ? "true" : "false", cg_global_blanket ? "true" : "false",
+            esc_cg_list,
             ro_scope_json);
     }
     return out;

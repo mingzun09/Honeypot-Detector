@@ -1,26 +1,24 @@
 {
-  "version": "2.3.0",
-  "versionCode": 230,
-  "tag": "v2.3.0",
+  "version": "2.3.1",
+  "versionCode": 231,
+  "tag": "v2.3.1",
   "releaseDate": "2026-12-24",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.3.0-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.3.0/HoneypotDetector-v2.3.0-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.3.0",
-  "sha256": "cb5297484995f37c6fe6fc34ae55c8565bd39e86453b2d0530c15b078c91a81f",
+  "apkName": "HoneypotDetector-v2.3.1-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.3.1/HoneypotDetector-v2.3.1-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.3.1",
+  "sha256": "3bf481bb381b11da86b5a4ffa8e62807efab1c87e1428463fe1789ece1dc3e92",
   "changelog": {
     "zh": [
-      "新增 3 项 Tier-1 确定性蜜罐探针（37 探针组 · 48 项探针，0 误报，全面覆盖 Rouyashiki/Tosya 与 Rouyashiki/Kasumi API 19）",
-      "[B13] Tosya 内核隐藏预言机（TSY-T2 AppZygote cgroupfs st_nlink>=3 活跃 UID 与 getpriority(-ESRCH) 双轮防竞态裂脑，一加 15 实机 100% 命中；TSY-T1 IsolatedProcess ART Profile 裂脑带 mountinfo curTmpfs 自动防护）",
-      "[C8] Kasumi 目录 lseek & 线性 d_off 穿透 SPOOF 预言机（KSM-T1：3 次 SEEK_END 非幂等递增 1,2,3、新鲜 dirfd lseek(12, SEEK_SET)==-EINVAL、EROFS/EXT4 严格线性 +1 d_off）与 [C9] inotify fdinfo 底层 sdev/ino/fhandle-bytes 预言机（KSM-T4）",
-      "升级 4 项核心探针：[C1+] EROFS/EXT4 [0xC0000000, 0xFFFFFF00) 合成 inode（同步命中 Kasumi 与 NoMount）、纯虚拟目录 xattr 自相矛盾与 13 个非限流热点只读文件扫描；[C3+] 新增 KASUMI_MAGIC_POS (0x1000000000000000) 游标签名；[C6+] 32 个常驻零脏页 Zygote VMA 首 4KB 与磁盘 pread64 内容比对（KSM-T5）；[D2+] 三进程 5 只读目录 + 8 热点文件视野差分（KSM-T6，严格剔除 -EACCES）"
+      "修复 [B13] (TSY-T2) 在纯净设备 App 安装→打开→退出/卸载后因残留空 cgroup pid_* 子目录（st_nlink>=3 但 populated 0）导致的误报：彻底废弃 lstat/st_nlink，改为严格校验 uid_<U>/cgroup.events 的内核原子活体标志 \"populated 1\"（含 5ms 双轮防竞态与自身锚点校准；SELinux 无 cgroup_v2:file read 权限或 Android 18 收紧时优雅降级 UNAVAILABLE）",
+      "严格解耦 Tosya 与 fgetpriority 检测归因：[B13] 增加 prioVisibleOther > 0 门控，全局阻断 sibling UID 的 fgetpriority 类行为不再归因为 Tosya，统一交由 [B6] 负责检出",
+      "新增独立 Tier-2 启发式探针 [B14] (tosya_find_user_step / TSY-H1，总探针数 38 组 · 49 项)：Phase 4 一次性零 malloc fork() 子进程绑 CPU 0 执行 3 轮 4 对对称 ABBA 交错采样，捕获 Tosya hooks_asm.S cmp w0, #10000 产生的正向阈值阶跃（一加 15 实机 +13.1%–14.1%、SNR 15x–27x），并前置 otherAppVisible >= 2 门控与正向符号检验确保对纯净设备与 fgetpriority 零误报"
     ],
     "en": [
-      "Added 3 Tier-1 deterministic honeypot probes (37 probe groups / 48 probes, 0 OEM FP, targeting Rouyashiki/Tosya and Rouyashiki/Kasumi API 19)",
-      "[B13] Tosya Kernel Hiding Oracle (TSY-T2 AppZygote cgroupfs st_nlink>=3 active UID vs getpriority -ESRCH 2-pass anti-race split, 100% live-verified on OnePlus 15; TSY-T1 IsolatedProcess ART Profile split guarded by mountinfo curTmpfs)",
-      "[C8] Kasumi SPOOF-piercing directory lseek & linear d_off oracle (KSM-T1: 3x SEEK_END returning 1,2,3, fresh dirfd lseek(12, SEEK_SET)==-EINVAL, strict +1 linear d_off on EROFS/EXT4) and [C9] inotify fdinfo kernel sdev/ino/fhandle-bytes oracle (KSM-T4)",
-      "Upgraded 4 core probes: [C1+] EROFS/EXT4 [0xC0000000, 0xFFFFFF00) synthetic inode detection (catching both Kasumi and NoMount), pure-virtual dir llistxattr/lgetxattr split & unthrottled 13 RO hotspot files; [C3+] KASUMI_MAGIC_POS (0x1000000000000000) cursor signature; [C6+] 32 resident zero-dirty RO Zygote VMA first-4KB vs disk pread64 byte comparison (KSM-T5); [D2+] 3-process 5 RO dir + 8 hotspot file view diff (KSM-T6, strictly excluding -EACCES)"
+      "Fixed [B13] (TSY-T2) false positive on clean devices caused by stale empty cgroup pid_* subdirs (st_nlink>=3 with populated 0) surviving app exit/uninstall: removed lstat/st_nlink completely and now strictly requires reading kernel-atomic \"populated 1\" from uid_<U>/cgroup.events (with self-anchor calibration, 5ms 2-pass confirmation, and clean UNAVAILABLE fallback when SELinux denies cgroup_v2:file read or on Android 18)",
+      "Strictly decoupled Tosya vs fgetpriority attribution: [B13] enforces prioVisibleOther > 0 so blanket sibling-UID blocking (fgetpriority class) is exclusively attributed to [B6] and never misreported as selective Tosya hiding",
+      "Added dedicated Tier-2 heuristic probe [B14] (tosya_find_user_step / TSY-H1; 38 probe groups / 49 probes): Phase 4 disposable zero-malloc fork() child pinned to CPU 0 runs 3 rounds of 4-pair symmetric ABBA batches over verified absent (-ESRCH) UIDs to detect Tosya's cmp w0, #10000 positive threshold cliff (+13.1%–14.1%, SNR 15x–27x on OnePlus 15), gated by otherAppVisible >= 2 and positive-sign checks for 0 FP on clean devices and fgetpriority"
     ]
   }
 }

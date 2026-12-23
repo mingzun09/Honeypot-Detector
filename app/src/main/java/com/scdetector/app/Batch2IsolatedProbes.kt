@@ -713,12 +713,16 @@ object Batch2IsolatedRunner {
             )
         }
 
-        // Evaluate B13 (TSY-T1 Isolated Profile<->Data split + TSY-T2 AppZygote Cgroup<->getpriority split)
+        // Evaluate B13 (TSY-T1 Isolated Profile<->Data split + TSY-T2 AppZygote cgroup.events populated=1 <-> getpriority selective split)
         val cgSplit = az.optJSONObject("cgPrioSplit")
         val azCgAvail = cgSplit?.optBoolean("avail", false) ?: false
         val azCgBase = cgSplit?.optString("base", "") ?: ""
-        val azCgActive = cgSplit?.optInt("activeUids", 0) ?: 0
+        val azCgSelfErr = cgSplit?.optInt("selfErr", 0) ?: 0
+        val azCgActiveOther = cgSplit?.optInt("activeOther", 0) ?: 0
+        val azCgPrioVisOther = cgSplit?.optInt("prioVisibleOther", 0) ?: 0
         val azCgSplitHits = cgSplit?.optInt("splitHits", 0) ?: 0
+        val azCgSelective = cgSplit?.optBoolean("selective", false) ?: false
+        val azCgGlobalBlanket = cgSplit?.optBoolean("globalBlanket", false) ?: false
         val azCgSplitList = cgSplit?.optString("splitList", "") ?: ""
 
         val profSplit = iso.optJSONObject("profileSplit")
@@ -732,10 +736,11 @@ object Batch2IsolatedRunner {
 
         val b13Anoms = mutableListOf<String>()
         if (isoProfHits > 0) {
-            b13Anoms += "TSY-T1 Profile↔Data split: $isoProfHits pkg(s) exist in profiles/{cur,ref} yet -ENOENT in /data/user{,_de} ($isoProfList)"
+            b13Anoms += "TSY-T1 Tosya Profile↔Data split: $isoProfHits pkg(s) exist in profiles/{cur,ref} yet -ENOENT in /data/user{,_de} ($isoProfList)"
         }
-        if (azCgSplitHits > 0) {
-            b13Anoms += "TSY-T2 AppZygote cgroup/getpriority split: $azCgSplitHits active UID(s) [$azCgSplitList] in $azCgBase (nlink>=3) yet getpriority=-ESRCH"
+        // Strictly distinguish selective per-UID Tosya hiding (prioVisibleOther > 0) from blanket fgetpriority (prioVisibleOther == 0, handled by B6)!
+        if (azCgSelective) {
+            b13Anoms += "TSY-T2 Tosya selective cgroup.events(populated=1)/getpriority split: $azCgSplitHits/$azCgActiveOther live UID(s) [$azCgSplitList] hidden while $azCgPrioVisOther sibling UID(s) remain visible"
         }
 
         val b13Raw = JSONObject().apply {
@@ -745,7 +750,7 @@ object Batch2IsolatedRunner {
 
         val b13Ev = "TSY-T1(avail=$isoProfAvail,tmpfs=$isoProfTmpfs,present=$isoProfPresent/$isoProfChecked,hits=$isoProfHits,prioHid=$isoProfPrioHidden" +
             (if (isoProfList.isNotEmpty()) ",pkgs=[$isoProfList]" else "") + ") | " +
-            "TSY-T2(avail=$azCgAvail,base=$azCgBase,active=$azCgActive,hits=$azCgSplitHits" +
+            "TSY-T2(avail=$azCgAvail,base=$azCgBase,selfErr=$azCgSelfErr,liveOther=$azCgActiveOther,prioVis=$azCgPrioVisOther,hits=$azCgSplitHits,sel=$azCgSelective,blanket=$azCgGlobalBlanket" +
             (if (azCgSplitList.isNotEmpty()) ",uids=[$azCgSplitList]" else "") + ")"
 
         val b13Finding = when {
@@ -772,7 +777,23 @@ object Batch2IsolatedRunner {
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
-                summary = "隔离沙盒 Profile 与 AppZygote Cgroup 均受限，跳过 Tosya 双联预言机",
+                summary = "隔离沙盒 Profile(tmpfs=$isoProfTmpfs) 与 AppZygote cgroup.events(errno=$azCgSelfErr) 均受限，跳过 Tosya 确定性双联预言机",
+                evidence = b13Ev,
+                code = "B13",
+                phase = 5,
+                isolation = "isolated_svc",
+                durationUs = durUs,
+                rawEvidence = b13Raw,
+            )
+
+            azCgGlobalBlanket -> HoneyBadgerFinding(
+                id = "tosya_kernel_hiding",
+                domain = "ksu_abi",
+                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "未见 Tosya 选择性规则隐藏（检测到全局 sibling UID find_user 阻断 $azCgSplitHits/$azCgActiveOther，属 fgetpriority 类行为，由 B6 负责归因）",
                 evidence = b13Ev,
                 code = "B13",
                 phase = 5,
@@ -788,7 +809,7 @@ object Batch2IsolatedRunner {
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "Profile↔Data 镜像 ($isoProfPresent 包) 与 AppZygote Cgroup↔getpriority ($azCgActive 活跃 UID) 均一致",
+                summary = "Profile↔Data 镜像 ($isoProfPresent 包) 与 AppZygote cgroup.events(populated=1)↔getpriority ($azCgActiveOther 活体 UID) 均一致",
                 evidence = b13Ev,
                 code = "B13",
                 phase = 5,
@@ -909,9 +930,9 @@ object Batch2IsolatedRunner {
         }.toString()
 
         val d2Ev = "main(mi=$mainMountinfoLines,ro=$mainRoMountLines,hash=$mainRoMountHash) | " +
-            "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom,cg=${if (azCgAvail) "$azCgActive/$azCgSplitHits" else "n/a"}) | " +
+            "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom,cg=${if (azCgAvail) "$azCgActiveOther/$azCgSplitHits(vis=$azCgPrioVisOther)" else "n/a(e=$azCgSelfErr)"}) | " +
             "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom) | roScopeDiff=$roScopeDiffHits" +
-            if (azCgSplitList.isNotEmpty()) " | cgSplit=[$azCgSplitList]" else ""
+            if (azCgSelective && azCgSplitList.isNotEmpty()) " | cgSplit=[$azCgSplitList]" else ""
 
         val d2Finding = when {
             d2Anoms.isNotEmpty() -> HoneyBadgerFinding(

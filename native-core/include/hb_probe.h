@@ -55,6 +55,7 @@ typedef enum {
 #define HB_P_B12     (1u << 20) /* Phase 0 sigaction handler ownership & sigaltstack closed-loop audit */
 #define HB_P_C8      (1u << 21) /* Phase 1 Kasumi SPOOF-piercing dir lseek(SEEK_END/12) + linear d_off oracle */
 #define HB_P_C9      (1u << 22) /* Phase 3 Kasumi inotify_add_watch + /proc/self/fdinfo sdev/ino/fhandle oracle */
+#define HB_P_B14     (1u << 23) /* Phase 4 Tier-2 Tosya find_user <10000 ABBA step-cliff oracle (TSY-H1) */
 
 #define HB_P_ALL_NATIVE ( \
     HB_P_B1 | HB_P_B3 | HB_P_B4 | HB_P_B5 | \
@@ -62,7 +63,7 @@ typedef enum {
     HB_P_C1 | HB_P_C3 | HB_P_C2 | HB_P_C4 | \
     HB_P_B6 | HB_P_D2S | HB_P_D1A | HB_P_D5 | \
     HB_P_B10 | HB_P_B11 | HB_P_D6 | HB_P_C7 | HB_P_B12 | \
-    HB_P_C8 | HB_P_C9 )
+    HB_P_C8 | HB_P_C9 | HB_P_B14 )
 
 /* Phase mask bits (0 = all phases 0..5) */
 #define HB_PHASE_0 (1u << 0)

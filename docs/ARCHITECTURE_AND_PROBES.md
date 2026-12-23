@@ -14,7 +14,7 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
 4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
 
-因此 `v2.3.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出 5 路独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
+因此 `v2.3.1` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出 5 路独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
 | :--- | :--- | :--- | :--- |
@@ -23,7 +23,7 @@
 | **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非限流 13 热点只读文件 + 目录 `lseek`），同时收集代表性只读样本供 Phase 3 复用 | `C1+`, `C3+`, `C5`, `C7`, `C8` |
 | **Phase 2** | 归拢式 | 一次生成标准 KeyMint 密钥矩阵（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）并执行只读 ART / PMS / Settings 审计（进程级缓存 CRL 与 VINTF，移除死密钥生成） | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
 | **Phase 3** | 分段式 | 低副作用单点挑衅：`A4`（Native `libbinder_ndk`）、`B11`（`@lsp_dex2oat` 抽象 Socket）、`C2`（一次性 `fork()` 子进程零 `malloc` `mmap` + `W_OK`）、`C4`（`renameat2`）、`C9`（`inotify` `fdinfo` 底层 `sdev`/`ino`/`fhandle`）、`B6`（`setpriority(-20)` + 锚点 UID 唤醒复核）、`D2S`（SELinux 强制态） | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
-| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5` 再 `A9+`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate` 零 `malloc`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5` |
+| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5` 再 `A9+`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate` 零 `malloc`）、`B14`（Tosya `TSY-H1` 绑 `CPU 0` 4 对 ABBA 零 `malloc`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5`, `B14` |
 | **Phase 5** | 分段式 | 跨进程隔离（非主线程后台 Binder IPC）：`B2` 在短命无 UI 进程 `:probe_b2` 中执行；`B9`/`B13`/`D1`/`D2+` 在系统合法的 `AppZygote`（`u:r:app_zygote:s0`）与 `IsolatedProcess`（`u:r:isolated_app:s0`）中执行 | `B2`, `B9`, `B13`, `D1`, `D2+` |
 
 ---
@@ -68,7 +68,7 @@
   - **`OMK-4`（Tier 2）**：绕过 Java 缓冲直连 15 次 16B `AES-128-GCM update()`，引入 5 次 `getInterfaceVersion()` 无 TA Binder RTT 基线归一化，捕获 OMK 默认 `ta_operation_delay_ms = [9, 21]` 造成的人工延迟地板；
   - **`OMK-5`（Tier 2，高通 SoC 门控）**：仅在确认高通 `Vulkan GPU 0x5143` 且 `kmVer == 100` 时执行 17/35 阶梯并发槽位与 `TAG_MIN_SECONDS_BETWEEN_OPS` 校验，识别 `kmr-ta` 与真实高通 QTI 硬件的差分。
 
-### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 远端 `system_server` / Tosya（`B1–B13`）
+### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 远端 `system_server` / Tosya（`B1–B14`）
 
 - **`B1`（核心 ELF `smaps` 三维物理不变量）**：
   - 仅针对 6 个 Zygote 预加载核心库（`app_process64`、`libc.so`、`libandroid_runtime.so`、`libart.so`、`libbinder.so`、`linker64`，排除 fork 后动态加载库与 16KB 兼容模式低对齐库）；
@@ -95,10 +95,12 @@
   - 按 `dex2oat` 实证算法从 `/apex/com.android.art/bin/dex2oat*` 的 5 维 `stat()` 字段（`st_ino`/`st_dev`/`st_mtim.tv_nsec`/`st_mtim.tv_sec`/`st_size`）低 nibble 优先派生 40 字节抽象 Socket 名，利用 Linux `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED`（附阴性对照组）精确差异；在 Android 16/17 `untrusted_app` SELinux 禁止 `dex2oat_exec:file getattr` 时优雅降级为 `UNAVAILABLE`（CLI 与允许 `stat` 的系统上直连命中），辅以 `dalvik.vm.dex2oat-flags` 与 `faccessat(W_OK)` 降级检查。
 - **`B12`（`sigaction` 信号处理器归属与 `sigaltstack` 闭环审计）**：
   - 只读调用 `sigaction(sig, NULL, &old)` 审计 `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP`/`SIGABRT` 与 `sigaltstack(NULL, &oss)`（耗时约 10 µs），经修复后的 ARM64 `x30 XPACLRI` 剥离 PAC 位后校验全部活跃处理器均落于已注册文件映射 `.so` `PF_X` 内且备用信号栈不在可执行/删除 VMA 中，完全免疫 GPU/WebView 干扰，击穿 LSPlant Trap Hook / Frida / 匿名异常流劫持。
-- **`B13`（Tosya 内核隐藏预言机 — `TSY-T1` + `TSY-T2`）**：
-  - 针对 `Rouyashiki/Tosya` 这类在内核态同时拦截 `getpriority(PRIO_USER)`、`stat`/`openat`/`getdents64` 隐藏敏感包与 UID 的 LKM 模块，构造两条零副作用跨平面硬不变量（运行于 Phase 5 `AppZygote` + `IsolatedProcess`）：
-  - **`TSY-T2`（`AppZygote` `cgroupfs` 活跃 UID ↔ `getpriority` 裂脑，实机验证 100% 命中）**：`AppZygote`（`u:r:app_zygote:s0`）遍历 `/sys/fs/cgroup/apps/uid_<U>`（兼容回退 `/sys/fs/cgroup`）识别存在活跃子进程目录（`lstat == 0 && st_nlink >= 3`）的真实第三方应用 UID，并与 raw `getpriority(PRIO_USER, U)` 双轮防竞态复核；内核 `cgroupfs` 由进程管理器真实维护，Tosya 截断 `find_user`/`getpriority` 返回 `-ESRCH` 时形成确定性裂脑（在一加 15 实测 70 个活跃 UID 中精准检出 2 个被隐身 UID，零误报）；
-  - **`TSY-T1`（`IsolatedProcess` ART Profile 双路径裂脑）**：在 `mountinfo` 确认 `/data/misc/profiles/cur` 未被 Zygote `appDataIsolation` `tmpfs` 遮蔽时，交叉比对 `/data/misc/profiles/cur/0/<pkg>` 与 `/data/misc/profiles/ref/<pkg>` 存在性差异。
+- **`B13`（Tosya 确定性双联预言机 — `TSY-T1` + `TSY-T2`）**：
+  - 针对 `Rouyashiki/Tosya` 在内核态拦截 `getpriority(PRIO_USER)` 与目录查表的隐藏机制，构造两条零误报确定性不变量（Phase 5 `AppZygote` + `IsolatedProcess`）：
+  - **`TSY-T2`（`AppZygote` `cgroup.events` `populated 1` ↔ `getpriority` 选择性裂脑）**：彻底弃用会在 App 卸载/退出残留空 `pid_*` 目录时误报的 `lstat`/`st_nlink >= 3`，改为 raw `openat(O_RDONLY)+read()` 读取 `uid_<U>/cgroup.events` 校验内核原子活体标识 `"populated 1"`（先验自身锚点 `uid_<my_uid>/cgroup.events` 必须可读且为 `populated 1`，若 SELinux 无 `cgroup_v2:file read` 或 Android 18 收紧返回 `EACCES (13)` 则安全降级 `UNAVAILABLE`）；命中需通过 **5ms 间隔双轮防竞态** 并满足 **`prioVisibleOther > 0`**（将选择性隐藏的 `Tosya` 与全局阻断 sibling UID 的 `fgetpriority` 彻底分离，`fgetpriority` 统一交由 `B6` 归因）；
+  - **`TSY-T1`（`IsolatedProcess` ART Profile 双路径裂脑）**：在 `mountinfo` 确认 `/data/misc/profiles/cur` 未被 Zygote `appDataIsolation` `tmpfs` 遮蔽时，交叉比对 `/data/misc/profiles/cur/0/<pkg>` 与 `/data/misc/profiles/ref/<pkg>` 与 `/data/user{,_de}` 的存在性差异。
+- **`B14`（Tosya `find_user` `<10000` 阈值阶跃启发式预言机 — `TSY-H1`, Tier 2）**：
+  - 专攻 `Tosya/src/hooks_asm.S` 的快路径分支 `cmp w0, #10000; b.lo .Lfu_orig` 与规则内调用方进入 `tosya_find_user_ruled()`（RCU + 常量形态哈希表全路扫描 + 原生 `find_user()`）造成的精确阶跃：在 Phase 4 一次性零 `malloc` `fork()` 子进程内绑 `CPU 0`，先校验 `otherAppVisible >= 2` 门控（彻底拦截 `fgetpriority`，绝不误归因为 Tosya），随后对 5 个动态验证不存在（`-ESRCH`）UID 执行 3 轮 4 对对称 ABBA 交错批次采样（阴性双控制对 `8998→9998` / `19997→19998` 须平坦 `< max(8ns, 3%)`；双跨界对 `9998→19998` / `9997→19997` 须呈正向阶跃 `>= +8ns & >= +5%`、信噪比 `>= 3.5×`、对称比 `<= 2.5×` 且 3/3 轮稳定通过；实机一加 15 稳定呈 `+13.1%–14.1%` / SNR `15×–27×`，同机未入规则仅 `+0.8%–1.7%`）。
 - **针对闭源隐身的既有探针增强（`B5+`/`B8+`/`ZN-3..5`/`LSP-A1..2`）**：
   - `B1` 新增全量 ELF `PT_GNU_RELRO` 匿名化 + 同 `inode` 孤立 `---p` 影子备份 VMA 对称探测（并排除 16KB 兼容库与多命名空间同 inode 合法间隔）；
   - `B4` 全面改为 `mincore()` + Seccomp/MTE 安全管道读内存（零 RSS 膨胀、零 TOCTOU/MTE 崩溃），涵盖 `[anon:zn_tls_alloc]` / `"LMA\x01"`、`"/jit-cache"` 与 `LSP-A2` `mlock` 跳板；

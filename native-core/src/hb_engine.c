@@ -59,6 +59,7 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_D4,  "D4",  "ksu_kernel_anchor",   "ksu_abi",    4, HB_ISO_FORK,    DEP_SNAP,                hb_probe_d4_kernel_anchor },
     { HB_P_D1A, "D1A", "ksu_abi_oracle",      "ksu_abi",    4, HB_ISO_FORK,    DEP_SNAP,                hb_probe_d1a_abi_oracle },
     { HB_P_D5,  "D5",  "ksu_apatch_truncate", "ksu_abi",    4, HB_ISO_FORK,    DEP_SNAP,                hb_probe_d5_apatch_truncate },
+    { HB_P_B14, "B14", "tosya_find_user_step","ksu_abi",    4, HB_ISO_FORK,    DEP_NONE,                hb_probe_b14_tosya_find_user_step },
 };
 
 static const size_t k_probe_count = sizeof(k_probes) / sizeof(k_probes[0]);

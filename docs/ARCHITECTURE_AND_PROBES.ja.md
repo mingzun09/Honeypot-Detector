@@ -14,7 +14,7 @@
 3. 自 UID に対する `setpriority(PRIO_USER, my_uid, +10)` は権限不要で優先度を恒久低下させます（代わりに `-20` を渡すことで `find_user()` 通過後に `-EACCES` を得てゼロ副作用観測を実現）；
 4. 並列 `Signature.initSign()` スロット負荷試験を通常の KeyMint 証明より先に実行すると、セキュアエレメントの LRU 追い出しを引き起こします。
 
-そのため `v2.3.0` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に 5 系統の独立エンジンを並列ファンアウト実行します：
+そのため `v2.3.1` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に 5 系統の独立エンジンを並列ファンアウト実行します：
 
 | フェーズ | モード | 実行内容と隔離機構 | 消費プローブ |
 | :--- | :--- | :--- | :--- |
@@ -23,7 +23,7 @@
 | **Phase 1** | 集約 | RO パーティション有界走査（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非制限 13 ホットスポット + ディレクトリ `lseek`） | `C1+`, `C3+`, `C5`, `C7`, `C8` |
 | **Phase 2** | 集約 | 標準 KeyMint マトリクス（CRL/VINTF キャッシュ化・不要鍵生成削減）と ART / PMS / Settings 読み取り専用監査 | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
 | **Phase 3** | 分離 | 低〜中副作用プローブ：`A4`、`B11`、`C2`（ゼロ `malloc` `fork()`）、`C4`、`C9`（`inotify` `fdinfo`）、`B6`、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
-| **Phase 4** | 分離 | KeyMint は `A6 → A5 → A9+` の厳格直列；`D4`・`D1A`・`D5`（ゼロ `malloc`）は独立使い捨て `fork()` 子プロセス | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5` |
+| **Phase 4** | 分離 | KeyMint は `A6 → A5 → A9+` の厳格直列；`D4`・`D1A`・`D5`（ゼロ `malloc`）・`B14`（Tosya `TSY-H1` `CPU 0` 固定 4 対 ABBA ゼロ `malloc`）は独立使い捨て `fork()` 子プロセス | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5`, `B14` |
 | **Phase 5** | 分離 | クロスプロセス隔離（非メインスレッド IPC）：`:probe_b2`（`B2`）および `AppZygote` + `IsolatedProcess`（`B9`/`B13`/`D1`/`D2+`） | `B2`, `B9`, `B13`, `D1`, `D2+` |
 
 ---
@@ -40,7 +40,7 @@
 - **`A7`（`RootOfTrust`・同パーティション SPL・時間因果律・永続センチネル `K_sentinel`）**：パーティション内 SPL 整合、証明書 SPL が `max(ro.build.date.utc, ro.vendor.build.date.utc)` より 90 日超先行する時間因果律異常（Tier 2）、OMK `service.sh` 固有の `sys.usb.adb.disabled == " "`（`0x20`、Tier 1）、および永続鍵 `hb_sentinel_v2` の不変性を検証。
 - **`A8+` / `A9+`**：`A8+` で API 36+ `KeyStoreManager` DER `Modules` と `/apex/apex-info-list.xml` のバージョン閉ループを追加；`A9+` では `OMK-1/2/4/5` に加えて `TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 状態機械オラクル・無 TA Binder RTT 正規化・17/35 スロット段階検証を搭載。
 
-### 領域 B：Zygisk Next / LSPosed / Bionic Linker / ART / `system_server` / Tosya（`B1–B13`）
+### 領域 B：Zygisk Next / LSPosed / Bionic Linker / ART / `system_server` / Tosya（`B1–B14`）
 
 - **`B1`–`B5`**：コア 6 ELF の `r-xp`/`PT_GNU_RELRO` ゼロダーティ＋ARMv9 BTI＋**ZN-4 シャドウバックアップ VMA**、`:probe_b2` LIFO、`[anon:atexit handlers]` 再圧縮代数、VMA↔Linker 閉ループ＋**ZN-3/ZN-5**＋**LSP-A2 `mlock` トランポリン／4 ページダーティ `---p` 罠 VMA**、`.text` バイト比較・全 256 ELF GOT・密封 `memfd`・`SO_PEERCRED uid==0`。
 - **`B6`–`B8`**：非降格 `setpriority(-20)`＋生存アンカー UID、`Settings↔adbd` スプリットブレインと `InstallSourceInfo`、PMS 単調性・WebView 逆引き・ART `Modifier.isNative`・**LSP-A1 `Resources()` コンストラクタ `PROTECTED` 変異**。
@@ -48,7 +48,8 @@
 - **`B10`（`ZN-2`）**：`mincore()` で常駐 `[anon:cfi shadow]` ページのみ走査し、自己アンロード後も残存する孤立 `0x0001` 顆粒を検出。
 - **`B11`（`LSP-B1` + `LSP-B3`）**：`@lsp_dex2oat<stat_hex>` 抽象ソケットの `EACCES` vs `ECONNREFUSED` 差を検出（SELinux 制限環境では `UNAVAILABLE` へ安全降格）。
 - **`B12`（シグナルハンドラ帰属 & `sigaltstack` 監査、10 µs）**・**`B5+`/`B8+`/`B8A`**：5 種の致命シグナルハンドラが登録済 `.so` `PF_X` 内にあることを検証（GPU/WebView 非干渉）；`B5+` は 32MB `.text`＋`GLOB_DAT`＋`dladdr` 入口照合；`B8+`/`B8A` はクロスサービス可視性と OEM `PackageManager` 親クラス走査を追加。
-- **`B13`（Tosya カーネル隠蔽オラクル — `TSY-T1` + `TSY-T2`）**：`AppZygote` が `/sys/fs/cgroup/apps/uid_<U>`（フォールバック `/sys/fs/cgroup`）上の稼働中 UID（`st_nlink >= 3`）を列挙し、raw `getpriority(PRIO_USER, U)` との 2 パス非競合照合で Tosya の `-ESRCH` 隠蔽を確定的検知（実機 70 UID 中 2 UID を誤検知ゼロで補足）；`IsolatedProcess` の ART Profile 比較（`mountinfo` `curTmpfs` ガード付）を併用。
+- **`B13`（Tosya 決定論的二重オラクル — `TSY-T1` + `TSY-T2`）**：アプリ削除・終了後の空 `pid_*` 残留ディレクトリで誤検知する `lstat`/`st_nlink >= 3` を廃止し、`uid_<U>/cgroup.events` の `"populated 1"` を厳格読取（自 UID アンカー校正＋5ms 2 パス確認、`read` 権限なし／Android 18 では `UNAVAILABLE` へ安全降格）、さらに `prioVisibleOther > 0` により一括 `fgetpriority`（`B6` 担当）と完全分離；`IsolatedProcess` の ART Profile 比較（`curTmpfs` ガード付）を併用。
+- **`B14`（Tosya `find_user <10000` 閾値ステップ・ヒューリスティックオラクル — `TSY-H1`, Tier 2）**：Phase 4 使い捨てゼロ `malloc` `fork()` 子プロセスを `CPU 0` 固定し、`otherAppVisible >= 2` で `fgetpriority` を事前除外した上で不在（`-ESRCH`）UID 5 種に対する 3 ラウンド 4 対対称 ABBA 計測を実施し、Tosya `cmp w0, #10000` の正のステップ（実機 `+13.1%–14.1%`、SNR `15×–27×`）を検出。
 
 ### 領域 C / D：VFS メタモジュール・Kasumi API 19・KernelSU 脱獄モード・カーネル基盤（`C1–C9`・`D1–D6`）
 
