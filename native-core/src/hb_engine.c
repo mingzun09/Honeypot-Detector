@@ -33,8 +33,9 @@ static const hb_probe_desc_t k_probes[] = {
     { HB_P_B3,  "B3",  "zygisk_atexit",       "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b3_atexit_audit },
     { HB_P_B4,  "B4",  "zygisk_anon_elf",     "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b4_vma_closed_loop },
     { HB_P_B10, "B10", "zygisk_cfi_shadow",   "zygisk_mem", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b10_cfi_shadow },
-    { HB_P_C6,  "C6",  "ksu_global_residue",  "ksu_vfs",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_c6_global_residue },
-    { HB_P_D3,  "D3",  "ksu_prop_integrity",  "ksu_abi",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_d3_prop_integrity },
+    { HB_P_C6,  "C6",  "ksu_global_residue",        "ksu_vfs",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_c6_global_residue },
+    { HB_P_D3,  "D3",  "ksu_prop_integrity",        "ksu_abi",    0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_d3_prop_integrity },
+    { HB_P_D6,  "D6",  "ksu_jailbreak_chronometer", "ksu_abi",    0, HB_ISO_IN_PROC, DEP_NONE, hb_probe_d6_jailbreak_chronometer },
     /* Phase 0b (still phase 0, runs after 0a snapshot freeze so disk mmap cannot pollute smaps) */
     { HB_P_B5,  "B5",  "zygisk_elf_got_text", "zygisk_elf", 0, HB_ISO_IN_PROC, DEP_SNAP, hb_probe_b5_elf_got_text_env },
 

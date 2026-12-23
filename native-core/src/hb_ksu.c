@@ -3,6 +3,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +23,7 @@
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef AT_FDCWD
@@ -1848,4 +1850,215 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
                           cev, raw[0] ? raw : NULL);
     }
     munmap(shm, pg);
+}
+
+/* ============================================================================
+ * [D6] KSU Jailbreak Mode Chronometer & Soft-Reboot Generation Oracle (J6 / J7)
+ *
+ * Pierces KSU v3.3.1+ selinux_hide (shadow backup policydb + fake_status) AND
+ * soft_restart_fix (kernel PID wrap) strictly from non-root untrusted_app:
+ *  - J6: /sys/fs/selinux/enforce VFS inode mtime/ctime late-load timestamp cliff
+ *        vs boot-time /sys/fs/selinux/{class,booleans,policy} & boot_epoch.
+ *  - J7: Bionic prop_area serial counters on init.svc.zygote, init.svc.surfaceflinger,
+ *        and sys.boot_completed vs untouched core daemons (statsd/tombstoned/adbd).
+ * ============================================================================ */
+static int d6_read_prop_meta(const char *name, char *val_out, size_t val_cap,
+                             uint32_t *raw_ser_out, uint32_t *cnt_out) {
+    if (val_out && val_cap > 0) val_out[0] = '\0';
+    if (raw_ser_out) *raw_ser_out = 0;
+    if (cnt_out) *cnt_out = 0;
+    typedef uint32_t (*fn_prop_serial_t)(const prop_info *);
+    static fn_prop_serial_t s_prop_serial = NULL;
+    static int s_prop_serial_init = 0;
+    if (!s_prop_serial_init) {
+        s_prop_serial = (fn_prop_serial_t)dlsym(RTLD_DEFAULT, "__system_property_serial");
+        s_prop_serial_init = 1;
+    }
+    const prop_info *pi = __system_property_find(name);
+    if (!pi) return 0;
+    uint32_t ser = 0;
+    if (s_prop_serial) {
+        ser = s_prop_serial(pi);
+    } else {
+        memcpy(&ser, pi, sizeof(ser)); /* prop_info::serial is at offset 0 on Bionic */
+    }
+    if (raw_ser_out) *raw_ser_out = ser;
+    if (cnt_out) *cnt_out = (ser >> 1) & 0x7fffu;
+    if (val_out && val_cap > 0) {
+        char tmp[PROP_VALUE_MAX];
+        int n = __system_property_get(name, tmp);
+        if (n > 0) {
+            /* Sanitize for JSON safety */
+            size_t j = 0;
+            for (int i = 0; i < n && tmp[i] && j + 1 < val_cap; i++) {
+                unsigned char c = (unsigned char)tmp[i];
+                if (c == '"' || c == '\\') continue;
+                if (c >= 0x20 && c < 0x7f) val_out[j++] = (char)c;
+            }
+            val_out[j] = '\0';
+        }
+    }
+    return 1;
+}
+
+static int d6_raw_stat(const char *path, int64_t *out_mtime, int64_t *out_ctime) {
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    long rc = hb_raw_syscall6(__NR_newfstatat, AT_FDCWD, (long)(uintptr_t)path,
+                              (long)(uintptr_t)&st, 0, 0, 0);
+    if (rc == 0) {
+        if (out_mtime) *out_mtime = (int64_t)st.st_mtime;
+        if (out_ctime) *out_ctime = (int64_t)st.st_ctime;
+        return 1;
+    }
+    if (out_mtime) *out_mtime = -1;
+    if (out_ctime) *out_ctime = -1;
+    return 0;
+}
+
+void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
+    uint64_t t0 = hb_monotonic_us();
+    hb_native_report_t *rep = ctx->rep;
+
+    /* J6: Raw newfstatat timestamps on selinuxfs & properties_serial */
+    int64_t enf_m = -1, enf_c = -1;
+    int64_t cls_m = -1, cls_c = -1;
+    int64_t bool_m = -1, bool_c = -1;
+    int64_t pol_m = -1, pol_c = -1;
+    int64_t pser_m = -1, pser_c = -1;
+
+    int enf_ok  = d6_raw_stat("/sys/fs/selinux/enforce", &enf_m, &enf_c);
+    int cls_ok  = d6_raw_stat("/sys/fs/selinux/class", &cls_m, &cls_c);
+    int bool_ok = d6_raw_stat("/sys/fs/selinux/booleans", &bool_m, &bool_c);
+    int pol_ok  = d6_raw_stat("/sys/fs/selinux/policy", &pol_m, &pol_c);
+    int pser_ok = d6_raw_stat("/dev/__properties__/properties_serial", &pser_m, &pser_c);
+    (void)cls_ok; (void)bool_ok; (void)pol_ok; (void)pser_ok; (void)pol_m; (void)pser_c;
+
+    struct timespec ts_rt = {0, 0}, ts_bt = {0, 0}, ts_mono = {0, 0};
+    clock_gettime(CLOCK_REALTIME, &ts_rt);
+    clock_gettime(CLOCK_BOOTTIME, &ts_bt);
+    clock_gettime(CLOCK_MONOTONIC, &ts_mono);
+    int64_t boot_epoch = (int64_t)ts_rt.tv_sec - (int64_t)ts_bt.tv_sec;
+
+    int64_t policy_ref = 0;
+    if (cls_m > policy_ref) policy_ref = cls_m;
+    if (bool_m > policy_ref) policy_ref = bool_m;
+    if (pol_c > policy_ref) policy_ref = pol_c;
+
+    int64_t delta_vs_policy = (enf_ok && enf_m > 0 && policy_ref > 0) ? (enf_m - policy_ref) : 0;
+    int64_t delta_vs_boot   = (enf_ok && enf_m > 0 && boot_epoch > 1577836800LL) ? (enf_m - boot_epoch) : 0;
+
+    /* Zero-FP J6 invariant:
+     * 1. enforce.mtime > 2020-01-01 (stamped AFTER wall-clock sync, never untouched 0 or 1970 boot)
+     * 2. enforce.mtime - max(class.mtime, booleans.mtime, policy.ctime) > 300s (invariant to later clock edits!)
+     * 3. boot_epoch sanity: enforce was written > 120s AFTER cold boot! */
+    int j6_hit = 0;
+    if (enf_ok && enf_m > 1577836800LL && policy_ref > 0 && delta_vs_policy > 300LL &&
+        (boot_epoch <= 1577836800LL || delta_vs_boot > 120LL)) {
+        j6_hit = 1;
+    }
+
+    /* J7: Bionic prop_area serial counters for emulated-soft-reboot (ksud/src/soft_reboot.rs) */
+    char zyg_val[32] = "", sf_val[32] = "", bc_val[32] = "";
+    char last_pid[24] = "", start_pid[24] = "";
+    uint32_t zyg_ser = 0, zyg_cnt = 0;
+    uint32_t sf_ser = 0, sf_cnt = 0;
+    uint32_t bc_ser = 0, bc_cnt = 0;
+    uint32_t statsd_cnt = 0, tomb_cnt = 0, adbd_cnt = 0, mdrm_cnt = 0;
+    uint32_t start_pid_cnt = 0;
+
+    int zyg_ok    = d6_read_prop_meta("init.svc.zygote", zyg_val, sizeof(zyg_val), &zyg_ser, &zyg_cnt);
+    int sf_ok     = d6_read_prop_meta("init.svc.surfaceflinger", sf_val, sizeof(sf_val), &sf_ser, &sf_cnt);
+    int bc_ok     = d6_read_prop_meta("sys.boot_completed", bc_val, sizeof(bc_val), &bc_ser, &bc_cnt);
+    int statsd_ok = d6_read_prop_meta("init.svc.statsd", NULL, 0, NULL, &statsd_cnt);
+    int tomb_ok   = d6_read_prop_meta("init.svc.tombstoned", NULL, 0, NULL, &tomb_cnt);
+    int adbd_ok   = d6_read_prop_meta("init.svc.adbd", NULL, 0, NULL, &adbd_cnt);
+    int mdrm_ok   = d6_read_prop_meta("init.svc.mediadrm", NULL, 0, NULL, &mdrm_cnt);
+    (void)d6_read_prop_meta("persist.sys.zygote.last_pid", last_pid, sizeof(last_pid), NULL, NULL);
+    (void)d6_read_prop_meta("persist.sys.zygote.start_pid", start_pid, sizeof(start_pid), NULL, &start_pid_cnt);
+    (void)adbd_ok; (void)mdrm_ok;
+
+    /* Core non-main-class services remain untouched (cnt==0) during KSU emulated-soft-reboot (stop; start),
+     * distinguishing it cleanly from any full Android userspace reboot. */
+    int core_stable = ((statsd_ok && statsd_cnt == 0) || (tomb_ok && tomb_cnt == 0));
+    int j7_hard = (zyg_ok && sf_ok && zyg_cnt >= 3 && sf_cnt >= 3 && bc_ok && bc_cnt >= 1 && core_stable) ? 1 : 0;
+    int j7_soft = (!j7_hard && zyg_ok && sf_ok && zyg_cnt >= 3 && sf_cnt >= 3 && core_stable) ? 1 : 0;
+
+    char ev[350] = "";
+    size_t elen = 0;
+    if (j6_hit) {
+        elen += (size_t)snprintf(ev + elen, sizeof(ev) - elen,
+            "J6 /sys/fs/selinux/enforce mtime=%lld (+%llds vs policy=%lld, +%llds vs boot=%lld); ",
+            (long long)enf_m, (long long)delta_vs_policy, (long long)policy_ref,
+            (long long)delta_vs_boot, (long long)boot_epoch);
+    }
+    if (j7_hard || j7_soft) {
+        elen += (size_t)snprintf(ev + elen, sizeof(ev) - elen,
+            "J7 soft_reboot prop serials: zygote=%u sf=%u boot_completed=%u (statsd=%u tomb=%u ppid=%d); ",
+            zyg_cnt, sf_cnt, bc_cnt, statsd_cnt, tomb_cnt, rep->ppid);
+    }
+    if (elen == 0) {
+        snprintf(ev, sizeof(ev),
+            "enforce(ok=%d,m=%lld,ref=%lld,dPol=%lld,dBoot=%lld) svcCnt(zyg=%u,sf=%u,bc=%u,st=%u,tb=%u)",
+            enf_ok, (long long)enf_m, (long long)policy_ref,
+            (long long)delta_vs_policy, (long long)delta_vs_boot,
+            zyg_cnt, sf_cnt, bc_cnt, statsd_cnt, tomb_cnt);
+    }
+
+    char raw[1024] = "";
+    if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
+        snprintf(raw, sizeof(raw),
+            "{\"j6Hit\":%s,\"j7Hard\":%s,\"j7Soft\":%s,"
+            "\"enforceStatOk\":%s,\"enforceMtime\":%lld,\"enforceCtime\":%lld,"
+            "\"classMtime\":%lld,\"booleansMtime\":%lld,\"policyCtime\":%lld,\"propSerialMtime\":%lld,"
+            "\"bootEpoch\":%lld,\"deltaVsPolicySec\":%lld,\"deltaVsBootSec\":%lld,"
+            "\"zygoteVal\":\"%s\",\"zygoteCnt\":%u,\"sfVal\":\"%s\",\"sfCnt\":%u,"
+            "\"bootCompVal\":\"%s\",\"bootCompCnt\":%u,"
+            "\"statsdCnt\":%u,\"tombstonedCnt\":%u,\"adbdCnt\":%u,\"mediadrmCnt\":%u,"
+            "\"coreStable\":%s,\"ppid\":%d,\"miuiZygoteLastPid\":\"%s\",\"miuiZygoteStartPid\":\"%s\",\"miuiZygoteStartCnt\":%u}",
+            j6_hit ? "true" : "false", j7_hard ? "true" : "false", j7_soft ? "true" : "false",
+            enf_ok ? "true" : "false", (long long)enf_m, (long long)enf_c,
+            (long long)cls_m, (long long)bool_m, (long long)pol_c, (long long)pser_m,
+            (long long)boot_epoch, (long long)delta_vs_policy, (long long)delta_vs_boot,
+            zyg_val, zyg_cnt, sf_val, sf_cnt, bc_val, bc_cnt,
+            statsd_cnt, tomb_cnt, adbd_cnt, mdrm_cnt,
+            core_stable ? "true" : "false", rep->ppid, last_pid, start_pid, start_pid_cnt);
+    }
+
+    uint64_t dur = hb_monotonic_us() - t0;
+    if (j6_hit || j7_hard) {
+        char sum[220];
+        if (j6_hit && j7_hard) {
+            snprintf(sum, sizeof(sum),
+                "KSU Jailbreak Mode confirmed (J6+J7): enforce.mtime +%llds after policy & emulated-soft-reboot (zygote=%u, sf=%u, bc=%u)",
+                (long long)delta_vs_policy, zyg_cnt, sf_cnt, bc_cnt);
+        } else if (j6_hit) {
+            snprintf(sum, sizeof(sum),
+                "KSU late-load detected (J6): /sys/fs/selinux/enforce modified +%llds after SEPolicy load (+%llds after boot)",
+                (long long)delta_vs_policy, (long long)delta_vs_boot);
+        } else {
+            snprintf(sum, sizeof(sum),
+                "KSU emulated-soft-reboot detected (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) + boot_completed(cnt=%u)",
+                zyg_cnt, sf_cnt, bc_cnt);
+        }
+        hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
+                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (j7_soft) {
+        char sum[220];
+        snprintf(sum, sizeof(sum),
+            "Suspicious soft-reboot pattern (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) both restarted",
+            zyg_cnt, sf_cnt);
+        hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
+                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          2, 35, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else {
+        hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
+                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
+                          "selinux/enforce 时间戳与 init.svc.zygote/surfaceflinger 启动代际均符合原生冷启动",
+                          ev, raw[0] ? raw : NULL);
+    }
 }

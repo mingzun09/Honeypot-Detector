@@ -4,7 +4,7 @@ import android.content.res.Configuration
 import com.scdetector.app.HoneyBadgerFinding
 
 /**
- * Provides clean bilingual (English / Simplified Chinese) localization for all 42 probe titles
+ * Provides clean bilingual (English / Simplified Chinese) localization for all 43 probe titles
  * and user-facing probe summaries, automatically following the active system Locale while keeping
  * raw forensic evidence strings intact.
  */
@@ -65,6 +65,7 @@ object ProbeLocalizer {
         "ksu_abi_oracle" to "Kernel ABI Guard Page & execveat Precedence Oracle",
         "ksu_selinux" to "SELinux Enforcing State & Status Split-Brain Audit",
         "ksu_apatch_truncate" to "APatch __NR_truncate(45) Dual-Mode Oracle",
+        "ksu_jailbreak_chronometer" to "KSU Jailbreak Mode Timestamp Cliff & Soft-Reboot Generation Oracle (J6/J7)",
     )
 
     private val englishCleanSummaries: Map<String, String> = mapOf(
@@ -92,6 +93,7 @@ object ProbeLocalizer {
         "lsp_dex2oat_oracle" to "No active @lsp_dex2oat abstract UNIX socket or dex2oat wrapper/flags detected.",
         "ksu_appzygote_selinux" to "AppZygote 5D SELinux cross-check, avd.seqno, and status deep ABI show no anomalies.",
         "ksu_cross_process_diff" to "Read-only partition mount views match across Main, AppZygote, and Isolated processes.",
+        "ksu_jailbreak_chronometer" to "selinux/enforce VFS timestamps and init.svc.zygote/surfaceflinger serials match stock cold boot.",
     )
 
     private fun containsCjk(text: String): Boolean = text.any { ch ->

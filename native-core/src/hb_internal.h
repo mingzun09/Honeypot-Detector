@@ -329,5 +329,6 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx);
 void hb_probe_d2s_selinux_active(hb_ctx_t *ctx);
 void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx);
 void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx);
+void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx);
 
 #endif /* HB_INTERNAL_H */

@@ -12,11 +12,11 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
 4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
 
-因此 `v2.1.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) 中强制实施以下拓扑序：
+因此 `v2.1.1` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [MainActivity.kt](../app/src/main/java/com/scdetector/app/MainActivity.kt) 中强制实施以下拓扑序：
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
 | :--- | :--- | :--- | :--- |
-| **Phase 0a** | 归拢式 | 全部走 ARM64 raw `svc #0`（绕过用户态 `libc` Hook），最先冻结 `/proc/self/smaps`、`maps`、`auxv`、`mountinfo`/`mounts`/`mountstats`（记录精确 `errno`）、`/proc/self/fd`、`dl_iterate_phdr`、`/dev/__properties__/property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `C6`, `D3` |
+| **Phase 0a** | 归拢式 | 全部走 ARM64 raw `svc #0`（绕过用户态 `libc` Hook），最先冻结 `/proc/self/smaps`、`maps`、`auxv`、`mountinfo`/`mounts`/`mountstats`（记录精确 `errno`）、`/proc/self/fd`、`dl_iterate_phdr`、`/dev/__properties__/property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `C6`, `D3`, `D6` |
 | **Phase 0b** | 归拢式 | 在 Phase 0a 快照冻结后，再对核心系统 ELF 逐一 `mmap(PROT_READ)` 磁盘文件比对 `.text` 并立即 `munmap` | `B5(.text)` |
 | **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH readlink` + `lgetxattr`），同时收集代表性只读样本供 Phase 3 复用 | `C1`, `C3`, `C5` |
 | **Phase 2** | 归拢式 | 一次生成标准 KeyMint 密钥矩阵（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）并执行只读 ART / PMS / Settings 审计 | `A1`, `A2`, `A3`, `A7`, `B7`, `B8` |
@@ -107,7 +107,7 @@
   - `mountstats` 仅在返回 `ENOENT (2)` 时告警（Release APK `PR_SET_DUMPABLE=0` 导致的 `EACCES (13)` 视为正常）；
   - `C6` 审计非 `/sys/kernel/debug` 路径 `debugfs`、`/proc`/`/sys` `tmpfs` 遮蔽（排除 `/sys/fs/cgroup`）、Zygote 继承 `maps` 设备分裂、带不存在哨兵 `_hb_no_loop` 的 `/sys/fs/ext4/loop*` 差集及根挂载传播组。
 
-### 域 D：内核根基、SELinux 与 ABI 底座（`D1–D5`）
+### 域 D：内核根基、SELinux 与 ABI 底座（`D1–D6`）
 
 - **`D1 / D2`（`AppZygote` `selinuxfs` 位掩码与三进程挂载差分）**：合法声明 `android:useAppZygote="true"` 在 `ZygotePreload.doPreload()`（`u:r:app_zygote:s0`）中读取 `/sys/fs/selinux/access` 精确权限掩码（排除原生 `user` 构建空 `(type su)` 的 `0x4` 基线）与 `/sys/fs/selinux/status` `-EIO`/`VmFlags` ABI，并由 `IsolatedProcess`（`u:r:isolated_app:s0`）回传三进程只读挂载哈希差分。
 - **`D3`（`/dev/__properties__/property_info` 域差集与安全 `ro.*` `serial`）**：解析二进制 `PropertyInfoArea`（校验 `minimum_supported_version <= 1` 向前防御 Android 18）并与磁盘只读 `*_property_contexts` 求差集；枚举 12 项 bootloader/cmdline 不可变安全 `ro.*` 的 `(serial >> 1) & 0x7fffU`（剥离 `kLongFlag` 并排除 OEM 多分区 `build.prop` 合法覆盖）。
@@ -119,7 +119,8 @@
   - **`J2` (`D1`)**：在 `AppZygote` 中校验 `/sys/fs/selinux/access` 第 5 字段 `avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 的内核静默热修脱节，已在 OPPO `PLN110` 越狱模式实测 `seq=16 vs rdPl=0` 验证）、`/sys/fs/selinux/enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)` 偏移行为及 `mmap(RW) == EACCES`；
   - **`J3` (`D3`)**：新增 `ro.boot.selinux=permissive` 校验与 Bionic `prop_area` 线性分配器空叶墓碑（`resetprop --delete`）审计；
   - **`J4` (`D2`)**：补齐主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希闭环，并在 `AppZygote` 内下沉轻量 EROFS/`renameat2`；
-  - **`J5` (`C5`)**：在 Linux 6.8+ 上以 `/data` 的 `STATX_MNT_ID_UNIQUE` 为时间基线检测核心 5 大只读分区的后置挂载倒置，并扩充 HyperOS 4 `/mnt/vendor/mi_product/` 只读白名单。
+  - **`J5` (`C5`)**：在 Linux 6.8+ 上以 `/data` 的 `STATX_MNT_ID_UNIQUE` 为时间基线检测核心 5 大只读分区的后置挂载倒置，并扩充 HyperOS 4 `/mnt/vendor/mi_product/` 只读白名单；
+  - **`J6 / J7` (`D6`, `ksu_jailbreak_chronometer`)**：专攻 KernelSU `v3.3.1+` `selinux_hide`（影子备份 `policydb` + `fake_status`）与 `soft_restart_fix`（PID 回绕）组合隐身：通过 raw `newfstatat` 检测 `/sys/fs/selinux/enforce` VFS `i_mtime` 相对 `class`/`booleans`/`policy` 与 `boot_epoch` 的越狱时间断层（`J6`），联合 Bionic `prop_area` 审计 `init.svc.zygote`（`cnt >= 3`）+ `init.svc.surfaceflinger`（`cnt >= 3`）+ `sys.boot_completed`（`cnt >= 1`）相对未重启核心服务（`statsd`/`tombstoned` `cnt == 0`）的软重启代际指纹（`J7`）。
 
 ---
 
