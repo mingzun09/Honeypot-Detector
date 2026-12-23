@@ -1,5 +1,7 @@
 # Honeypot Detector v2.1 架构设计、蜜罐探针原理与兼容性详解
 
+**简体中文** · [English](ARCHITECTURE_AND_PROBES.en.md) · [繁體中文](ARCHITECTURE_AND_PROBES.zh-TW.md) · [日本語](ARCHITECTURE_AND_PROBES.ja.md)
+
 > **声明**：本项目及其全部设计文档与实现均由 **Gemini Neon** 生成，**仅供参考与安全研究学习，不代表任何检测能力**。
 
 ---

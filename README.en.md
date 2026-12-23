@@ -54,7 +54,7 @@ flowchart TD
 
 ## 2. Four Technical Domains & 43-Probe Matrix
 
-> Full per-probe technical principles, kernel source references, reverse-engineering evidence, and fallback boundaries: [docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md).
+> Full per-probe technical principles, kernel source references, reverse-engineering evidence, and fallback boundaries: [docs/ARCHITECTURE_AND_PROBES.en.md](docs/ARCHITECTURE_AND_PROBES.en.md).
 
 ### Domain A: TEE / KeyMint / Keystore2 Attestation (`A1–A9`, 12 Probes)
 
@@ -137,4 +137,4 @@ adb shell "am start -n com.scdetector.app/.MainActivity --ez auto_run true"
 
 ## 6. References & Sources
 
-See [docs/REFERENCES_AND_SOURCES.md](docs/REFERENCES_AND_SOURCES.md) for full specification citations, kernel source references, and open-source community credits.
+See [docs/REFERENCES_AND_SOURCES.en.md](docs/REFERENCES_AND_SOURCES.en.md) for full specification citations, kernel source references, and open-source community credits.

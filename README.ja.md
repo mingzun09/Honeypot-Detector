@@ -49,7 +49,7 @@
 
 ## 2. 4 大技術領域と 43 プローブ一覧
 
-> 各プローブの詳細な原理・カーネルソース根拠・フォールバック境界は [docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md) を参照してください。
+> 各プローブの詳細な原理・カーネルソース根拠・フォールバック境界は [docs/ARCHITECTURE_AND_PROBES.ja.md](docs/ARCHITECTURE_AND_PROBES.ja.md) を参照してください。
 
 ### 領域 A：TEE / KeyMint / Keystore2 証明書チェーン（`A1–A9`、12 プローブ）
 
@@ -103,4 +103,4 @@
 
 ## 5. 参考文献・出典
 
-仕様書・カーネルソース・コミュニティ基準の詳細は [docs/REFERENCES_AND_SOURCES.md](docs/REFERENCES_AND_SOURCES.md) を参照してください。
+仕様書・カーネルソース・コミュニティ基準の詳細は [docs/REFERENCES_AND_SOURCES.ja.md](docs/REFERENCES_AND_SOURCES.ja.md) を参照してください。

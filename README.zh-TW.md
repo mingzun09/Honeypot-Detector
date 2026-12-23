@@ -49,7 +49,7 @@
 
 ## 二、4 大技術域與 43 項探針全景矩陣
 
-> 完整逐項原理與內核原始碼依據請參閱：[docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md)。
+> 完整逐項原理與內核原始碼依據請參閱：[docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。
 
 ### 域 A：TEE / KeyMint / Keystore2 證書鏈（`A1–A9`，12 項探針）
 
@@ -103,4 +103,4 @@
 
 ## 五、參考規範與資料來源
 
-詳見 [docs/REFERENCES_AND_SOURCES.md](docs/REFERENCES_AND_SOURCES.md)。
+詳見 [docs/REFERENCES_AND_SOURCES.zh-TW.md](docs/REFERENCES_AND_SOURCES.zh-TW.md)。

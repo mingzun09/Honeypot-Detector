@@ -1,5 +1,7 @@
 # 数据借鉴、规范依据与参考来源说明
 
+**简体中文** · [English](REFERENCES_AND_SOURCES.en.md) · [繁體中文](REFERENCES_AND_SOURCES.zh-TW.md) · [日本語](REFERENCES_AND_SOURCES.ja.md)
+
 > **声明**：本项目由 **Gemini Neon** 生成，**仅供参考与安全研究学习，不代表任何检测能力**。以下列出项目在设计各检测探针、跨版本兼容规则及厂商过滤白名单时所借鉴的公开规范、开源项目与社区研究资料，向相关开源作者与维护者致谢。
 
 ---
