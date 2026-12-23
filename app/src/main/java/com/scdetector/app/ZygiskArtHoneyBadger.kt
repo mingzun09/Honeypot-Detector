@@ -90,14 +90,19 @@ object ZygiskArtHoneyBadger {
         }
         var taCtorMods = -1
         var taMutated = false
+        var taCtorsChecked = 0
         runCatching {
-            val ctor = android.content.res.TypedArray::class.java
-                .getDeclaredConstructor(android.content.res.Resources::class.java)
-            taCtorMods = ctor.modifiers
-            checked++
-            if (Modifier.isProtected(taCtorMods)) {
-                taMutated = true
-                tampered += "LSP-A1 TypedArray(Resources) ctor mutated to PROTECTED (mods=0x${taCtorMods.toString(16)})!"
+            val ctors = android.content.res.TypedArray::class.java.declaredConstructors
+            for (ctor in ctors) {
+                taCtorsChecked++
+                checked++
+                val m = ctor.modifiers
+                if (taCtorMods < 0) taCtorMods = m
+                if (Modifier.isProtected(m)) {
+                    taCtorMods = m
+                    taMutated = true
+                    tampered += "LSP-A1 TypedArray ctor(${ctor.parameterCount} params) mutated to PROTECTED (mods=0x${m.toString(16)})!"
+                }
             }
         }
 
@@ -107,6 +112,7 @@ object ZygiskArtHoneyBadger {
             put("resCtorMods", if (resCtorMods >= 0) "0x${resCtorMods.toString(16)}" else "n/a")
             put("resMutated", resMutated)
             put("taCtorMods", if (taCtorMods >= 0) "0x${taCtorMods.toString(16)}" else "n/a")
+            put("taCtorsChecked", taCtorsChecked)
             put("taMutated", taMutated)
             put("tamperedCount", tampered.size)
             put("pmClass", context.packageManager.javaClass.name)

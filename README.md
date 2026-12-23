@@ -79,9 +79,9 @@ flowchart TD
 | **B6** | `ksu_priority_inline` / `hma_prio_anchors` | P3 | 无降权 `setpriority(PRIO_USER, u, -20)` Profile 感知窗口 + 零权限存活 `MediaProvider`/Launcher 锚点 UID 反制 `fgetpriority` |
 | **B7** | `hma_settings_install_src` | P2 | `Settings.Global.ADB_ENABLED`（`call` vs `query`）↔ `init.svc.adbd` ↔ `USB_STATE` 跨层裂脑与只读系统包 `InstallSourceInfo` 签名闭环 |
 | **B8** | `hma_multiservice_matrix` / `zygisk_art_*` | P2 | PMS 等价类、WebView 服务反查、ART `Modifier.isNative`、**LSP-A1 `Resources()`/`TypedArray(Resources)` 构造器 `PROTECTED` 突变检测（穿透无内联挂钩与 DEX 混淆）**、代理与 ClassLoader 审计 |
-| **B9** | `zn_lsp_sepolicy_oracle` | P5 | **ZN-1 + LSP-B2**：`AppZygote` 动态读取 `selinuxfs` 校验专属类型 `unshare_lock_file` / `lsposed_file` 及违反 AOSP CTS `neverallow` 的 4 类越权边（**100% 穿透最严 DenyList 与未勾选作用域**） |
+| **B9** | `zn_lsp_sepolicy_oracle` | P5 | **ZN-1 + LSP-B2**：`AppZygote` 动态读取 `selinuxfs` 校验专属类型 `unshare_lock_file` / `lsposed_file` 及违反 AOSP CTS `neverallow` 的全局越权边（`system_server:self execmem`、`system_server -> apk_data_file:file execute`、`zygote:sys_chroot + nsfs:{open,read}`；排除原厂 AOSP 为 ART JIT 允许的 `zygote:execmem`） |
 | **B10** | `zygisk_cfi_shadow` | P0 | **ZN-2**：对 `[anon:cfi shadow]` 按动态页长 `mincore()` 仅扫已驻留页（零 RSS 膨胀），检出与 `dl_iterate_phdr` 零交集的永久残留 `0x0001` (`kUncheckedShadow`) 颗粒（**100% 穿透 `builtin` + `anonymous` + `DLCLOSE` 完整自卸载**） |
-| **B11** | `lsp_dex2oat_oracle` | P3 | **LSP-B1 + LSP-B3**：按实证算法从 `/apex/com.android.art/bin/dex2oat*` 派生 `@lsp_dex2oat<stat_hex>` 并利用内核 `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED` 差异（**零权限、无需 `AppZygote`，100% 穿透未勾选作用域场景 B**），辅以 `dex2oat-flags` 与 `W_OK` 降级检查 |
+| **B11** | `lsp_dex2oat_oracle` | P3 | **LSP-B1 + LSP-B3**：按实证算法从 `/apex/com.android.art/bin/dex2oat*` 派生 `@lsp_dex2oat<stat_hex>` 并利用内核 `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED` 差异（在 Android 16/17 `untrusted_app` SELinux 禁止 `stat(dex2oat_exec)` 时优雅降级为 `UNAVAILABLE`，CLI / 低版本可直连命中），辅以 `dalvik.vm.dex2oat-flags` 与 `W_OK` 降级检查 |
 
 ### 域 C / D：VFS 元模块、KernelSU 越狱模式与内核底座（`C1–C6` · `D1–D5`，15 项探针）
 

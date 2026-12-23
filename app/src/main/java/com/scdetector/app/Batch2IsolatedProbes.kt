@@ -552,9 +552,8 @@ object Batch2IsolatedRunner {
         if (ssExecmem == 1) {
             b9Hits += "ZN-1/LSP-B2 CTS neverallow violation: system_server -> self:process execmem allowed!"
         }
-        if (zygExecmem == 1) {
-            b9Hits += "ZN-1 CTS neverallow violation: zygote -> self:process execmem allowed!"
-        }
+        // NOTE: Stock AOSP zygote.te legitimately allows `zygote self:process execmem` for ART JIT;
+        // NEVER flag zygExecmem alone (confirmed zygExecmem=1 on clean unrooted Redmi K80 Ultra Android 17)!
         if (zygChroot == 1 && zygNsfsOr == 1) {
             b9Hits += "ZN-1 cleanns policy pair: zygote granted capability:sys_chroot + nsfs:file {open,read}!"
         }

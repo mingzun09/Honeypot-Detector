@@ -77,11 +77,11 @@
   - `B8` 核验 `PackageManager` 内部等价类、`IWebViewUpdateService` 反查、核心 UID 锚点，以及 ART 纯 Java 方法 `Modifier.isNative` 与沿父类链定位的 `ApplicationPackageManager.mPM`。
 
 - **`B9`（`AppZygote` 动态 SEPolicy 与 AOSP CTS `neverallow` 预言机 — `ZN-1` + `LSP-B2`）**：
-  - 在 `u:r:app_zygote:s0` 中动态解析 `/sys/fs/selinux/class/*/index` 与 `perms/*`（零硬编码，Android 13–18 通用），探测专属类型 `unshare_lock_file`（Zygisk Next 1.5.x）与 `lsposed_file`（LSPosed v2.2.x），并校验违反 AOSP CTS `neverallow` 的 4 类全局策略边（`system_server:self execmem`、`zygote:self execmem`、`zygote:self sys_chroot + nsfs:{open,read}`、`system_server -> apk_data_file:file execute`），**100% 穿透最严 DenyList、`cleanns` 与未勾选作用域**。
+  - 在 `u:r:app_zygote:s0` 中动态解析 `/sys/fs/selinux/class/*/index` 与 `perms/*`（零硬编码，Android 13–18 通用），探测专属类型 `unshare_lock_file`（Zygisk Next 1.5.x）与 `lsposed_file`（LSPosed v2.2.x），并校验违反 AOSP CTS `neverallow` 的全局策略边（`system_server:self execmem`、`zygote:self sys_chroot + nsfs:{open,read}`、`system_server -> apk_data_file:file execute`；排除原厂 AOSP `zygote.te` 为 ART JIT 合法授予的 `zygote:self execmem`）。
 - **`B10`（`[anon:cfi shadow]` 零残影不变量 — `ZN-2`）**：
   - 按 `sysconf(_SC_PAGESIZE)` 分块调用 `mincore()` 仅扫描已驻留的 `[anon:cfi shadow]` 物理页（0 B RSS 增量），捕获与全部 `dl_iterate_phdr()` 对象及 `[vdso]` 零交集的永久残留 `0x0001` (`CFIShadow::kUncheckedShadow`) 256 KiB 颗粒，**100% 穿透 Zygisk Next 内置链接器 + 匿名内存 + `DLCLOSE` 完整自卸载**。
 - **`B11`（`@lsp_dex2oat<stat_hex>` 抽象 UNIX Socket 预言机与降级审计 — `LSP-B1` + `LSP-B3`）**：
-  - 按 `dex2oat` 实证算法从 `/apex/com.android.art/bin/dex2oat*` 的 5 维 `stat()` 字段（`st_ino`/`st_dev`/`st_mtim.tv_nsec`/`st_mtim.tv_sec`/`st_size`）低 nibble 优先派生 40 字节抽象 Socket 名，利用 Linux `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED`（附阴性对照组）精确差异，**零权限、无需 `AppZygote` 即可 100% 穿透未勾选作用域场景 B**；辅以 `dalvik.vm.dex2oat-flags` 与 `faccessat(W_OK)` 降级检查。
+  - 按 `dex2oat` 实证算法从 `/apex/com.android.art/bin/dex2oat*` 的 5 维 `stat()` 字段（`st_ino`/`st_dev`/`st_mtim.tv_nsec`/`st_mtim.tv_sec`/`st_size`）低 nibble 优先派生 40 字节抽象 Socket 名，利用 Linux `unix_stream_connect()` 哈希查表先于 SELinux 鉴权的 `EACCES` vs `ECONNREFUSED`（附阴性对照组）精确差异；在 Android 16/17 `untrusted_app` SELinux 禁止 `dex2oat_exec:file getattr` 时优雅降级为 `UNAVAILABLE`（CLI 与允许 `stat` 的系统上直连命中），辅以 `dalvik.vm.dex2oat-flags` 与 `faccessat(W_OK)` 降级检查。
 - **针对闭源隐身的既有探针增强（`ZN-3`/`ZN-4`/`ZN-5`/`LSP-A1`/`LSP-A2`）**：
   - `B1` 新增全量 ELF `PT_GNU_RELRO` 匿名化 + 同 `inode` 孤立 `---p` 影子备份 VMA 对称探测（对抗 `mremap` PLT Hook）；
   - `B4` 新增 `[anon:zn_tls_alloc]` / 无名 `"LMA\x01"` `ZNAllocator` 扫描、`"/jit-cache"` 幻影路径审计、未加载 `.so` `mlock` (`VmFlags: lo`) 跳板（禁止被 GPU/WebView 降级）与 4 页脏 `---p` 故障陷阱 VMA；

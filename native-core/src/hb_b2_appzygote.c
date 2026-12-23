@@ -448,10 +448,34 @@ static void probe_selinux_access_av(
     hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
 }
 
-static int probe_light_erofs_and_rename(int *out_erofs_anom, int *out_rename_anom) {
+static int mountinfo_has_mountpoint(const char *mibuf, const char *target_mp) {
+    if (!mibuf || !target_mp) return 0;
+    size_t tlen = strlen(target_mp);
+    const char *p = mibuf;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char tmp[512];
+        if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+        memcpy(tmp, p, len);
+        tmp[len] = '\0';
+        int mid = 0, pid = 0;
+        unsigned maj = 0, min = 0;
+        char root[96] = "", mp[192] = "", opts[96] = "";
+        if (sscanf(tmp, "%d %d %u:%u %95s %191s %95s", &mid, &pid, &maj, &min, root, mp, opts) == 7) {
+            if (strlen(mp) == tlen && strcmp(mp, target_mp) == 0) return 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
+static int probe_light_erofs_and_rename(const char *mibuf, int *out_erofs_anom, int *out_rename_anom) {
     int erofs_anom = 0, rename_anom = 0;
     static const char *const k_dirs[] = { "/vendor/etc/display", "/system/etc" };
     for (size_t i = 0; i < 2; i++) {
+        if (mountinfo_has_mountpoint(mibuf, k_dirs[i])) continue;
         struct statfs sfs;
         if (statfs(k_dirs[i], &sfs) != 0 || (unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1) continue;
         long dfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_dirs[i],
@@ -479,7 +503,9 @@ static int probe_light_erofs_and_rename(int *out_erofs_anom, int *out_rename_ano
         hb_raw_syscall6(__NR_close, dfd, 0, 0, 0, 0, 0);
     }
 
-    /* J4: Lightweight C4 renameat2(276) across 4 RO parent->child pairs */
+    /* J4: Lightweight C4 renameat2(276) across 4 RO parent->child pairs.
+     * Skip any child directory that is already a declared mountpoint in /proc/self/mountinfo
+     * (e.g. HyperOS 4 legitimate OEM read-only overlay on /product/etc or /vendor/etc)! */
     static const char *const k_pairs[4][2] = {
         { "/system", "/system/etc" },
         { "/system", "/system/bin" },
@@ -487,6 +513,7 @@ static int probe_light_erofs_and_rename(int *out_erofs_anom, int *out_rename_ano
         { "/product", "/product/etc" }
     };
     for (size_t i = 0; i < 4; i++) {
+        if (mountinfo_has_mountpoint(mibuf, k_pairs[i][1])) continue;
         long pfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_pairs[i][0],
                                    O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
         long cfd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)k_pairs[i][1],
@@ -744,12 +771,14 @@ char *hb_run_appzygote_probe_json_alloc(void) {
     char *mibuf = NULL;
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
+    int az_erofs_anom = 0, az_rename_anom = 0;
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        probe_light_erofs_and_rename(mibuf, &az_erofs_anom, &az_rename_anom);
         free(mibuf);
+    } else {
+        probe_light_erofs_and_rename(NULL, &az_erofs_anom, &az_rename_anom);
     }
-    int az_erofs_anom = 0, az_rename_anom = 0;
-    probe_light_erofs_and_rename(&az_erofs_anom, &az_rename_anom);
 
     uint64_t dur = hb_monotonic_us() - t0;
     char *out = (char *)malloc(8192);
@@ -817,13 +846,14 @@ char *hb_run_isolated_view_json_alloc(void) {
     char *mibuf = NULL;
     int mi_lines = -1, ro_lines = 0, dbg_cnt = 0;
     uint32_t ro_hash = 0;
+    int erofs_anom = 0, rename_anom = 0;
     if (hb_raw_read_file("/proc/self/mountinfo", &mibuf, NULL, NULL) == 0 && mibuf) {
         ro_hash = hb_hash_ro_mountinfo_buf(mibuf, &mi_lines, &ro_lines, &dbg_cnt);
+        probe_light_erofs_and_rename(mibuf, &erofs_anom, &rename_anom);
         free(mibuf);
+    } else {
+        probe_light_erofs_and_rename(NULL, &erofs_anom, &rename_anom);
     }
-
-    int erofs_anom = 0, rename_anom = 0;
-    probe_light_erofs_and_rename(&erofs_anom, &rename_anom);
 
     uint64_t dur = hb_monotonic_us() - t0;
     char *out = (char *)malloc(1024);

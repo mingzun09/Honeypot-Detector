@@ -1551,6 +1551,7 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
     };
 
     int probed_cnt = 0;
+    int first_stat_err = 0;
     int sock_hits = 0;
     int bind_mount_hits = 0;
     char hit_ev[350] = "";
@@ -1560,7 +1561,10 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
     for (size_t i = 0; i < sizeof(k_targets) / sizeof(k_targets[0]); i++) {
         char sname[41];
         int slen = build_lsp_dex2oat_sockname(k_targets[i], sname);
-        if (slen <= 0) continue;
+        if (slen <= 0) {
+            if (first_stat_err == 0) first_stat_err = errno;
+            continue;
+        }
         probed_cnt++;
 
         int err = probe_abstract_unix_connect(sname, (size_t)slen);
@@ -1602,14 +1606,14 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
         snprintf(hit_ev, sizeof(hit_ev), "LSP-B3 dalvik.vm.dex2oat-flags='%s' (global no-inline resetprop!)", dflags);
     }
 
-    char raw[480] = "";
+    char raw[512] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
-                 "{\"ctrlErr\":%d,\"ctrlValid\":%s,\"targetsProbed\":%d,\"firstSock\":\"@%s\","
-                 "\"firstErr\":%d,\"sockHits\":%d,\"bindMountHits\":%d,"
+                 "{\"ctrlErr\":%d,\"ctrlValid\":%s,\"targetsProbed\":%d,\"firstStatErr\":%d,"
+                 "\"firstSock\":\"@%s\",\"firstErr\":%d,\"sockHits\":%d,\"bindMountHits\":%d,"
                  "\"dex2oatFlags\":\"%s\",\"propNoInline\":%d}",
-                 ctrl_err, ctrl_valid ? "true" : "false", probed_cnt, first_sock,
-                 first_err, sock_hits, bind_mount_hits, dflags, prop_noinline);
+                 ctrl_err, ctrl_valid ? "true" : "false", probed_cnt, first_stat_err,
+                 first_sock, first_err, sock_hits, bind_mount_hits, dflags, prop_noinline);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
@@ -1622,7 +1626,16 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
                           "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
                           1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, hit_ev, raw[0] ? raw : NULL);
-    } else if (!ctrl_valid && probed_cnt > 0) {
+    } else if (probed_cnt == 0) {
+        char uev[220];
+        snprintf(uev, sizeof(uev), "stat(dex2oat_exec) blocked by SELinux (errno=%d); ctrl=%d flags='%s'",
+                 first_stat_err, ctrl_err, dflags);
+        hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
+                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
+                          "SELinux denies stat(dex2oat_exec) in untrusted_app sandbox; fallback flags clean",
+                          uev, raw[0] ? raw : NULL);
+    } else if (!ctrl_valid) {
         hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
                           "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
