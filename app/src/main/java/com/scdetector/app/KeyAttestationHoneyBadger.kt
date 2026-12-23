@@ -1504,7 +1504,12 @@ object KeyAttestationHoneyBadger {
             if (propVbDigest.length == 64 && vbhHex.length == 64 && !propVbDigest.equals(vbhHex, ignoreCase = true)) {
                 hardIssues += "ro.boot.vbmeta.digest != hardware verifiedBootHash"
             }
-            if (propVbPubKeyDigest.length == 64 && vbkHex.length == 64 &&
+            // NOTE: On stock MediaTek Dimensity + OPLUS (e.g. OnePlus Ace 5 Ultra PLC110), bootloader
+            // ro.boot.vbmeta.public_key_digest hashes the AVB pubkey blob differently from Trustonic/Beanpod
+            // KeyMint TA's verifiedBootKey while verifiedBootHash == ro.boot.vbmeta.digest matches byte-for-byte.
+            // Only flag propVbPubKeyDigest mismatch if VBH also failed/was absent!
+            val vbhAligned = (propVbDigest.length == 64 && vbhHex.length == 64 && propVbDigest.equals(vbhHex, ignoreCase = true))
+            if (!vbhAligned && propVbPubKeyDigest.length == 64 && vbkHex.length == 64 &&
                 !propVbPubKeyDigest.all { it == '0' } &&
                 !propVbPubKeyDigest.equals(vbkHex, ignoreCase = true)
             ) {

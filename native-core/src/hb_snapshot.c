@@ -110,6 +110,16 @@ long hb_raw_statx(int dirfd, const char *path, int flags, unsigned int mask, hb_
  * OEM Structural Overlay Whitelist (Zero-Blacklist Semantic Filtering)
  * ============================================================================ */
 static int hb_is_ro_oem_prefix(const char *p) {
+    if (!p || !p[0]) return 0;
+    /* Normalize relative OEM lowerdir segments (e.g. HyperOS 3 "product/etc/precust_theme"),
+     * strictly rejecting any path traversal ("..")! */
+    char norm[256];
+    const char *s = p;
+    if (p[0] != '/') {
+        if (strstr(p, "..") != NULL) return 0;
+        snprintf(norm, sizeof(norm), "/%s", p);
+        s = norm;
+    }
     static const char *const k_prefixes[] = {
         "/system", "/system_ext", "/vendor", "/product", "/odm",
         "/vendor_dlkm", "/system_dlkm", "/my_", "/mnt/vendor/my_",
@@ -121,7 +131,7 @@ static int hb_is_ro_oem_prefix(const char *p) {
     };
     for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
         size_t len = strlen(k_prefixes[i]);
-        if (strncmp(p, k_prefixes[i], len) == 0) return 1;
+        if (strncmp(s, k_prefixes[i], len) == 0) return 1;
     }
     return 0;
 }
@@ -1259,12 +1269,13 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
         if (strcmp(m->fs_type, "erofs") != 0 && strcmp(m->fs_type, "ext4") != 0) continue;
         if (!hb_is_ro_system_partition(m->mp)) continue;
 
-        int part_scanned = 0;
-        const int part_limit = 400;
-        for (size_t s = 0; s < sizeof(k_subs) / sizeof(k_subs[0]) && part_scanned < part_limit; s++) {
+        /* Per-subdir independent quota (160 files each) so large etc/ directories NEVER starve bin/lib64/firmware! */
+        const int sub_limit = 160;
+        for (size_t s = 0; s < sizeof(k_subs) / sizeof(k_subs[0]); s++) {
+            int sub_scanned = 0;
             char sub[280];
             snprintf(sub, sizeof(sub), "%s/%s", m->mp, k_subs[s]);
-            hb_walk_ro_dir(ctx, m, sub, 0, 2, &part_scanned, part_limit);
+            hb_walk_ro_dir(ctx, m, sub, 0, 2, &sub_scanned, sub_limit);
         }
     }
 

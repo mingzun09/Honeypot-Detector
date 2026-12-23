@@ -1360,6 +1360,8 @@ static int read_vdso_linux_version(uintptr_t vdso_base, uint32_t *out_ver) {
 }
 
 typedef struct {
+    uintptr_t at_phdr;
+    char exe_path[256];
     uintptr_t app_base;
     char app_path[256];
 } main_exe_t;
@@ -1367,12 +1369,21 @@ typedef struct {
 static int find_main_exe_cb(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
     main_exe_t *me = (main_exe_t *)data;
-    if (me->app_base == 0) {
+    /* Exact ELF/kernel ABI identity: main executable's dlpi_phdr ALWAYS equals getauxval(AT_PHDR)!
+     * Avoids Android 15/16 Bionic ordering where /system/bin/linker64 may appear before app_process64. */
+    if (me->at_phdr != 0 && (uintptr_t)info->dlpi_phdr == me->at_phdr) {
         me->app_base = (uintptr_t)info->dlpi_addr;
-        if (info->dlpi_name && info->dlpi_name[0]) {
+        if (info->dlpi_name && info->dlpi_name[0] == '/') {
             snprintf(me->app_path, sizeof(me->app_path), "%s", info->dlpi_name);
+        } else if (me->exe_path[0] == '/') {
+            snprintf(me->app_path, sizeof(me->app_path), "%s", me->exe_path);
         }
         return 1;
+    }
+    if (me->app_base == 0 && me->exe_path[0] == '/' &&
+        info->dlpi_name && strcmp(info->dlpi_name, me->exe_path) == 0) {
+        me->app_base = (uintptr_t)info->dlpi_addr;
+        snprintf(me->app_path, sizeof(me->app_path), "%s", info->dlpi_name);
     }
     return 0;
 }
@@ -1393,11 +1404,13 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
 
     main_exe_t me;
     memset(&me, 0, sizeof(me));
+    me.at_phdr = snap->auxv.at_phdr ? snap->auxv.at_phdr : (uintptr_t)getauxval(AT_PHDR);
+    long rl_exe = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)"/proc/self/exe",
+                                  (long)(uintptr_t)me.exe_path, sizeof(me.exe_path) - 1, 0, 0);
+    if (rl_exe > 0) me.exe_path[rl_exe] = '\0';
     dl_iterate_phdr(find_main_exe_cb, &me);
-    if (me.app_path[0] == '\0') {
-        long rl = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)"/proc/self/exe",
-                                  (long)(uintptr_t)me.app_path, sizeof(me.app_path) - 1, 0, 0);
-        if (rl > 0) me.app_path[rl] = '\0';
+    if (me.app_path[0] == '\0' && me.exe_path[0] == '/') {
+        snprintf(me.app_path, sizeof(me.app_path), "%s", me.exe_path);
     }
     if (me.app_base != 0 && me.app_path[0] == '/') {
         long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)me.app_path, O_RDONLY | O_CLOEXEC, 0, 0, 0);
@@ -1421,20 +1434,26 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
                  (unsigned long)ga_entry, (unsigned long)expected_entry, me.app_path);
     }
 
-    /* 2. [vdso] .note.Linux binary LINUX_VERSION_CODE vs uname().release */
+    /* 2. [vdso] .note.Linux binary LINUX_VERSION_CODE vs uname().release (major.minor.patch!)
+     * Catches 3rd-party kernels (e.g. Pandora 5.10.247 spoofing uname to 5.10.236)! */
     uint32_t vdso_ver = 0;
     int vdso_ok = 0;
+    int u_maj = 0, u_min = 0, u_pat = -1;
+    if (sscanf(rep->uname_release, "%d.%d.%d", &u_maj, &u_min, &u_pat) < 3) u_pat = -1;
     uintptr_t vdso_base = snap->auxv.at_sysinfo_ehdr ? snap->auxv.at_sysinfo_ehdr : (uintptr_t)getauxval(AT_SYSINFO_EHDR);
     if (vdso_base != 0 && hb_is_range_readable(snap, vdso_base, sizeof(Elf64_Ehdr))) {
         if (read_vdso_linux_version(vdso_base, &vdso_ver) == 0) {
             vdso_ok = 1;
             int vmaj = (int)((vdso_ver >> 16) & 0xffU);
             int vmin = (int)((vdso_ver >> 8) & 0xffU);
-            if (snap->kernel_major > 0 && (vmaj != snap->kernel_major || vmin != snap->kernel_minor)) {
+            int vpat = (int)(vdso_ver & 0xffU);
+            int exp_pat = (u_pat > 255) ? 255 : u_pat; /* Linux KERNEL_VERSION clamps sublevel to 255 */
+            int pat_mis = (exp_pat >= 0 && vpat != exp_pat);
+            if (snap->kernel_major > 0 && (vmaj != snap->kernel_major || vmin != snap->kernel_minor || pat_mis)) {
                 vdso_mismatch++;
                 if (ev[0] == '\0') {
-                    snprintf(ev, sizeof(ev), "[vdso] .note.Linux=%d.%d.%u != uname=%s (version_spoof!)",
-                             vmaj, vmin, vdso_ver & 0xffU, rep->uname_release);
+                    snprintf(ev, sizeof(ev), "[vdso] .note.Linux=%d.%d.%d != uname=%s (kernel version_spoof!)",
+                             vmaj, vmin, vpat, rep->uname_release);
                 }
             }
         }
@@ -1512,15 +1531,16 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
         }
     }
 
-    char raw[512] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"atEntryGetauxval\":\"0x%lx\",\"atEntryFile\":\"0x%lx\",\"atEntryExpected\":\"0x%lx\","
-                 "\"vdsoOk\":%s,\"vdsoVer\":\"%u.%u.%u\",\"midrCpu0\":\"0x%llx\","
-                 "\"cpuinfoParsed\":%s,\"cpuinfoImpl\":\"0x%x\",\"cpuinfoPart\":\"0x%x\"}",
+                 "\"mainExe\":\"%s\",\"vdsoOk\":%s,\"vdsoVer\":\"%u.%u.%u\",\"unameVer\":\"%d.%d.%d\","
+                 "\"midrCpu0\":\"0x%llx\",\"cpuinfoParsed\":%s,\"cpuinfoImpl\":\"0x%x\",\"cpuinfoPart\":\"0x%x\"}",
                  (unsigned long)ga_entry, (unsigned long)file_entry, (unsigned long)expected_entry,
-                 vdso_ok ? "true" : "false",
+                 me.app_path, vdso_ok ? "true" : "false",
                  (vdso_ver >> 16) & 0xffU, (vdso_ver >> 8) & 0xffU, vdso_ver & 0xffU,
+                 u_maj, u_min, u_pat,
                  (unsigned long long)midr_cpu0, ci_parsed ? "true" : "false", ci_impl, ci_part);
     }
 
