@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.7`)
+# 🍯 Honeypot Detector (`v2.4.8`)
 
 **面向 Android 13–18 无 Root 沙盒的确定性蜜罐探针与系统完整性研究框架**
 
@@ -36,7 +36,7 @@
 
 ## 一、整体架构与零污染流水线
 
-为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.4.7` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**，并在 Phase 0–1 原生快照完成后通过 `HoneypotViewModel` 并发扇出独立引擎（`KeyAttestation` / `SoterProtocol` / `ZygiskArt` / `HmaRemote` / `:probe_b2` / `AppZygote+Isolated` / `EarlyIo`）大幅缩短全量探测耗时：
+为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.4.8` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**，并在 Phase 0–1 原生快照完成后通过 `HoneypotViewModel` 并发扇出独立引擎（`KeyAttestation` / `SoterProtocol` / `ZygiskArt` / `HmaRemote` / `:probe_b2` / `AppZygote+Isolated` / `EarlyIo`）大幅缩短全量探测耗时：
 
 ```mermaid
 flowchart TD
@@ -122,7 +122,7 @@ flowchart TD
 
 | 厂商 / 平台 | 已验证 / 适配的真实量产机特异行为 | 零误报处理策略 |
 | :--- | :--- | :--- |
-| **OnePlus / OPLUS / Realme（一加 15 · OPD2404 · RMX5060）** | `/my_*`、`/mnt/opex`、`overlay-overlay` 只读叠加；TEE KM400 + StrongBox KM300 跨代共存；`/apex/apex-info-list.xml` 无权直读；Trustonic `Kinibi` SOTER TA 未认证返回零哨兵 `fid='0'` | 四条件只读 `overlay` 白名单；允许跨代 KM 版本；自动切换 API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)`；`A11 S2` 结合 VINTF HAL 与 AuthKey RSASSA-PSS 验签豁免合法零哨兵回执 |
+| **OnePlus / OPLUS / Realme（一加 15 · OPD2404 · RMX5060）** | `/my_*`、`/mnt/opex`、`overlay-overlay` 只读叠加；TEE KM400 + StrongBox KM300 跨代共存；`/apex/apex-info-list.xml` 无权直读；Trustonic `Kinibi` SOTER TA 未认证返回零哨兵 `fid='0'` 且 `getDeviceId()` 返回 33B ASCII 十六进制串 + `\0` | 四条件只读 `overlay` 白名单；允许跨代 KM 版本；自动切换 API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)`；`A11 S2` 结合 VINTF HAL 与 AuthKey RSASSA-PSS 验签豁免合法零哨兵回执，`S4` 自动归一化 ASCII 十六进制 + `\0` 设备标识 |
 | **Xiaomi / Redmi（小米 17 Pro Max · K80 至尊版 · K60 · HyperOS 3/4）** | HyperOS 3/4 `/mnt/vendor/mi_product/` 与相对 `lowerdir` 只读叠加；国行天玑/高通 StrongBox 离线未预置 RKP；联发科 KeyMint 3.0 `K_attest` 省略 `cA=true`；Android 17 原生 `Update failed for AppUid(...)`；Linux 6.12 原生 `status seq=4/pl=1`；`ISoterService v2` 位于 `/product/app` 且旧槽位 `code=11` 返回空数组 | 扩充 `/mnt/vendor/mi_` 与相对路径白名单；无证明 StrongBox 活体探测识别 `UNPROVISIONED_RKP`；豁免联发科 X.509 模板与 Android 16/17 原生 `AppUid` 文案；`A11 S8` 放行 `code=11 rc=0/len=0` 并将 `/product/app/SoterService` 纳入 `D2`；`D6 (J6/J7)` 穿透 KSU 3.3.1 `selinux_hide` 与 `soft_restart_fix` |
 | **Samsung / vivo / Huawei / Pixel** | `/prism`/`/optics`/`/vgc`/`FIVE`/`PROCA`；跨分区 Vendor SPL 合法滞后；华为无 GMS CBG Root；Pixel RKP StrongBox Subject 无字样；旧根 `f92009e853b6b045` 过期 | 放行三星扩展属性；绝不跨分区互比 SPL；识别 Huawei CBG 根；优先以 RKP OID `.30` 判 StrongBox；遵守 Google 旧根非叶子过期豁免 |
 

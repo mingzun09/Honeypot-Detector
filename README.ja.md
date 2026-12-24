@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.7`)
+# 🍯 Honeypot Detector (`v2.4.8`)
 
 **Android 13–18 非 Root サンドボックス向け 決定論的ハニーポットプローブ・システム整合性研究フレームワーク**
 
@@ -36,7 +36,7 @@
 
 ## 1. アーキテクチャとゼロ汚染 6 フェーズパイプライン
 
-プローブ間でのページテーブル・`smaps` CoW・Bionic Linker ヒープ・`atexit`・KeyMint スロットの相互汚染を防ぐため、`v2.4.7` は **6 段階「集約スナップショット＋分離プローブ」パイプライン（Phase 0 → Phase 5）** を採用し、Phase 0–1 完了後に独立エンジンを並列ファンアウト実行します：
+プローブ間でのページテーブル・`smaps` CoW・Bionic Linker ヒープ・`atexit`・KeyMint スロットの相互汚染を防ぐため、`v2.4.8` は **6 段階「集約スナップショット＋分離プローブ」パイプライン（Phase 0 → Phase 5）** を採用し、Phase 0–1 完了後に独立エンジンを並列ファンアウト実行します：
 
 - **Phase 0（集約・読み取り専用スナップショット）**：ARM64 raw `svc #0` で `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` を凍結し、`B1`・`B3`・`B4`・`B10`・`B12`・`C6+`（Zygote ゼロダーティ VMA↔ディスク `pread64`）・`D3+`・`D6 (J6/J7)` を実行後、Phase 0b で 32MB コア `.text` 照合と全 GOT/`GLOB_DAT` 監査（`B5+`）を実施。
 - **Phase 1（集約・有界 RO VFS 走査）**：単一の `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + ホットスポットファイル／ディレクトリ + `statfs` + `O_PATH fdinfo/statfs` で `C1+`・`C3+`（`V1` EROFS バイト会計＋`statx(-ENOENT)`）・`C5`・`C7`・`C8` を評価。

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.7`)
+# 🍯 Honeypot Detector (`v2.4.8`)
 
 **Deterministic Honeypot Probe & System Integrity Research Framework for Non-Root Android 13–18 Sandboxes**
 
@@ -36,7 +36,7 @@
 
 ## 1. Architecture & Zero-Pollution 6-Phase Pipeline
 
-To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.7` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
+To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.8` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
 
 ```mermaid
 flowchart TD

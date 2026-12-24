@@ -14,7 +14,7 @@
 3. 自 UID に対する `setpriority(PRIO_USER, my_uid, +10)` は権限不要で優先度を恒久低下させます（代わりに `-20` を渡すことで `find_user()` 通過後に `-EACCES` を得てゼロ副作用観測を実現）；
 4. 並列 `Signature.initSign()` スロット負荷試験を通常の KeyMint 証明より先に実行すると、セキュアエレメントの LRU 追い出しを引き起こします。
 
-そのため `v2.4.7` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に独立エンジンを並列ファンアウト実行します：
+そのため `v2.4.8` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に独立エンジンを並列ファンアウト実行します：
 
 | フェーズ | モード | 実行内容と隔離機構 | 消費プローブ |
 | :--- | :--- | :--- | :--- |

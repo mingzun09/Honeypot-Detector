@@ -14,7 +14,7 @@ Inside a non-root `untrusted_app` sandbox, running probes in arbitrary order ind
 3. Calling `setpriority(PRIO_USER, my_uid, +10)` on one's own UID permanently lowers scheduling priority without requiring privileges (passing `-20` instead fails with `-EACCES` *after* `find_user()`, giving an equivalent zero-side-effect oracle);
 4. Running concurrent `Signature.initSign()` hardware-slot stress tests before standard KeyMint attestation can trigger secure-element LRU eviction and disturb normal key operations.
 
-Accordingly, `v2.4.7` enforces the following strict topological order across [hb_engine.c](../native-core/src/hb_engine.c), [hb_snapshot.c](../native-core/src/hb_snapshot.c), and [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) (freezing Phase 0–1 native snapshots first, then fanning out independent Binder/isolated-process engines concurrently for 50%–70% speedup with zero self-pollution):
+Accordingly, `v2.4.8` enforces the following strict topological order across [hb_engine.c](../native-core/src/hb_engine.c), [hb_snapshot.c](../native-core/src/hb_snapshot.c), and [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) (freezing Phase 0–1 native snapshots first, then fanning out independent Binder/isolated-process engines concurrently for 50%–70% speedup with zero self-pollution):
 
 | Phase | Mode | Execution & Isolation Mechanism | Consumer Probes |
 | :--- | :--- | :--- | :--- |

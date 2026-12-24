@@ -1,24 +1,22 @@
 {
-  "version": "2.4.7",
-  "versionCode": 247,
-  "tag": "v2.4.7",
+  "version": "2.4.8",
+  "versionCode": 248,
+  "tag": "v2.4.8",
   "releaseDate": "2026-12-25",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.4.7-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.7/HoneypotDetector-v2.4.7-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.7",
-  "sha256": "7632e070669c5f06014949d851052bf309c22a2dacbd8c60aa22047787364c95",
+  "apkName": "HoneypotDetector-v2.4.8-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.8/HoneypotDetector-v2.4.8-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.8",
+  "sha256": "9a8cfbf26c02b1dca08ec04913364f0f8b313a1ead9dd80d7ab611f46c818c9a",
   "changelog": {
     "zh": [
-      "修复小米 HyperOS 4 (ISoterService v2) [A11] S8 误报：原厂 ISoterService v2 对非公开旧槽位 code=11 (getDeviceId) 返回隐私脱敏空数组 (rc=0, len=0)，现 S8 严格以 ASK 导出失败、initSigh 失败或 initSigh 未成功且返回明确负值 TEE 错误码为判据，彻底消除误报并完整保留解锁 BL 硬件 SOTER TA 失效检出",
-      "扩展 [D2] 三进程只读视野指纹（roScope）与 [A11] 联合反隐藏覆盖至 /product/app 及 /product/app/SoterService/SoterService.apk，补齐小米等将 SOTER 服务置入 /product 分区机型的三进程视野差分校验",
-      "继承 v2.4.6 全部更新：修复 Issue #1 (Trustonic Kinibi 零哨兵 fid='0')、修复 LineageOS 原生 Binder 空字符串 SIGSEGV 闪退、离线集成官方 Tencent/soter (:soter-core) 及 C3/C5/D2↔A11 联合反隐藏闭环"
+      "修复 Issue #1 后续反馈（realme RMX5060 / Trustonic Kinibi）：[A11] S4 在比对 getDeviceId() 与 askCpuId/authCpuId 时新增跨厂商编码归一化（自动兼容 Trustonic Kinibi 返回的 33 字节 ASCII 十六进制串 + 尾部 \\0 以及通用可打印 ASCII 串，同时保留原始 hex 取证并新增 norm 字段），彻底消除 s4CpuIdMismatch 误报",
+      "继承 v2.4.7 全部修复：修复小米 HyperOS 4 (ISoterService v2) 旧槽位 code=11 空数组触发的 A11 S8 误报，并扩展 D2 三进程只读视野指纹与 A11 联合反隐藏覆盖至 /product/app 及 /product/app/SoterService/SoterService.apk"
     ],
     "en": [
-      "Fixed [A11] S8 false positive on Xiaomi HyperOS 4 (ISoterService v2): stock ISoterService v2 returns a privacy-redacted empty buffer (rc=0, len=0) for deprecated non-AIDL tx code 11 (getDeviceId); S8 now relies strictly on ASK export failure, initSigh failure, or explicit negative TEE error codes when initSigh did not succeed, preserving dead unlocked-BL TA detection with 0% FP",
-      "Extended [D2] tri-process read-only scope fingerprinting (roScope) and [A11] joint anti-hiding corroboration to include /product/app and /product/app/SoterService/SoterService.apk for Xiaomi and other OEMs placing SoterService under /product",
-      "Includes all v2.4.6 fixes and features: Issue #1 Trustonic Kinibi zero-sentinel (fid='0') fix, LineageOS native Binder null-string SIGSEGV fix, vendored official Tencent/soter (:soter-core), and C3/C5/D2↔A11 joint anti-hiding corroboration"
+      "Fixed Issue #1 follow-up (realme RMX5060 / Trustonic Kinibi): [A11] S4 now normalizes cross-vendor getDeviceId() encodings (handling Trustonic Kinibi's 33-byte ASCII hex string + trailing NUL as well as generic printable ASCII while preserving raw hex and adding a norm field), eliminating the s4CpuIdMismatch false positive",
+      "Includes all v2.4.7 updates: fixed Xiaomi HyperOS 4 (ISoterService v2) A11 S8 false positive on empty legacy code=11 responses and extended D2 tri-process roScope & A11 joint anti-hiding to /product/app and /product/app/SoterService/SoterService.apk"
     ]
   }
 }

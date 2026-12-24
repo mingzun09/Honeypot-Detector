@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.7`)
+# 🍯 Honeypot Detector (`v2.4.8`)
 
 **面向 Android 13–18 無 Root 沙盒的確定性蜜罐探針與系統完整性研究框架**
 
@@ -36,7 +36,7 @@
 
 ## 一、整體架構與零污染流水線
 
-為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.7` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出獨立引擎大幅縮短總耗時：
+為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.8` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出獨立引擎大幅縮短總耗時：
 
 - **Phase 0（歸攏式零污染快照）**：全走 ARM64 raw `svc #0` 凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info`，消費 `B1`、`B3`、`B4`、`B10`、`B12`、`C6+`（含 Zygote 零髒頁↔磁碟 `pread64`）、`D3+`、`D6 (J6/J7)`，隨後 Phase 0b 執行 32MB 核心庫 `.text` 比對與全量 GOT/`GLOB_DAT` 審計（`B5+`）。
 - **Phase 1（歸攏式有界只讀 VFS 遍歷）**：單次 `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + 高危熱點檔／目錄 + `statfs` + `O_PATH fdinfo/statfs` 消費 `C1+`、`C3+`（含 `V1` EROFS 位元組記帳與 `statx(-ENOENT)`）、`C5`、`C7`、`C8`。

@@ -607,6 +607,70 @@ object SoterProtocolProbes {
 
     private fun ByteArray.toHexLower(): String = joinToString("") { "%02x".format(it) }
 
+    /**
+     * Normalizes raw getDeviceId() bytes across OEM SOTER HAL conventions:
+     * - Trustonic Kinibi (e.g. MediaTek RMX5060): 33B ASCII hex string + trailing NUL ('09000000...\0').
+     * - Qualcomm QSEE: 16B raw binary bytes (converted to 32-char lowercase hex).
+     */
+    private fun decodeDeviceIdNormalized(data: ByteArray): String {
+        if (data.isEmpty()) return ""
+        var end = data.size
+        while (end > 0 && data[end - 1] == 0.toByte()) end--
+        if (end >= 16) {
+            var allHexAscii = true
+            for (i in 0 until end) {
+                val b = data[i].toInt() and 0xff
+                val isHex = (b in '0'.code..'9'.code) ||
+                    (b in 'a'.code..'f'.code) ||
+                    (b in 'A'.code..'F'.code)
+                if (!isHex) {
+                    allHexAscii = false
+                    break
+                }
+            }
+            if (allHexAscii) {
+                return String(data, 0, end, Charsets.US_ASCII).lowercase(Locale.US)
+            }
+        }
+        return data.toHexLower()
+    }
+
+    private fun hexToBytesOrNull(hex: String): ByteArray? {
+        if (hex.isEmpty() || (hex.length and 1) != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(hex[i * 2], 16)
+            val lo = Character.digit(hex[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    /** Compares getDeviceId() bytes (raw hex or ASCII+NUL) against ASK/AuthKey cpu_id. */
+    private fun deviceIdMatchesCpuId(rawHex: String, normId: String, cpuId: String): Boolean {
+        val c = cpuId.trim()
+        if (c.isEmpty()) return true
+        val cNo0x = c.removePrefix("0x").removePrefix("0X")
+        val nNo0x = normId.trim().removePrefix("0x").removePrefix("0X")
+        if (rawHex.equals(c, ignoreCase = true) || normId.equals(c, ignoreCase = true) ||
+            nNo0x.equals(cNo0x, ignoreCase = true)
+        ) {
+            return true
+        }
+        val bytes = hexToBytesOrNull(rawHex) ?: return false
+        var end = bytes.size
+        while (end > 0 && bytes[end - 1] == 0.toByte()) end--
+        if (end == 0) return false
+        for (i in 0 until end) {
+            val b = bytes[i].toInt() and 0xff
+            if (b !in 0x21..0x7e) return false
+        }
+        val ascii = String(bytes, 0, end, Charsets.US_ASCII).trim()
+        return ascii.equals(c, ignoreCase = true) ||
+            ascii.removePrefix("0x").removePrefix("0X").equals(cNo0x, ignoreCase = true)
+    }
+
     /** Helper invoked inside ProbeIsolatedService (u:r:isolated_app) for S4 cross-UID getDeviceId check. */
     fun queryDeviceIdFromCurrentProcess(soterBinder: IBinder): JSONObject {
         val j = JSONObject().put("uid", Process.myUid())
@@ -624,6 +688,7 @@ object SoterProtocolProbes {
                     j.put("rc", exp.resultCode)
                     j.put("len", exp.data.size)
                     j.put("hex", exp.data.toHexLower())
+                    j.put("norm", decodeDeviceIdNormalized(exp.data))
                 }
             }
         }
@@ -1372,18 +1437,21 @@ object SoterProtocolProbes {
             val isoDevOk = isoDev.optBoolean("ok", false)
             val mainHex = mainDev.optString("hex", "")
             val isoHex = isoDev.optString("hex", "")
-            val s4Hit = mainDevOk && isoDevOk && mainHex.isNotEmpty() && isoHex.isNotEmpty() && mainHex != isoHex
+            val mainNorm = mainDev.optString("norm", mainHex)
+            val isoNorm = isoDev.optString("norm", isoHex)
+            val s4Hit = mainDevOk && isoDevOk && mainHex.isNotEmpty() && isoHex.isNotEmpty() &&
+                mainHex != isoHex && !mainNorm.equals(isoNorm, ignoreCase = true)
             val s4CpuIdMismatch = (rawAskCpuId.isNotEmpty() && rawAuthCpuId.isNotEmpty() &&
                 !rawAskCpuId.equals(rawAuthCpuId, ignoreCase = true)) ||
                 (rawAskCpuId.isNotEmpty() && mainDevOk && mainHex.isNotEmpty() &&
-                    !rawAskCpuId.equals(mainHex, ignoreCase = true))
+                    !deviceIdMatchesCpuId(mainHex, mainNorm, rawAskCpuId))
             raw.put("s4Hit", s4Hit || s4CpuIdMismatch)
             raw.put("s4CpuIdMismatch", s4CpuIdMismatch)
             if (s4Hit) {
-                hard += "跨 UID 设备标识分叉 [S4]: main(${mainDev.optInt("uid")})=${mainHex.take(16)}.. != iso(${isoDev.optInt("uid")})=${isoHex.take(16)}.."
+                hard += "跨 UID 设备标识分叉 [S4]: main(${mainDev.optInt("uid")})=${mainNorm.take(16)}.. != iso(${isoDev.optInt("uid")})=${isoNorm.take(16)}.."
             }
             if (s4CpuIdMismatch) {
-                hard += "ASK / AuthKey / getDeviceId 设备标识不一致 [S4]: ask=${rawAskCpuId.take(16)}.. auth=${rawAuthCpuId.take(16)}.. dev=${mainHex.take(16)}.."
+                hard += "ASK / AuthKey / getDeviceId 设备标识不一致 [S4]: ask=${rawAskCpuId.take(16)}.. auth=${rawAuthCpuId.take(16)}.. dev=${mainNorm.take(16)}.."
             }
 
             // -----------------------------------------------------------------
