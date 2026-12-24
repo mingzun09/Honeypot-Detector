@@ -192,6 +192,23 @@ object MarkdownReportFormatter {
         sb.appendLine("```")
         sb.appendLine()
 
+        // 3.1 Biometric Hardware Key (SOTER) Telemetry
+        val a11 = report.findings.firstOrNull { it.code == "A11" }
+        val a11Raw = a11?.rawEvidence?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (a11 != null && a11Raw != null) {
+            sb.appendLine(if (isZh) "### 3.1 生物认证硬件密钥与服务健康遥测 (SOTER)" else "### 3.1 Biometric Hardware Key & Service Telemetry (SOTER)")
+            sb.appendLine()
+            sb.appendLine(if (isZh) "| 遥测项 | 状态 / 值 |" else "| Metric | Value |")
+            sb.appendLine("| :--- | :--- |")
+            sb.appendLine("| ${if (isZh) "SOTER 综合健康态" else "SOTER Health Status"} | **`${mdCell(a11Raw.optString("soterStatus", "-"))}`** (`${a11.verdict}`) |")
+            sb.appendLine("| ${if (isZh) "官方 SDK / VINTF HAL" else "Official SDK / VINTF HAL"} | SDK=`${mdCell(a11Raw.optString("sdkImpl", "NONE"))}` (conn=`${a11Raw.optBoolean("sdkTrebleConnected")}`), VINTF=`${mdCell(a11Raw.optString("vintfSoterHal", "").ifBlank { "(none)" })}` |")
+            sb.appendLine("| ${if (isZh) "生物识别硬件能力" else "Biometric Capabilities"} | FP=`${a11Raw.optBoolean("bioFpHw")}/${a11Raw.optBoolean("bioFpEnrolled")}`, Face=`${a11Raw.optBoolean("bioFaceHw")}/${a11Raw.optBoolean("bioFaceEnrolled")}`, WeakAuth=`${a11Raw.optBoolean("bioAuthAvail")}` |")
+            sb.appendLine("| ${if (isZh) "密钥生命周期闭环" else "Key Lifecycle Closure"} | ASK=`rc:${a11Raw.optInt("askRc", -999)}/len:${a11Raw.optInt("askLen", 0)}`, AuthKey=`rc:${a11Raw.optInt("genAuthRc", -999)}`, initSign=`rc:${a11Raw.optInt("s2InitRc", -999)}`, S2=`${mdCell(a11Raw.optString("s2Class", "-"))}` |")
+            sb.appendLine("| ${if (isZh) "底层 HAL 服务计数" else "Vendor HAL Service Props"} | maxUpdCnt=`${a11Raw.optInt("halMaxUpdCnt", 0)}`, uptime=`${a11Raw.optLong("halUptimeSec", 0)}s`, stoppedWhileServing=`${a11Raw.optBoolean("s10aHalStopped")}`, restartStorm=`${a11Raw.optBoolean("s10bRestartStorm")}` |")
+            sb.appendLine("| ${if (isZh) "跨探针联合校验" else "Joint Cross-Probe Audit"} | KeyMint↔SOTER Split=`${a11Raw.optBoolean("jointKeyMintVsSoterSplit")}`, C3 AppDir=`${a11Raw.optBoolean("jointC3SoterDirAnom")}`, C5 Mount=`${a11Raw.optBoolean("jointC5SoterMountAnom")}`, D2 ScopeSplit=`${a11Raw.optBoolean("jointD2SoterScopeSplit")}`, HiddenBypass=`${a11Raw.optBoolean("jointSusPathSoterBypass")}` |")
+            sb.appendLine()
+        }
+
         // 4. Anomalies Highlighted First
         sb.appendLine(if (isZh) "## 4. 检出异常与告警详情 (${anomalies.size} 项)" else "## 4. Detected Anomalies & Alerts (${anomalies.size})")
         sb.appendLine()

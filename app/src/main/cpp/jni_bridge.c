@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include <jni.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/system_properties.h>
+#include <time.h>
 #include <unistd.h>
 #include "hb_probe.h"
 #include "hb_syscall_arm64.h"
@@ -192,4 +194,72 @@ Java_com_scdetector_app_ProbeBridge_nativeGetSystemProperty(JNIEnv *env, jobject
     pb.ok = 0;
     __system_property_read_callback(pi, jni_prop_cb, &pb);
     return (*env)->NewStringUTF(env, pb.buf);
+}
+
+typedef struct {
+    char *json;
+    size_t len;
+    size_t cap;
+    int count;
+} jni_soter_svc_ctx_t;
+
+static void jni_json_clean_ascii(const char *src, char *dst, size_t cap) {
+    if (!dst || cap == 0) return;
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] != '\0' && j + 1 < cap; i++) {
+            unsigned char c = (unsigned char)src[i];
+            if (c >= 0x20u && c < 0x7fu && c != '"' && c != '\\') {
+                dst[j++] = (char)c;
+            }
+        }
+    }
+    dst[j] = '\0';
+}
+
+static void jni_soter_svc_read_cb(void *cookie, const char *name, const char *value, uint32_t serial) {
+    jni_soter_svc_ctx_t *ctx = (jni_soter_svc_ctx_t *)cookie;
+    if (!ctx || !name) return;
+    if (strncmp(name, "init.svc.", 9) != 0) return;
+    if (!strcasestr(name + 9, "soter")) return;
+
+    char cname[160], cval[96];
+    jni_json_clean_ascii(name, cname, sizeof(cname));
+    jni_json_clean_ascii(value ? value : "", cval, sizeof(cval));
+    uint32_t upd_cnt = (serial >> 1) & 0x7fffU;
+
+    char item[360];
+    int n = snprintf(item, sizeof(item),
+                     "%s{\"name\":\"%s\",\"val\":\"%s\",\"serial\":%u,\"updCnt\":%u}",
+                     ctx->count > 0 ? "," : "", cname, cval, serial, upd_cnt);
+    if (n <= 0 || (size_t)n >= sizeof(item)) return;
+    if (ctx->len + (size_t)n + 16 >= ctx->cap) return;
+    memcpy(ctx->json + ctx->len, item, (size_t)n);
+    ctx->len += (size_t)n;
+    ctx->json[ctx->len] = '\0';
+    ctx->count++;
+}
+
+static void jni_soter_svc_foreach_cb(const prop_info *pi, void *cookie) {
+    if (!pi) return;
+    __system_property_read_callback(pi, jni_soter_svc_read_cb, cookie);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeGetSoterServiceProps(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    char buf[4096];
+    struct timespec bt = {0, 0};
+    clock_gettime(CLOCK_BOOTTIME, &bt);
+    int head = snprintf(buf, sizeof(buf), "{\"uptimeSec\":%lld,\"services\":[", (long long)bt.tv_sec);
+    if (head < 0) return (*env)->NewStringUTF(env, "{\"uptimeSec\":0,\"services\":[]}");
+
+    jni_soter_svc_ctx_t ctx;
+    ctx.json = buf;
+    ctx.len = (size_t)head;
+    ctx.cap = sizeof(buf) - 4;
+    ctx.count = 0;
+    __system_property_foreach(jni_soter_svc_foreach_cb, &ctx);
+    snprintf(buf + ctx.len, sizeof(buf) - ctx.len, "]}");
+    return (*env)->NewStringUTF(env, buf);
 }

@@ -14,7 +14,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會無權限需求地永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規 KeyMint 認證執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.4.2` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
+因此 `v2.4.6` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費探針 |
 | :--- | :--- | :--- | :--- |
@@ -38,7 +38,7 @@
 - **`A4`（Native `libbinder_ndk` `IKeystoreService` Stable AIDL 審計）**：透過 `dlsym` 呼叫 `getInterfaceVersion (0x00ffffff)` 與 `getInterfaceHash (0x00fffffe)`，驗證服務與 TEE/StrongBox 句柄版本、SHA-1 雜湊同源且 `getSecurityLevel(TEE)` 返回單例。
 - **`A5` & `A6`（KeyMint 協議邊界與 StrongBox 硬體約束）**：`A6` 測試 `0B`/`128B`/`129B`/`512B`/`4096B` 邊界、`setMaxUsageCount(1)`、`RSA-OAEP`+`MGF1`、`X25519`/`Ed25519` 與 `ORIGIN_IMPORTED`；`A5` 測試 StrongBox 禁區演算法（P-384 / RSA-4096 / X25519）與 8 路並發 LRU 槽位驅逐。
 - **`A7`（`RootOfTrust` 同源補丁、時間因果律與持久化哨兵 `K_sentinel`）**：同分區核對 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`；新增時間因果律（證書補丁超前 `max(ro.build.date.utc, ro.vendor.build.date.utc)` 超過 90 天觸發 Tier 2）與 `sys.usb.adb.disabled` 單空格 `0x20` 檢測（Tier 1 命中 OMK `service.sh`），並透過持久金鑰 `hb_sentinel_v2` 監測靜默 ReAttest 竄改。
-- **`A8+` / `A9+` / `A10` / `A11`**：`A8+` 新增 API 36+ `KeyStoreManager` DER `Modules` 與 `/apex/apex-info-list.xml` 閉環；`A9+` 整合合成句柄、異源異常鏈、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與 RTT 歸一化；**`A10`** 直調原生 `getKeyEntry()` 驗證證書↔TEE 特徵（`H1`/`H1b`）+ CTS `SecureKeyWrapper`（`H3a`）+ `maxUsage=1` 差分（`H4a`）；**`A11`** 以純大數 RSASSA-PSS 驗證生物認證硬體金鑰協議（`S1–S7`，含存活服務 ↔ PMS ↔ `lstat(-ENOENT)` 可見性閉環，海外無服務機型自動降級 `UNAVAILABLE`）。
+- **`A8+` / `A9+` / `A10` / `A11`**：`A8+` 新增 API 36+ `KeyStoreManager` DER `Modules` 與 `/apex/apex-info-list.xml` 閉環；`A9+` 整合合成句柄、異源異常鏈、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與 RTT 歸一化（並修復 LineageOS `AParcel_readString` `out==NULL` 閃退）；**`A10`** 直調原生 `getKeyEntry()` 驗證證書↔TEE 特徵（`H1`/`H1b`）+ CTS `SecureKeyWrapper`（`H3a`）+ `maxUsage=1` 差分（`H4a`）；**`A11`** 離線整合官方 `Tencent/soter`（`:soter-core`，支援 `CertSoterCore` / `BeforeTreble` / `Treble` `S9`）+ 純大數 RSASSA-PSS（`S1–S11`：含 Trustonic Kinibi 零哨兵 `fid='0'` 豁免、`S8` 硬件 TA/ATTK 存活性、`S10` HAL 重啟審計、`S11` 凍結／磁碟 APK 審計，以及 **聯合 `C3`/`C5`/`D2` 穿透內核路徑屏蔽/遮蔽掛載 + PMS 隱藏偽裝不支援**，海外與原生無 SOTER ROM 保持 0 誤報）。
 
 ### 域 B：執行時、行程空間與系統服務（`B1–B15`）
 
@@ -58,7 +58,7 @@
 ### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`）
 
 - **`C1+`–`C9`**：純 EROFS `statx` + **`KSM-T2`/`KSM-T3`**（EROFS/EXT4 `[0xC0000000, 0xFFFFFF00)` 合成 `ino`、純虛目錄 `llistxattr==0 && lgetxattr>0` 與 13 熱點檔／目錄）、`C3+`（新增 **`V1` O(1) 記憶體 EROFS 目錄位元組記帳 `I1/I2/I3`** 與 **`getdents64→statx(-ENOENT)` 只讀裂腦**）、零 `malloc` 子行程 `mmap+W_OK`、`renameat2` `-EXDEV`、64 位 `dev_t` 與 OEM Overlay 白名單、`STATX_MNT_ID_UNIQUE`、`C6+`（`KSM-T5` 32 個常駐零髒頁 Zygote VMA 首 4KB ↔ 磁碟 `pread64`）、`C7` `O_PATH` `fdinfo` 三方預言機、`C8`（目錄 `lseek(SEEK_END/12)` + 線性 `d_off`）與 `C9`（`inotify` `fdinfo` `sdev`/`ino`/`fhandle-bytes`）。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 5 目錄 + 8 熱點檔三行程只讀視野差分，嚴格排除 `-EACCES`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
+- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 6 目錄 + 9 熱點檔含 `/system_ext/app` 與 `SoterService.apk` 三行程只讀視野差分，嚴格排除 `-EACCES` 並聯動 `A11`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
 - **KernelSU 越獄模式專項增強（`J1–J7`）**：
   - `J1 (D2S)`：`openat(O_RDONLY)` 探測 DAC 世界可讀 `selinuxfs` 確定性捕獲 Permissive；
   - `J2 (D1)`：`avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 靜默策略熱修脫節）；

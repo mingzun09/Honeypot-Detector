@@ -14,7 +14,7 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
 4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
 
-因此 `v2.4.2` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
+因此 `v2.4.6` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
 | :--- | :--- | :--- | :--- |
@@ -72,8 +72,8 @@
   - **`H3a`**：按 AOSP CTS `SecureKeyWrapper` 规范构造包装密钥执行 `importWrappedKey` 差分校验；
   - **`H4a`**：对普通直签密钥与 `setAttestKeyAlias` 派生密钥分别核验 `setMaxUsageCount(1)` 硬件单次约束在双路径上的一致性。
 - **`A11`（生物认证硬件密钥协议与边界校验 — `S1–S7`, Tier 1）**：
-  - 仅在设备实际导出并成功绑定生物认证硬件密钥服务时生效（海外及未集成机型优雅降级 `UNAVAILABLE`，零误报）；
-  - **`S1`**（纯 `BigInteger` RSASSA-PSS 离线验签，绕过任何被挂钩的 JCA Provider，识别公开软件参考根公钥）、**`S2`**（不弹出生物认证即 `initSign → finishSign` 校验是否违规直接出签）、**`S3a`/`S3b`**（截断 Parcel 裸 `IllegalArgumentException(msg=null)` 与缺席别名+尾随真别名解析分叉）、**`S4`**（跨 `IsolatedProcess` 校验不同 UID 的 `getDeviceId()` 一致性）、**`S5`/`S6`**（调用者 UID 回显与 AuthKey←ASK 签名链校验），以及 **`S7`**（已绑定存活服务后交叉核验 `PackageManager.getApplicationInfo` 与 `Os.lstat(sourceDir/parentDir)` 是否异常返回 `NameNotFoundException` 或 `ENOENT`）。
+  - 离线集成官方 `Tencent/soter`（`:soter-core`，BSD-3-Clause，搭配编译期 `compileOnly` `:soter-stubs` 兼容 API 37+），支持华为/荣耀 `CertSoterCore`、`SoterCoreBeforeTreble` 与现代 `SoterCoreTreble`（非支持及海外原生 ROM 优雅降级 `UNAVAILABLE`，零误报）；
+  - **`S1`/`S1b`**（纯 `BigInteger` RSASSA-PSS 离线验签识别公开软件参考根、全零 RSA 签名、固定占位公钥 SPKI、已知公共中继 `cpu_id`/SPKI、全零 `cpu_id` 及非正 `counter`）、**`S2`**（结合 VINTF SOTER HAL 探测、纯大数 AuthKey RSASSA-PSS 验签与 challenge/UID 校验的协议级 6 分支分类：豁免联发科 Trustonic Kinibi 等原厂零哨兵 `fid='0'` 回执，精准捕获非零 `fid`、高通 QSEE 空 `fid` 与跨厂商伪造签名）、**`S3a`/`S3b`**（截断 Parcel 裸 `IllegalArgumentException(msg=null)` 与尾随真别名分叉）、**`S4`**（`ASK`/`AuthKey`/`getDeviceId` 三端 `cpu_id` 闭环 + 隔离进程跨 UID 一致性）、**`S5`/`S6`**（调用者 UID 回显与 AuthKey←ASK 签名链）、**`S7`**（已绑定存活服务 ↔ `PackageManager` ↔ `Os.lstat(-ENOENT)` 可见性闭环）、**`S8`**（硬件 SOTER TA/ATTK 存活性判定，识别解锁 BL 后 `genAskRc=-20`/`askRc=-5`/`devIdRc=-20` 或 `initSigh` 失败为 `KEY_OR_TA_DAMAGED` 而非误报 `CLEAN`）、**`S9`**（官方 `SoterCore` SDK ↔ 原始 Binder 交叉核验与生物识别能力遥测）、**`S10a`/`S10b`**（经 Bionic `prop_area` 审计底层 HAL 全程 `stopped` 接管与异常高频重启风暴，Android 14+ SELinux 不可读时自动静默降级）、**`S11a–S11d`**（解绑态用户冻结 `DISABLED_USER`、禁用+HAL运行、未安装与磁盘只读 APK 直读核验），以及 **联合 `C3`/`C5`/`D2` 反隐藏升级**（当 `A11` 单点见 `UNSUPPORTED` 而 `C3` 只读系统 `app` 目录出现隐藏空洞、`C5` 出现系统 `app`/SoterService 遮蔽挂载或 `D2` 三进程在 `/system_ext/app`/`SoterService.apk` 视野分裂时，将 `A11` 联合升级为 Tier 1 `DETECTED (+70)` `FROZEN_OR_HIDDEN`，并交叉标记 KeyMint↔SOTER 跨 TEE 信任根分裂）。
 
 ### 域 B：运行时、进程空间与系统服务（`B1–B15`）
 
@@ -126,7 +126,7 @@
   - EROFS 属性掩码审计仅对 `statfs().f_type == EROFS_SUPER_MAGIC_V1` 分区启用（去除 VFS 通用位 `STATX_ATTR_MOUNT_ROOT 0x2000` 后核验 `(stx_attributes_mask & 0x100874) == 0x14`、`STATX_ATTR_IMMUTABLE`、`!STATX_BTIME` 与不可被 `utimensat`/`touch` 伪造的 `st_ctim`）；
   - **`KSM-T2` / `KSM-T3`（EROFS + EXT4 全覆盖）**：在常规配额遍历基础上追加非限流 13 个高频只读热点文件扫描（`hb_walk_ro_hotspots`），依据 `statfs()` 物理上限（EROFS `f_blocks * f_bsize / 16`、EXT4 `f_files`）检测落入 `[0xC0000000, 0xFFFFFF00)` 高位区间的合成 `ino`（覆盖 Kasumi API 19 与 NoMount），并捕获纯虚拟目录 `llistxattr == 0 && lgetxattr("security.selinux") > 0` 的属性枚举自相矛盾。
 - **`C2`（隔离 `fork()` 子进程 `mmap` 四维互证 + `faccessat(W_OK)`）**：在一次性子进程内对抽样只读文件校验 `faccessat(W_OK)` 必返 `-EROFS`（而非重定向至可写分区时的 `-EACCES`）、`mmap(PROT_READ)` 后子进程 `/proc/self/maps` `(dev, ino, path)` 与 `mincore` 一致性、`fstatfs` 及 `security.selinux` 双路径一致（放行三星 `security.five`/`proca`）。
-- **`C3+`（纯 EROFS `getdents64` 物理格式不变量 + `V1` 字节记账 + `statx(-ENOENT)` + `O_PATH` `d_path`）**：在非叠加纯 EROFS 目录上核验 `d_off` 上界与高位签名（`0x686D`/`0x6E6D`/`0x1000000000000000ULL`）、严格 ASCII 字节字典序、`st_nlink == 2 + subdirs`、`d_ino == stx_ino`、`O_PATH` `d_path` 反查；`v2.4.2` 新增 **`V1` O(1) 内存 EROFS 目录字节记账不变量**（`I1` 终偏移 `== st_size`、`I2` 块内严格 `+12` 步进与跨块首偏移归零、`I3` 非块对齐尾块 `12*n + Σlen(name) == tail_len` 字节闭合，可抗 `st_nlink`/`st_size` 伪造）、**不可变只读 EROFS 上 `getdents64` 已列出但 `statx(AT_SYMLINK_NOFOLLOW)` 返回 `-ENOENT` 的裂脑异常**，以及绕过 `subdirs[32]` 截断的高危只读目录定点核验。
+- **`C3+`（纯 EROFS/EXT4 `getdents64` 物理格式不变量 + `V1` 字节记账 + `statx(-ENOENT)` + `O_PATH` `d_path`）**：在非叠加纯 EROFS 目录上核验 `d_off` 上界与高位签名（`0x686D`/`0x6E6D`/`0x1000000000000000ULL`）、严格 ASCII 字节字典序、`st_nlink == 2 + subdirs`（扩展覆盖只读 EXT4 目录）、`d_ino == stx_ino`、`O_PATH` `d_path` 反查；`V1` O(1) 内存 EROFS 目录字节记账不变量（`I1` 终偏移 `== st_size`、`I2` 块内严格 `+12` 步进与跨块首偏移归零、`I3` 非块对齐尾块 `12*n + Σlen(name) == tail_len` 字节闭合，可抗 `st_nlink`/`st_size` 伪造）、**不可变只读 EROFS 上 `getdents64` 已列出但 `statx(AT_SYMLINK_NOFOLLOW)` 返回 `-ENOENT` 的裂脑异常**，以及绕过 `subdirs[32]` 截断的高危只读目录定点核验（含 SAR 合并分区 `/system_ext/app` 兜底，并输出 `soterAppDirAnom` 供 `A11` 联合反隐藏）。
 - **`C4`（`renameat2` 跨 `vfsmount` 预言机 + `tmpfs` 骨架）**：利用 Android 13–18 `Seccomp=2` 白名单放行的 `__NR_renameat2 (276)` 对只读父子目录构造零副作用挑衅（原生同 `vfsmount` 恒返 `-EROFS`，隐身子挂载返回 `-EXDEV`，未设只读返回 `-ENOENT`），并检查 `tmpfs` 骨架目录与外部存储 `Android/{data,obb}` `tmpfs` 隔离（豁免 GrapheneOS/CalyxOS）。
 - **`C5` & `C6+`（挂载矩阵、OEM 只读 `overlay` 白名单、全局残痕与 Zygote 映射↔磁盘首页校验 — `KSM-T5`）**：
   - 合法 OEM `overlay` 四条件结构白名单：`ro` + 无 `upperdir/workdir` + 全部 `lowerdir` 锚定只读系统/OEM 前缀 + 无 `/data/`/`/cache/`/`/debug_ramdisk`；
@@ -152,7 +152,7 @@
   - **`J1` (`D2S`)**：改用 `openat(O_RDONLY)` 探测 DAC 世界可读（`0644`/`0444`）但 SELinux 强禁的 `/sys/fs/selinux/{enforce,status,policyvers}`，彻底修复原 DAC 掩盖 Permissive 的盲区；
   - **`J2` (`D1`)**：在 `AppZygote` 中校验 `/sys/fs/selinux/access` 第 5 字段 `avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 的内核静默热修脱节，已在 OPPO `PLN110` 越狱模式实测 `seq=16 vs rdPl=0` 验证）、`/sys/fs/selinux/enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)` 偏移行为及 `mmap(RW) == EACCES`；
   - **`J3` (`D3+`)**：升级为在 `__system_property_foreach()` 之后重扫实时 `/proc/self/maps`，覆盖全部 150+ 个可读 `prop_area`，通过安全复制审计空叶墓碑（`resetprop --delete`）、`ro.boot.selinux=permissive` 与叶子安全 `ro.boot.*` 的 bump-allocator 物理偏移单调性；
-  - **`J4` / `KSM-T6` (`D2+`)**：补齐主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希闭环与轻量 EROFS/`renameat2`，并在 `v2.3.0` 新增 **`KSM-T6` 三进程只读视野指纹差分**（横跨 5 个系统只读目录与 8 个热点文件，严格过滤 `-EACCES`，直接暴露 Kasumi 按 UID 作用域分配的 `TARGET` / `SPOOF` 视野分裂）；
+  - **`J4` / `KSM-T6` (`D2+`)**：补齐主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希闭环与轻量 EROFS/`renameat2`，并在 **`KSM-T6` 三进程只读视野指纹差分**中覆盖 6 个系统只读目录（含 `/system_ext/app`）与 9 个热点文件（含 `/system_ext/app/SoterService/SoterService.apk`，严格过滤 `-EACCES`，输出 `soterScopeSplit` 联合反制按 UID/进程域隐藏）；
   - **`J5` (`C5`)**：在 Linux 6.8+ 上以 `/data` 的 `STATX_MNT_ID_UNIQUE` 为时间基线检测核心 5 大只读分区的后置挂载倒置，并扩充 HyperOS 4 `/mnt/vendor/mi_product/` 只读白名单；
   - **`J6 / J7` (`D6`, `ksu_jailbreak_chronometer`)**：专攻 KernelSU `v3.3.1+` `selinux_hide`（影子备份 `policydb` + `fake_status`）与 `soft_restart_fix`（PID 回绕）组合隐身：通过 raw `newfstatat` 检测 `/sys/fs/selinux/enforce` VFS `i_mtime` 相对 `class`/`booleans`/`policy` 与 `boot_epoch` 的越狱时间断层（`J6`），联合 Bionic `prop_area` 审计 `init.svc.zygote`（`cnt >= 3`）+ `init.svc.surfaceflinger`（`cnt >= 3`）+ `sys.boot_completed`（`cnt >= 1`）相对未重启核心服务（`statsd`/`tombstoned` `cnt == 0`）的软重启代际指纹（`J7`）。
 

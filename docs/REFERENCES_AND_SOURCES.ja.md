@@ -34,7 +34,7 @@
 | :--- | :--- | :--- |
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 二重モード、`PURPOSE_ATTEST_KEY`、RKP / StrongBox、`ReAttest` |
 | **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（および上流 `qwq233/OhMyKeymint`） | `/dev/binder` `injector` 合成キャリア、独立 `keymint` デーモン、StrongBox マスク、Soter 偽造、`ta_operation_delay_ms`、`local_rkp` |
-| **生体認証ハードウェア鍵プロトコル** | [Tencent/soter](https://github.com/Tencent/soter) | `ISoterService` AIDL プロトコル、RSASSA-PSS ASK/AuthKey/署名エクスポート形式、生体認証ゲート制御 |
+| **生体認証ハードウェア鍵プロトコル** | [Tencent/soter](https://github.com/Tencent/soter)（`:soter-core` オフライン統合、BSD-3-Clause：[soter-core/LICENSE](../soter-core/LICENSE)）および [xiaohuangbo/SoterFixer](https://github.com/xiaohuangbo/SoterFixer) | 公式 `SoterCore`（`CertSoterCore`/`BeforeTreble`/`Treble`）、`ISoterService` AIDL プロトコル、RSASSA-PSS ASK/AuthKey/署名エクスポート形式、生体認証ゲート制御、サービス再起動／凍結ダウングレード分析 |
 | **リモート `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（および `aerath-stuff/fgetpriority`） | `system_server` フィルタ境界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation、`find_user()` 優先度 Hook |
 | **カーネル UID・パス隠蔽** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | カーネル空間 `getpriority` / `find_user`・`stat` / `openat` / `getdents64` 隠蔽と `cgroupfs` / ART Profile 境界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、独自リンカ、匿名マッピング、`Atexit::scrubFingerprint()`、中立 `memfd`、`CleanNs` |

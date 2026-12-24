@@ -110,11 +110,12 @@ void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx) {
         snprintf(raw, sizeof(raw),
                  "{\"roDirs\":%d,\"cursorSigHits\":%d,\"doffOobHits\":%d,\"lexOrderHits\":%d,"
                  "\"nlinkMismatchHits\":%d,\"dinoMismatchHits\":%d,\"dpathLeakHits\":%d,"
-                 "\"erofsAcctHits\":%d,\"direntEnoentHits\":%d}",
+                 "\"erofsAcctHits\":%d,\"direntEnoentHits\":%d,\"soterAppDirAnom\":%s}",
                  w->total_dirs, w->c3_cursor_sig_hits, w->c3_doff_oob_hits,
                  w->c3_lex_order_hits, w->c3_nlink_mismatch_hits,
                  w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits,
-                 w->c3_erofs_acct_hits, w->c3_dirent_enoent_hits);
+                 w->c3_erofs_acct_hits, w->c3_dirent_enoent_hits,
+                 w->c3_soter_app_dir_anom ? "true" : "false");
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
@@ -163,7 +164,7 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
     hb_native_report_t *rep = ctx->rep;
 
     int orphans = 0, holes = 0, dlkm_tampered = 0, ro_polluted = 0;
-    int oem_legit_overlays = 0;
+    int oem_legit_overlays = 0, soter_mount_anom = 0;
     char ev[350] = "";
 
     unsigned int data_maj = (unsigned int)major(snap->data_dev);
@@ -218,17 +219,25 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
                             strncmp(m->mp, "/odm/", 5) == 0 ||
                             strncmp(m->mp, "/my_", 4) == 0);
         if (under_ro_sys) {
+            int is_soter_mp = (strcmp(m->mp, "/system_ext/app") == 0 ||
+                               strcmp(m->mp, "/system/app") == 0 ||
+                               strcmp(m->mp, "/product/app") == 0 ||
+                               strcmp(m->mp, "/vendor/app") == 0 ||
+                               strstr(m->mp, "/SoterService") != NULL);
             if (strstr(m->fs_type, "overlay") != NULL && !m->is_oem_legit_ovl) {
                 ro_polluted++;
+                if (is_soter_mp) soter_mount_anom = 1;
                 if (ev[0] == '\0') {
                     snprintf(ev, sizeof(ev), "non-OEM overlay@%s (%s)", m->mp, m->super_opts);
                 }
             } else if (strcmp(m->fs_type, "tmpfs") == 0) {
                 ro_polluted++;
+                if (is_soter_mp) soter_mount_anom = 1;
                 if (ev[0] == '\0') snprintf(ev, sizeof(ev), "tmpfs under RO partition: %s", m->mp);
             } else if (snap->data_dev != 0 && m->major == data_maj && m->minor == data_min &&
                        strcmp(m->mp, "/vendor/firmware_mnt") != 0) {
                 ro_polluted++;
+                if (is_soter_mp) soter_mount_anom = 1;
                 if (ev[0] == '\0') snprintf(ev, sizeof(ev), "/data bind-mount under RO partition: %s", m->mp);
             }
         }
@@ -248,16 +257,17 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
     if (statx_hidden > 0 && ev[0] == '\0') snprintf(ev, sizeof(ev), "%s", w->c5_first_ev);
     if (mountstats_enoent && ev[0] == '\0') snprintf(ev, sizeof(ev), "mountstats open returned ENOENT(2) while mountinfo=%d", snap->mountinfo_lines);
 
-    char raw[512] = "";
+    char raw[576] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"mountinfo\":%d,\"mounts\":%d,\"mountstats\":%d,\"mountstatsErrno\":%d,"
                  "\"orphans\":%d,\"holes\":%d,\"dlkmTampered\":%d,\"roPolluted\":%d,"
-                 "\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,\"dataMntIdUnique\":%llu,"
-                 "\"lateMountInv\":%d,\"hiddenDev\":%d,\"ghostMntId\":%d,\"split32vs64\":%d,"
-                 "\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
+                 "\"soterMountAnom\":%s,\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,"
+                 "\"dataMntIdUnique\":%llu,\"lateMountInv\":%d,\"hiddenDev\":%d,\"ghostMntId\":%d,"
+                 "\"split32vs64\":%d,\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
                  snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_lines, snap->mountstats_errno,
-                 orphans, holes, dlkm_tampered, ro_polluted, oem_legit_overlays,
+                 orphans, holes, dlkm_tampered, ro_polluted,
+                 soter_mount_anom ? "true" : "false", oem_legit_overlays,
                  w->c5_statx_unique_supported ? "true" : "false",
                  (unsigned long long)snap->data_mnt_id_unique, w->c5_late_mount_inv_hits,
                  w->c5_hidden_dev_hits, w->c5_ghost_mntid_hits,

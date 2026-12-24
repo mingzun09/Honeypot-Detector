@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SideChannelDetector"
-include(":app")
+include(":app", ":soter-core", ":soter-stubs")

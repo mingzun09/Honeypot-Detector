@@ -1,28 +1,26 @@
 {
-  "version": "2.4.2",
-  "versionCode": 242,
-  "tag": "v2.4.2",
-  "releaseDate": "2026-12-24",
+  "version": "2.4.6",
+  "versionCode": 246,
+  "tag": "v2.4.6",
+  "releaseDate": "2026-12-25",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.4.2-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.2/HoneypotDetector-v2.4.2-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.2",
-  "sha256": "267ac8286829aa51a7e2a3106cbe3f248e0e2043ccf1169c5fad10914bcde90e",
+  "apkName": "HoneypotDetector-v2.4.6-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.6/HoneypotDetector-v2.4.6-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.6",
+  "sha256": "9ef3d9a984945bb189297a389bc69cc30421c31b71b977e858ad81c0d668c17f",
   "changelog": {
     "zh": [
-      "新增 [A10] 密钥特征闭环与包装导入差分（Tier 1，总探针数 41 组 · 52 项）：直连原生 Keystore2 IKeystoreService.getKeyEntry() 交叉比对证书与底层硬件特征矩阵（H1/H1b）、CTS 规范 SecureKeyWrapper importWrappedKey 差分（H3a）及 setMaxUsageCount(1) 直签与证明密钥差分（H4a）",
-      "新增 [A11] 生物认证硬件密钥协议与边界校验（Tier 1，S1–S7）：纯大数 RSASSA-PSS 离线验签识别公开软件参考根（S1）、零生物认证直接出签检测（S2）、截断/尾随 Parcel 参数边界预言机（S3a/S3b）、隔离进程跨 UID 设备标识一致（S4）、UID 回显与密钥链校验（S5/S6），以及已绑定存活服务 ↔ PackageManager ↔ 只读 APK 路径 lstat(-ENOENT) 可见性闭环（S7；非支持/海外机型自动安全降级 UNAVAILABLE）",
-      "升级 [B6] 新增零噪声 SECCOMP_RET_USER_NOTIF 主动上下文切换锁步不变量（Tier 1）：同线程对比 32× getpriority/setpriority 与 32× getpid 的 /proc/thread-self/status voluntary_ctxt_switches 增量（2/2 轮 32/32 vs 0/0 精确锁步），不依赖耗时且可穿透同步拦截 setpriority 的用户态通知过滤",
-      "升级 [C3] 新增只读 EROFS 目录字节记账不变量（V1: I1 终偏移==st_size、I2 块内+12 步进与块首对齐、I3 尾块字节闭合）、getdents64→statx(-ENOENT) 只读裂脑检测，以及脱离 subdirs[32] 截断限制的高危只读目录定点核验",
-      "加固 [B14] 新增前导 64 次调用延迟标定与 1.5s 硬超时封顶（消除高延迟用户态系统调用拦截场景下长达 47s 的扫描阻塞，全量扫描降至约 5s 内），并进一步中性化 A2/A7/A9 摘要与证据描述"
+      "修复 Issue #1：升级 [A11] S2 协议级分类（结合 VINTF SOTER HAL 探测、纯大数 AuthKey RSASSA-PSS 验签与 challenge/UID 校验），豁免联发科 Trustonic Kinibi 等原厂零哨兵回执 (fid='0') 的误报，同时精准拦截非零 fid、高通 QSEE 空 fid 及跨厂商伪造签名",
+      "修复 LineageOS 等系统上因原生 Keystore2 Binder 异常返回 null 字符串（AParcel_readString 传入 out==NULL）导致的 SIGSEGV 闪退问题（hb_keystore_binder.c 回调空指针防护）",
+      "离线集成官方 Tencent/soter (:soter-core, BSD-3-Clause) 并全面升级 [A11] (S1b / S4 / S8–S11)：支持华为/荣耀 CertSoterCore、Pre-Treble 与 Treble 全链路交叉核验（S9）及生物硬件能力遥测；新增硬件 SOTER TA/ATTK 存活性判定（S8，捕获解锁 BL 后密钥/TA 失效而非误报 CLEAN）、离线伪造/公共中继特征识别（S1b）、三端 cpu_id 闭环（S4）、底层 HAL 服务态与高频重启审计（S10a/S10b），以及冻结/卸载/仅 PMS 隐藏检测（S11a–S11d；海外与原生无 SOTER ROM 保持 0 误报）",
+      "新增 C3 + C5 + D2 ↔ A11 联合反隐蔽闭环：C3 扩展只读系统 app 目录 EROFS V1 字节账本与 EROFS/EXT4 st_nlink 校验（soterAppDirAnom，含 SAR 兜底）、C5 记录系统 app/SoterService 遮蔽挂载（soterMountAnom）、D2 三进程视野指纹纳入 /system_ext/app 与 SoterService.apk（soterScopeSplit），击穿「内核路径屏蔽/遮蔽挂载 + PMS 隐藏伪装不支持 SOTER」组合并将 A11 联合升级为 Tier 1 命中，同时在 Markdown 报告新增 3.1 节 SOTER 健康与联合校验遥测表"
     ],
     "en": [
-      "Added [A10] Key Characteristics Closure & Wrapped-Import Differential (Tier 1; 41 groups / 52 probes): directly queries native Keystore2 IKeystoreService.getKeyEntry() to cross-check certificate vs hardware TEE characteristics (H1/H1b), CTS SecureKeyWrapper importWrappedKey differential (H3a), and direct vs attest-key setMaxUsageCount(1) enforcement (H4a)",
-      "Added [A11] Biometric Hardware Key Protocol & Boundary Audit (Tier 1, S1–S7): pure-BigInteger RSASSA-PSS verification against known public software reference roots (S1), unauthenticated finishSign detection (S2), truncated/trailing Parcel boundary oracles (S3a/S3b), cross-UID isolated-process getDeviceId consistency (S4), UID echo & AuthKey←ASK chain checks (S5/S6), and live-bound service ↔ PackageManager ↔ read-only APK lstat(-ENOENT) visibility closure (S7; gracefully UNAVAILABLE on non-supporting/overseas devices)",
-      "Upgraded [B6] with a zero-noise SECCOMP_RET_USER_NOTIF voluntary_ctxt_switches 1:1 lockstep Tier-1 oracle comparing 32× getpriority/setpriority against 32× getpid in /proc/thread-self/status across 2 consecutive rounds (32/32 vs 0/0), resilient to timing noise and symmetric setpriority interception",
-      "Upgraded [C3] with O(1)-memory EROFS dirent byte accounting (V1: I1 final d_off==st_size, I2 +12 intra-block step & block-head alignment, I3 non-aligned tail byte closure), RO EROFS getdents64→statx(-ENOENT) split-brain detection, and hotspot RO directory auditing bypassing subdirs[32] truncation",
-      "Hardened [B14] with 64-call pre-calibration and a 1.5s hard wall-clock cap (eliminating 47s stalls under slow userspace syscall brokers, bringing full cold-start scans to ~5s) and neutralized remaining module-specific phrasing in A2/A7/A9 summaries"
+      "Fixed Issue #1: upgraded [A11] S2 with protocol-aware 6-branch classification (VINTF SOTER HAL discovery + pure-BigInteger AuthKey RSASSA-PSS verification & challenge/UID checks), eliminating false positives on stock Trustonic Kinibi zero-sentinel receipts (fid='0') while still catching non-zero fid, empty fid on QSEE/QTI, and forged receipts",
+      "Fixed native SIGSEGV crash on LineageOS and custom ROMs caused by AParcel_readString invoking the string allocator callback with out==NULL when a Binder exception string is null (hb_keystore_binder.c null-pointer guard)",
+      "Integrated official Tencent/soter (:soter-core, BSD-3-Clause) offline and expanded [A11] (S1b / S4 / S8–S11): full CertSoterCore / Pre-Treble / Treble SDK↔Raw Binder cross-checks (S9) and biometric capability telemetry; hardware SOTER TA/ATTK liveness auditing (S8, flagging dead unlocked-BL TA as KEY_OR_TA_DAMAGED instead of false CLEAN); offline blob abuse & relay indicators (S1b); 3-way cpu_id closure (S4); Bionic prop_area vendor HAL continuity & restart-storm checks (S10a/S10b); and unbound freeze/uninstall/disk-APK checks (S11a–S11d, 0% FP UNAVAILABLE on Pixel/LineageOS/overseas)",
+      "Added C3 + C5 + D2 ↔ A11 joint anti-hiding corroboration: extended C3 RO EROFS V1 byte accounting & EROFS/EXT4 st_nlink checks on system app dirs (soterAppDirAnom), C5 mount pollution flags (soterMountAnom), and D2 tri-process roScope (/system_ext/app & SoterService.apk -> soterScopeSplit) to pierce kernel path-hiding/mount-masking + PMS-hiding combos spoofing 'SOTER unsupported' (upgrading A11 to Tier-1 DETECTED), plus Section 3.1 SOTER telemetry in Markdown reports"
     ]
   }
 }

@@ -31,4 +31,6 @@ object ProbeBridge {
     external fun nativeGetPriorityUser(uid: Int): Int
 
     external fun nativeGetSystemProperty(key: String): String
+
+    external fun nativeGetSoterServiceProps(): String
 }

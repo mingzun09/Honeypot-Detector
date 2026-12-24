@@ -969,12 +969,18 @@ static void hb_walk_ro_dir(
                      dstx.stx_dev_major, dstx.stx_dev_minor);
         }
     }
+    int is_soter_parent_dir = (strcmp(dir_path, "/system_ext/app") == 0 ||
+                               strcmp(dir_path, "/system/app") == 0 ||
+                               strcmp(dir_path, "/product/app") == 0 ||
+                               strcmp(dir_path, "/vendor/app") == 0);
+    int is_soter_dir = is_soter_parent_dir || (strstr(dir_path, "/SoterService") != NULL);
     if ((dstx.stx_mask & HB_STATX_MNT_ID) && (uint32_t)dstx.stx_mnt_id != (uint32_t)part_mnt->mnt_id) {
         if (!hb_mntid_in_mountinfo(snap, (uint32_t)dstx.stx_mnt_id)) {
             w->c5_ghost_mntid_hits++;
         } else {
             w->c5_hidden_dev_hits++;
         }
+        if (is_soter_dir) w->c3_soter_app_dir_anom = 1;
         if (w->c5_first_ev[0] == '\0') {
             snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
                      "dir %s: stx_mnt_id=%llu != part_mnt_id=%d",
@@ -983,6 +989,7 @@ static void hb_walk_ro_dir(
     }
     if ((dstx.stx_attributes & HB_STATX_ATTR_MOUNT_ROOT) && strcmp(dir_path, part_mnt->mp) != 0) {
         w->c5_hidden_mnt_root_hits++;
+        if (is_soter_dir) w->c3_soter_app_dir_anom = 1;
         if (w->c5_first_ev[0] == '\0') {
             snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
                      "dir %s: hidden STATX_ATTR_MOUNT_ROOT set (decl part=%s)", dir_path, part_mnt->mp);
@@ -1116,6 +1123,7 @@ static void hb_walk_ro_dir(
                     uint64_t max_erofs_off = ((dstx.stx_size + 4095ULL) & ~4095ULL) + 65536ULL;
                     if (csig != 0) {
                         w->c3_cursor_sig_hits++;
+                        if (is_soter_parent_dir) w->c3_soter_app_dir_anom = 1;
                         if (w->c3_first_ev[0] == '\0') {
                             const char *sig_nm = (csig == 1) ? "0x686D(hm)" :
                                                  (csig == 2) ? "0x6E6D(nm)" : "0x1000..00(ksm)";
@@ -1126,6 +1134,7 @@ static void hb_walk_ro_dir(
                         }
                     } else if ((uoff >> 32) != 0 || uoff > max_erofs_off) {
                         w->c3_doff_oob_hits++;
+                        if (is_soter_parent_dir) w->c3_soter_app_dir_anom = 1;
                         if (w->c3_first_ev[0] == '\0') {
                             snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
                                      "%s/%s: EROFS d_off=0x%llx > dir_sz=%llu",
@@ -1136,6 +1145,7 @@ static void hb_walk_ro_dir(
                 }
                 if (prev_name[0] != '\0' && strcmp(prev_name, de->d_name) >= 0) {
                     w->c3_lex_order_hits++;
+                    if (is_soter_parent_dir) w->c3_soter_app_dir_anom = 1;
                     if (w->c3_first_ev[0] == '\0') {
                         snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
                                  "%s: EROFS ASCII lex order break ('%s' >= '%s')",
@@ -1175,6 +1185,10 @@ static void hb_walk_ro_dir(
                  * SELinux denials return -EACCES, whereas -ENOENT proves VFS lookup/statx path hiding. */
                 if (dir_is_erofs && stx_rc == -ENOENT) {
                     w->c3_dirent_enoent_hits++;
+                    if (strcmp(dir_path, "/system_ext/app") == 0 || strcmp(dir_path, "/system/app") == 0 ||
+                        strcmp(dir_path, "/product/app") == 0 || strcmp(dir_path, "/vendor/app") == 0) {
+                        w->c3_soter_app_dir_anom = 1;
+                    }
                     if (w->c3_first_ev[0] == '\0') {
                         snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
                                  "%s: getdents64 listed entry yet statx(NOFOLLOW) returned -ENOENT on RO EROFS",
@@ -1195,9 +1209,11 @@ static void hb_walk_ro_dir(
             }
 
             /* C5: Ghost mnt_id / hidden mount root / 32-vs-64 split on ANY entry (dir/file/symlink!) */
+            int entry_is_soter = (is_soter_dir || strstr(full, "/SoterService") != NULL);
             if ((fstx.stx_mask & HB_STATX_MNT_ID) && (uint32_t)fstx.stx_mnt_id != (uint32_t)part_mnt->mnt_id) {
                 if (!hb_mntid_in_mountinfo(snap, (uint32_t)fstx.stx_mnt_id)) w->c5_ghost_mntid_hits++;
                 else w->c5_hidden_dev_hits++;
+                if (entry_is_soter) w->c3_soter_app_dir_anom = 1;
                 if (w->c5_first_ev[0] == '\0') {
                     snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
                              "%s: stx_mnt_id=%llu != dir_mnt_id=%d",
@@ -1206,6 +1222,7 @@ static void hb_walk_ro_dir(
             }
             if (fstx.stx_attributes & HB_STATX_ATTR_MOUNT_ROOT) {
                 w->c5_hidden_mnt_root_hits++;
+                if (entry_is_soter) w->c3_soter_app_dir_anom = 1;
                 if (w->c5_first_ev[0] == '\0') {
                     snprintf(w->c5_first_ev, sizeof(w->c5_first_ev),
                              "%s: unexpected STATX_ATTR_MOUNT_ROOT (not in mountinfo)", full);
@@ -1508,22 +1525,24 @@ static void hb_walk_ro_dir(
         }
     }
 
-    /* C3: EROFS directory st_nlink == 2 + visible_DT_DIR & V1 dirent byte accounting (I1/I2/I3) */
-    if (dir_is_erofs && dirent_eof_clean) {
+    /* C3: RO EROFS & EXT4 directory st_nlink == 2 + visible_DT_DIR & EROFS V1 byte accounting (I1/I2/I3) */
+    int dir_is_ext4 = (dsfs.f_type == EXT4_SUPER_MAGIC && exp_magic == EXT4_SUPER_MAGIC);
+    if ((dir_is_erofs || (dir_is_ext4 && dstx.stx_nlink >= 2)) && dirent_eof_clean) {
         uint32_t expected_nlink = (uint32_t)(2 + visible_dt_dirs);
         if (dstx.stx_nlink != expected_nlink) {
             w->c3_nlink_mismatch_hits++;
+            if (is_soter_parent_dir) w->c3_soter_app_dir_anom = 1;
             if (w->c3_first_ev[0] == '\0') {
                 snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
-                         "dir %s: EROFS st_nlink=%u != 2+subdirs(%u)",
-                         dir_path, dstx.stx_nlink, expected_nlink);
+                         "dir %s: %s st_nlink=%u != 2+subdirs(%u)",
+                         dir_path, dir_is_erofs ? "EROFS" : "EXT4", dstx.stx_nlink, expected_nlink);
             }
         }
         /* V1 EROFS dirent byte accounting (resists sus_kstat size/nlink spoofing):
          * I1: final d_off == stx_size
          * I2: +12 intra-block step & block head at offset 0
          * I3: non-block-aligned tail byte closure 12*n + sum(namelen) == final_off - last_blk_start */
-        if (total_entries > 0 && !erofs_special_eof && dstx.stx_size > 0) {
+        if (dir_is_erofs && total_entries > 0 && !erofs_special_eof && dstx.stx_size > 0) {
             uint64_t final_off = erofs_prev_doff;
             int i1_bad = (final_off != dstx.stx_size);
             int i2_bad = (erofs_i2_gaps > 0 || erofs_i2_bhead > 0);
@@ -1542,6 +1561,7 @@ static void hb_walk_ro_dir(
             }
             if (i1_bad || i2_bad || i3_bad) {
                 w->c3_erofs_acct_hits++;
+                if (is_soter_parent_dir) w->c3_soter_app_dir_anom = 1;
                 if (w->c3_first_ev[0] == '\0') {
                     long est_namelen = (hidden_bytes > 12) ? (long)(hidden_bytes - 12) : -1;
                     snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
@@ -1654,6 +1674,7 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
         "etc", "firmware", "bin", "lib64", "framework", "fonts", "overlay", "app", "priv-app"
     };
 
+    int walked_sysext_app = 0;
     for (int i = 0; i < ctx->snap.mnt_count; i++) {
         const hb_mnt_t *m = &ctx->snap.mnts[i];
         if (!m->is_ro) continue;
@@ -1666,7 +1687,19 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
             int sub_scanned = 0;
             char sub[280];
             snprintf(sub, sizeof(sub), "%s/%s", m->mp, k_subs[s]);
+            if (strcmp(sub, "/system_ext/app") == 0) walked_sysext_app = 1;
             hb_walk_ro_dir(ctx, m, sub, 0, 2, &sub_scanned, sub_limit);
+        }
+    }
+
+    /* Ensure /system_ext/app is audited once even on merged/SAR ROMs where /system_ext is not a separate mountpoint */
+    if (!walked_sysext_app) {
+        const hb_mnt_t *cov = hb_find_covering_mount(ctx->snap.mnts, ctx->snap.mnt_count, "/system_ext/app");
+        if (cov && cov->is_ro && !cov->is_oem_legit_ovl &&
+            (strcmp(cov->fs_type, "erofs") == 0 || strcmp(cov->fs_type, "ext4") == 0) &&
+            hb_is_ro_system_partition(cov->mp)) {
+            int sa_scanned = 0;
+            hb_walk_ro_dir(ctx, cov, "/system_ext/app", 0, 1, &sa_scanned, 64);
         }
     }
 

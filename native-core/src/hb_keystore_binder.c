@@ -153,12 +153,13 @@ typedef struct {
 
 static bool hb_parcel_str_alloc(void *data, int32_t len, char **out) {
     str_alloc_ctx_t *ctx = (str_alloc_ctx_t *)data;
+    if (!ctx) return false;
     if (len < 0) {
         ctx->buf[0] = '\0';
-        *out = NULL;
+        if (out) *out = NULL;
         return true;
     }
-    if ((size_t)len >= sizeof(ctx->buf)) return false;
+    if (!out || (size_t)len >= sizeof(ctx->buf)) return false;
     *out = ctx->buf;
     return true;
 }
@@ -444,13 +445,14 @@ typedef struct {
 
 static bool a9_str_alloc(void *data, int32_t len, char **out) {
     a9_sbuf_t *s = (a9_sbuf_t *)data;
+    if (!s) return false;
     if (len < 0) {
         s->buf[0] = '\0';
         s->len = 0;
-        *out = NULL;
+        if (out) *out = NULL;
         return true;
     }
-    if ((size_t)len >= sizeof(s->buf)) {
+    if (!out || (size_t)len >= sizeof(s->buf)) {
         return false;
     }
     s->len = len;

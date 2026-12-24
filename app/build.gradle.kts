@@ -21,8 +21,8 @@ android {
     applicationId = "com.scdetector.app"
     minSdk = 28
     targetSdk = 36
-    versionCode = 242
-    versionName = "2.4.2"
+    versionCode = 246
+    versionName = "2.4.6"
 
     ndk {
       abiFilters += listOf("arm64-v8a")
@@ -101,6 +101,7 @@ android {
 }
 
 dependencies {
+  implementation(project(":soter-core"))
   implementation(platform("androidx.compose:compose-bom:2026.09.00"))
   implementation("androidx.compose.ui:ui")
   implementation("androidx.compose.ui:ui-graphics")

@@ -252,6 +252,7 @@ typedef struct {
     int c3_dpath_leak_hits;
     int c3_erofs_acct_hits;   /* V1: I1 final d_off!=st_size, I2 +12 step/blk-head, I3 tail byte closure */
     int c3_dirent_enoent_hits;/* RO EROFS getdents64 entry returned -ENOENT on immediate statx(NOFOLLOW) */
+    int c3_soter_app_dir_anom;/* Directional flag: /system_ext/app or system app dirs hit V1/nlink/enoent hiding */
     char c3_first_ev[340];
 
     /* C5: Hidden mount / statx mnt_id / starburst / MOUNT_ROOT */

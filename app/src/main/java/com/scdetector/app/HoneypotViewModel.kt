@@ -214,10 +214,44 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         }
 
         val (attTel, attFindings) = attDeferred.await()
-        val soterFindings = soterDeferred.await()
+        val rawSoterFindings = soterDeferred.await()
         val artFindings = artDeferred.await()
         val hmaFindings = hmaDeferred.await()
         val batch2Findings = b2Deferred.await() + d1d2Deferred.await() + b15Deferred.await()
+
+        var c3SoterDirAnom = false
+        var c5SoterMountAnom = false
+        natObj?.optJSONArray("findings")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val f = arr.optJSONObject(i) ?: continue
+                when (f.optString("code")) {
+                    "C3" -> if (f.optJSONObject("rawEvidence")?.optBoolean("soterAppDirAnom", false) == true) {
+                        c3SoterDirAnom = true
+                    }
+                    "C5" -> if (f.optJSONObject("rawEvidence")?.optBoolean("soterMountAnom", false) == true) {
+                        c5SoterMountAnom = true
+                    }
+                }
+            }
+        }
+        val d2SoterScopeSplit = batch2Findings.any { f ->
+            if (f.code != "D2" || f.verdict != "DETECTED") false
+            else {
+                val rawD2 = f.rawEvidence?.let { runCatching { JSONObject(it) }.getOrNull() }
+                rawD2?.optBoolean("soterScopeSplit", false) == true ||
+                    f.evidence.contains("/system_ext/app", ignoreCase = true) ||
+                    f.evidence.contains("SoterService", ignoreCase = true)
+            }
+        }
+        val soterFindings = rawSoterFindings.map { f ->
+            if (f.code == "A11") {
+                SoterProtocolProbes.applyJointCorroboration(
+                    f, attTel, c3SoterDirAnom, c5SoterMountAnom, d2SoterScopeSplit,
+                )
+            } else {
+                f
+            }
+        }
 
         val unified = UnifiedHoneyBadgerReport.combine(
             nativeJson = nativeJson,

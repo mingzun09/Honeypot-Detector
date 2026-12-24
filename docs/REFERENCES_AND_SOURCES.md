@@ -60,7 +60,7 @@
 | :--- | :--- | :--- |
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 双模式（Patch / Generation）、`PURPOSE_ATTEST_KEY`、RKP / StrongBox 行为与 `ReAttest` |
 | **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` 代理转发架构、独立 `keymint` 进程、StrongBox 掩码、Soter 服务伪造与 PIF/本地 RKP 机制 |
-| **生物认证硬件密钥协议** | [Tencent/soter](https://github.com/Tencent/soter) | `ISoterService` AIDL 事务协议、RSASSA-PSS ASK/AuthKey/签名导出格式与硬件认证门控规范 |
+| **生物认证硬件密钥协议** | [Tencent/soter](https://github.com/Tencent/soter)（含离线集成 `:soter-core`，BSD-3-Clause，详见 [soter-core/LICENSE](../soter-core/LICENSE)）及 [xiaohuangbo/SoterFixer](https://github.com/xiaohuangbo/SoterFixer) | 官方 `SoterCore`（`CertSoterCore`/`BeforeTreble`/`Treble`）与 `ISoterService` AIDL 协议、RSASSA-PSS ASK/AuthKey/签名导出格式、硬件认证门控规范，以及 SOTER 服务重启/冻结降级行为边界分析 |
 | **远端 `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（及伴生 `aerath-stuff/fgetpriority`） | `system_server` 过滤边界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation 与 `find_user()` 优先级拦截 |
 | **内核 UID / 路径隐藏** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | 内核态 `getpriority` / `find_user`、`stat` / `openat` / `getdents64` 隐藏机制与 `cgroupfs` / ART Profile 跨平面边界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、自定义 Linker、匿名内存映射、`Atexit::scrubFingerprint()`、中性 `memfd` 标签与 `CleanNs` |

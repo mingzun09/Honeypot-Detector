@@ -873,6 +873,10 @@ object Batch2IsolatedRunner {
         }
 
         var roScopeDiffHits = 0
+        var soterScopeSplit = false
+        fun isSoterScopePath(p: String): Boolean =
+            p == "/system_ext/app" || p.contains("SoterService", ignoreCase = true)
+
         fun diffRoScopes(lblA: String, a: JSONObject?, lblB: String, b: JSONObject?) {
             if (a == null || b == null) return
             val da = a.optJSONArray("dirs")
@@ -887,6 +891,7 @@ object Batch2IsolatedRunner {
                     val p = oa.optString("p")
                     if (accA != accB) {
                         roScopeDiffHits++
+                        if (isSoterScopePath(p)) soterScopeSplit = true
                         d2Anoms += "KSM-T6 $lblA vs $lblB dir $p existence split (acc=$accA/$accB)"
                     } else if (accA == 1 && oa.optInt("trunc", 0) == 0 && ob.optInt("trunc", 0) == 0) {
                         val cntA = oa.optInt("cnt", 0)
@@ -895,6 +900,7 @@ object Batch2IsolatedRunner {
                         val hB = ob.optString("h")
                         if (cntA != cntB || hA != hB) {
                             roScopeDiffHits++
+                            if (isSoterScopePath(p)) soterScopeSplit = true
                             d2Anoms += "KSM-T6 $lblA vs $lblB dir $p view split (cnt=$cntA/$cntB h=$hA/$hB)"
                         }
                     }
@@ -912,6 +918,7 @@ object Batch2IsolatedRunner {
                     val p = oa.optString("p")
                     if (accA != accB) {
                         roScopeDiffHits++
+                        if (isSoterScopePath(p)) soterScopeSplit = true
                         d2Anoms += "KSM-T6 $lblA vs $lblB file $p existence split (acc=$accA/$accB)"
                     } else if (accA == 1) {
                         val szA = oa.optLong("sz", 0L)
@@ -924,6 +931,7 @@ object Batch2IsolatedRunner {
                         val chB = ob.optString("ch")
                         if (szA != szB || inoA != inoB || (cokA == 1 && cokB == 1 && chA != chB)) {
                             roScopeDiffHits++
+                            if (isSoterScopePath(p)) soterScopeSplit = true
                             d2Anoms += "KSM-T6 $lblA vs $lblB file $p split (sz=$szA/$szB ino=$inoA/$inoB ch=$chA/$chB)"
                         }
                     }
@@ -940,6 +948,7 @@ object Batch2IsolatedRunner {
             put("mainRoMountHash", mainRoMountHash)
             put("mainRoScope", mainRoScope)
             put("roScopeDiffHits", roScopeDiffHits)
+            put("soterScopeSplit", soterScopeSplit)
             put("appZygote", az)
             put("isolatedApp", iso)
         }.toString()
@@ -947,7 +956,8 @@ object Batch2IsolatedRunner {
         val d2Ev = "main(mi=$mainMountinfoLines,ro=$mainRoMountLines,hash=$mainRoMountHash) | " +
             "az(uid=${az.optInt("uid")},mi=${az.optInt("mountinfoLines")},ro=$azRoLines,hash=$azRoHash,dbg=$azDbg,erofs=$azErofsAnom,ren=$azRenameAnom,cg=${if (azCgAvail) "$azCgActiveOther/$azCgSplitHits(vis=$azCgPrioVisOther)" else "n/a(e=$azCgSelfErr)"}) | " +
             "iso(uid=${iso.optInt("uid")},mi=${iso.optInt("mountinfoLines")},ro=$isoRoLines,hash=$isoRoHash,dbg=$isoDbg,erofs=$isoErofsAnom,ren=$isoRenameAnom) | roScopeDiff=$roScopeDiffHits" +
-            if (azCgSelective && azCgSplitList.isNotEmpty()) " | cgSplit=[$azCgSplitList]" else ""
+            (if (azCgSelective && azCgSplitList.isNotEmpty()) " | cgSplit=[$azCgSplitList]" else "") +
+            (if (d2Anoms.isNotEmpty()) " | ${d2Anoms.joinToString("; ")}" else "")
 
         val d2Finding = when {
             d2Anoms.isNotEmpty() -> HoneyBadgerFinding(
