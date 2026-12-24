@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.3.1`)
+# 🍯 Honeypot Detector (`v2.4.0`)
 
 **面向 Android 13–18 無 Root 沙盒的確定性蜜罐探針與系統完整性研究框架**
 
@@ -11,7 +11,7 @@
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
 [![Sandbox](https://img.shields.io/badge/Sandbox-Non--Root%20%C2%B7%20Seccomp%3D2-0B57D0?style=flat-square)](#一整體架構與零污染流水線)
 [![UI](https://img.shields.io/badge/UI-Material%203%20Expressive%20%C2%B7%20EN%2FZH%20%C2%B7%20DayNight-D97706?style=flat-square)](#三用戶端體驗與結構化分析報告)
-[![Probes](https://img.shields.io/badge/Probes-49%20Honeypot%20Invariants-126B56?style=flat-square)](#二4-大技術域與-49-項探針全景矩陣)
+[![Probes](https://img.shields.io/badge/Probes-50%20Honeypot%20Invariants-126B56?style=flat-square)](#二4-大技術域與-50-項探針全景矩陣)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 [![Attribution](https://img.shields.io/badge/Generated%20by-Gemini%20Neon%20(Research%20Only)-8B5CF6?style=flat-square)](#重要免責與來源聲明)
 
@@ -27,27 +27,27 @@
 
 ## 專案亮點
 
-- **零特權沙盒邊界**：嚴格執行於一般 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、零特殊權限；全部 49 項探針全程離線零聯網，`INTERNET` 僅供設定頁手動拉取 `update.json` 且強制 HTTPS + GitHub 網域白名單），搭配 Android 12+ `dataExtractionRules` 防止哨兵跨機遷移，相容 Android 13–18、4KB / 16KB 頁大小與 ARMv8–v9（PAC/TBI/MTE/BTI）。
-- **49 項蜜罐不變量**：捨棄脆弱的套件名／路徑黑名單與高雜訊全域計時側信道，涵蓋 **TEE / KeyMint / RKP / CRL / OMK**、**Zygisk Next 1.5.x / LSPosed v2.2.x / Bionic / 訊號處理器 (`B12`) / HMA-OSS / Tosya (`B13`/`B14`)**、**VFS / EROFS / `O_PATH` fdinfo (`C7`) / Kasumi API 19 (`C8`/`C9`) / 元模組**，以及 **KernelSU 越獄模式（`late-load` / `selinux_hide` / `soft_reboot` / 全量 `prop_area`）** 4 大技術域，每項探針均輸出完整 `rawEvidence` JSON。
+- **零特權沙盒邊界**：嚴格執行於一般 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、零特殊權限；全部 50 項探針全程離線零聯網，`INTERNET` 僅供設定頁手動拉取 `update.json` 且強制 HTTPS + GitHub 網域白名單），搭配 Android 12+ `dataExtractionRules` 防止哨兵跨機遷移，相容 Android 13–18（含 Android 17 QPR3 `ADB_ENABLED` 脫敏）、4KB / 16KB 頁大小與 ARMv8–v9（PAC/TBI/MTE/BTI）。
+- **50 項中性化蜜罐不變量**：捨棄脆弱的套件名／路徑黑名單與高雜訊全域計時側信道，涵蓋 **硬體證明與金鑰鏈**、**執行時、行程空間與系統服務（含 `B15` 早期 `task_io_accounting` 三層通道自檢）**、**掛載拓撲與檔案系統**，以及 **內核底座與安全策略** 4 大技術域，全部 50 項探針標題與介面標識均採中性異常描述，每項均輸出完整 `rawEvidence` JSON。
 - **離線證書鏈深度校驗與 Keystore2 Binder 預言機**：內建 2016–2026 Google 官方硬體根（含 PQC CA1）與行程快取 **1,822 筆 Google 官方 CRL**、嚴格邊界 CBOR 解碼 RKP `ProvisioningInfo (OID .30)`、API 36+ `KeyStoreManager MODULE_HASH` DER `Modules` ↔ `/apex/apex-info-list.xml` 閉環、**6 態 `NATIVE_GREEN / SPOOFED_GREEN (eGreen) / FORCED_OR_SPLIT_ORANGE (fOrange)`** 判別，以及直連 `libbinder_ndk` 的 **`A9+`** 合成句柄、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與 RTT 歸一化延遲預言機。
-- **現代 Material 3 Expressive 用戶端**：導入 `HoneypotViewModel + StateFlow` 並發提速與旋轉狀態保留、蜜罐向量自適應圖示、精簡摺疊卡片展開零截斷取證表、自動跟隨系統中英雙語（49 項探針 + Android 13+ 單應用語言入口）、三檔深淺色與動態取色、設定頁手動 `update.json` 更新檢查（一鍵複製完整 SHA-256），以及背景執行緒經 `FileProvider` 匯出結構化 `.md` 分析報告。
+- **現代 Material 3 Expressive 用戶端**：導入 `HoneypotViewModel + StateFlow` 並發提速與旋轉狀態保留、蜜罐向量自適應圖示、精簡摺疊卡片展開零截斷取證表、自動跟隨系統中英雙語（50 項中性探針 + Android 13+ 單應用語言入口）、三檔深淺色與動態取色、設定頁手動 `update.json` 更新檢查（一鍵複製完整 SHA-256），以及背景執行緒經 `FileProvider` 匯出結構化 `.md` 分析報告。
 
 ---
 
 ## 一、整體架構與零污染流水線
 
-為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.3.1` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出 5 路獨立引擎大幅縮短總耗時：
+為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.0` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出 6 路獨立引擎大幅縮短總耗時：
 
 - **Phase 0（歸攏式零污染快照）**：全走 ARM64 raw `svc #0` 凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info`，消費 `B1`、`B3`、`B4`、`B10`、`B12`、`C6+`（含 Zygote 零髒頁↔磁碟 `pread64`）、`D3+`、`D6 (J6/J7)`，隨後 Phase 0b 執行 32MB 核心庫 `.text` 比對與全量 GOT/`GLOB_DAT` 審計（`B5+`）。
 - **Phase 1（歸攏式有界只讀 VFS 遍歷）**：單次 `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + 13 项高危熱點 + `statfs` + `O_PATH fdinfo/statfs` 消費 `C1+`、`C3+`、`C5`、`C7`、`C8`（Kasumi 穿透 `SPOOF` 目錄 `lseek`/`d_off`）。
 - **Phase 2（歸攏式 KeyMint 矩陣與 ART/PMS 審計）**：消費 `A1`、`A2`、`A3`、`A7`、`A8+`、`B7`、`B8+`、`B8A`。
 - **Phase 3（分段式中低副作用單點挑釁）**：`A4`、`B11`、`C2`（零 `malloc`）、`C4`、`C9`（Kasumi `inotify fdinfo`）、`B6`、`D2S`。
 - **Phase 4（分段式高副作用強隔離）**：KeyMint 串行 `A6 → A5 → A9+`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（Tosya `TSY-H1` ABBA 階躍）各自執行於獨立可拋棄 `fork()` 子行程。
-- **Phase 5（分段式跨行程隔離對照，非主執行緒 IPC）**：短命無 UI `:probe_b2`（`B2`）與 `AppZygote (u:r:app_zygote)` + `IsolatedProcess`（`B9`、`B13` Tosya `cgroup.events populated=1` 雙聯預言機、`D1`、`D2+` 三行程 RO 雜湊閉環）。
+- **Phase 5（分段式跨行程隔離對照，非主執行緒 IPC）**：短命無 UI `:probe_b2`（`B2`）、等長 46B 早期 `task_io_accounting`（`B15`：`IoN` vs `IoI` + `signal->ioac` + 純 `ioctl` 自檢）與 `AppZygote` + `IsolatedProcess`（`B9`、`B13`、`D1`、`D2+`）。
 
 ---
 
-## 二、4 大技術域與 49 項探針全景矩陣
+## 二、4 大技術域與 50 項探針全景矩陣
 
 > 完整逐項原理與內核原始碼依據請參閱：[docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。
 
@@ -63,13 +63,13 @@
 | **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` 雙向交叉、同分區 SPL、ROM 編譯時間因果律（`ro.build.date.utc` vs 證書補丁）、OMK 單空格屬性殘痕與持久哨兵金鑰 |
 | **A8 / A9** | `att_rkp_crl_egreen` / `att_omk_binder_oracle` | P2/P4 | **`A8+`** RKP CBOR、快取 1,822 筆 CRL、API 36+ DER `Modules` ↔ APEX 閉環與 6 態判別；**`A9+`** `OMK-1/2/4/5`、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與無 TA Binder RTT 基線歸一化 |
 
-### 域 B：Zygisk Next / LSPosed / Bionic / ART / HMA-OSS / Tosya（`B1–B14`，18 項探針）
+### 域 B：執行時、行程空間與系統服務（`B1–B15`，19 項探針）
 
 | 編號 | 探針 ID | 階段 | 核心不變量與蜜罐原理 |
 | :--- | :--- | :---: | :--- |
 | **B1–B5** | `zygisk_smaps` / `linker_lifo` / `atexit` / `anon_elf` / `elf_*` | P0/P5 | 核心 ELF `r-xp`／`RELRO` 零髒頁 + ZN-4 影子備份 VMA、`:probe_b2` LIFO、`atexit` 安全讀與重壓實代數、VMA↔Linker 閉環 + ZN-3/ZN-5 + LSP-A2、`B5+` 32MB `.text` + 256 庫 GOT/`GLOB_DAT` + `dladdr` 入口核驗 |
 | **B6–B8A** | `ksu_priority_inline` / `hma_*` / `zygisk_art_*` | P2/P3 | 無降權 `setpriority(-20)` + 錨點 UID 喚醒、`nativeGetSystemProperty` `Settings↔adbd` + `PACKAGE_SOURCE_STORE=2`、`B8+` 跨服務可見性、`B8A` OEM `PackageManager` 父類鏈 + `sPackageManager` + LSP-A1 `Resources()` 建構子突變 |
-| **B9–B14** | `zn_lsp_sepolicy_oracle` / `cfi_shadow` / `lsp_dex2oat_oracle` / `zygisk_sigaction` / `tosya_kernel_hiding` / `tosya_find_user_step` | P0/3–5 | `AppZygote` `unshare_lock_file`/`lsposed_file`/CTS `neverallow`、`CFI Shadow` 零殘影（2048 DSO）、`@lsp_dex2oat` 抽象 Socket、`B12` 訊號處理器歸屬、**`B13` Tosya 確定性雙聯（`cgroup.events populated=1` 根除卸載殘留誤報 + `prioVisibleOther > 0` 隔離 `fgetpriority`）**，以及新增 **`B14`（`TSY-H1` 零 `malloc` `fork()` 4 對 ABBA 捕捉 Tosya `<10000` 正向階躍，與 `B6` `fgetpriority` 徹底解耦）** |
+| **B9–B15** | `sepolicy_neverallow_audit` / `cfi_shadow_integrity` / `dex2oat_socket_audit` / `sigaction_ownership` / `isolated_profile_cgroup` / `prio_threshold_step` / `early_io_accounting` | P0/3–5 | `AppZygote` 策略與 CTS `neverallow`、`CFI Shadow` 零殘影、`@lsp_dex2oat`、`B12` 訊號處理器歸屬、`B13` `cgroup.events populated=1` 雙聯、`B14` 零 `malloc` 4 對 ABBA 跨閾值階躍，以及新增 **`B15` 早期 `task_io_accounting` 三層自檢（`prctl` 臨時解鎖 + 等長 `46/46` 雙向短寫密度 `avgW<=28 B/w` + `signal->ioac` 幽靈執行緒 + 純 `ioctl` 零增量）** |
 
 ### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`，19 項探針）
 
@@ -83,7 +83,7 @@
 
 ## 三、用戶端體驗與結構化分析報告
 
-- `HoneypotViewModel + StateFlow` 託管旋轉不遺失狀態；預設精簡摺疊卡片，展開無截斷呈現完整 `rawEvidence` 欄位表；支援跟隨系統中英雙語（49 項探針 + Android 13+ 單應用語言設定）、三檔深淺色 + Material You 動態取色、HTTPS 白名單手動檢查 [update.json](update.json)，以及背景執行緒經 `FileProvider` 一鍵匯出 `.md` 報告。
+- `HoneypotViewModel + StateFlow` 託管旋轉不遺失狀態；預設精簡摺疊卡片，展開無截斷呈現完整 `rawEvidence` 欄位表；支援跟隨系統中英雙語（50 項中性探針 + Android 13+ 單應用語言設定）、三檔深淺色 + Material You 動態取色、HTTPS 白名單手動檢查 [update.json](update.json)，以及背景執行緒經 `FileProvider` 一鍵匯出 `.md` 報告。
 
 ---
 

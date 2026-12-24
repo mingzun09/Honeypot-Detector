@@ -51,9 +51,9 @@ object MarkdownReportFormatter {
         d.title
     } else {
         when (d.key) {
-            "attestation" -> "硬件证明 / TEE (TS · Teesim · OMK)"
-            "zygisk" -> "Zygisk / ART (ReZygisk · LSPosed · HMA)"
-            "ksu" -> "KSU / 内核 VFS (SukiSU · NoMount)"
+            "attestation" -> "硬件证明与密钥链"
+            "zygisk" -> "运行时与进程空间"
+            "ksu" -> "挂载拓扑与内核边界"
             else -> d.title
         }
     }
@@ -202,8 +202,9 @@ object MarkdownReportFormatter {
             anomalies.forEachIndexed { idx, f ->
                 val title = ProbeLocalizer.title(f, isZh)
                 val summary = ProbeLocalizer.summary(f, isZh)
+                val dispId = ProbeLocalizer.displayId(f)
                 val codeTag = if (f.code.isNotEmpty()) "[${f.code}] " else ""
-                sb.appendLine("### 4.${idx + 1} $codeTag$title (`${f.id}`)")
+                sb.appendLine("### 4.${idx + 1} $codeTag$title (`$dispId`)")
                 sb.appendLine()
                 sb.appendLine("- **Verdict**: ${verdictIcon(f.verdict)} | **Tier**: `T${f.tier}` | **Score**: `+${f.score}` | **Domain**: `${f.domain}` | **Phase**: `P${f.phase}` (`${f.isolation}`) | **Time**: `${formatUs(f.durationUs)}`")
                 sb.appendLine("- **${if (isZh) "结论摘要" else "Summary"}**: $summary")
@@ -224,7 +225,8 @@ object MarkdownReportFormatter {
         sb.appendLine("| :---: | :---: | :--- | :---: | :---: | :--- | :---: | :---: | :--- |")
         report.findings.forEachIndexed { idx, f ->
             val title = ProbeLocalizer.title(f, isZh)
-            sb.appendLine("| ${idx + 1} | `${f.code.ifEmpty { "-" }}` | `${f.id}` | `P${f.phase}` | `T${f.tier}` | ${verdictIcon(f.verdict)} | `+${f.score}` | `${formatUs(f.durationUs)}` | ${mdCell(title)} |")
+            val dispId = ProbeLocalizer.displayId(f)
+            sb.appendLine("| ${idx + 1} | `${f.code.ifEmpty { "-" }}` | `$dispId` | `P${f.phase}` | `T${f.tier}` | ${verdictIcon(f.verdict)} | `+${f.score}` | `${formatUs(f.durationUs)}` | ${mdCell(title)} |")
         }
         sb.appendLine()
 
@@ -233,11 +235,11 @@ object MarkdownReportFormatter {
         sb.appendLine()
 
         val groups = listOf(
-            (if (isZh) "6.1 域 A：TEE / KeyMint / Keystore2 证书链" else "6.1 Domain A: TEE / KeyMint / Keystore2 Attestation") to
+            (if (isZh) "6.1 域 A：硬件证明与密钥链" else "6.1 Domain A: Hardware Attestation & Keystore") to
                 report.findings.filter { it.domain == "attestation" },
-            (if (isZh) "6.2 域 B：Zygisk / Bionic / ART / HMA-OSS" else "6.2 Domain B: Zygisk / Bionic / ART / HMA-OSS") to
+            (if (isZh) "6.2 域 B：运行时、进程空间与系统服务" else "6.2 Domain B: Runtime, Process Memory & System Services") to
                 report.findings.filter { it.domain.startsWith("zygisk_") },
-            (if (isZh) "6.3 域 C/D：KSU / VFS 元模块 / 内核与 SELinux" else "6.3 Domain C/D: KSU / VFS Meta-Modules / Kernel & SELinux") to
+            (if (isZh) "6.3 域 C/D：挂载拓扑、文件系统与内核边界" else "6.3 Domain C/D: Mounts, VFS & Kernel Base") to
                 report.findings.filter { it.domain.startsWith("ksu_") },
         )
 
@@ -248,9 +250,10 @@ object MarkdownReportFormatter {
             items.forEach { f ->
                 val title = ProbeLocalizer.title(f, isZh)
                 val summary = ProbeLocalizer.summary(f, isZh)
+                val dispId = ProbeLocalizer.displayId(f)
                 val codeTag = if (f.code.isNotEmpty()) "[${f.code}] " else ""
                 sb.appendLine("<details>")
-                sb.appendLine("<summary><strong>${mdHtml(codeTag + title)}</strong> (<code>${mdHtml(f.id)}</code> · ${verdictIcon(f.verdict)} · T${f.tier} · +${f.score} · P${f.phase}/${mdHtml(f.isolation)} · ${formatUs(f.durationUs)})</summary>")
+                sb.appendLine("<summary><strong>${mdHtml(codeTag + title)}</strong> (<code>${mdHtml(dispId)}</code> · ${verdictIcon(f.verdict)} · T${f.tier} · +${f.score} · P${f.phase}/${mdHtml(f.isolation)} · ${formatUs(f.durationUs)})</summary>")
                 sb.appendLine()
                 sb.appendLine("- **${if (isZh) "结论摘要" else "Summary"}**: $summary")
                 sb.appendLine()

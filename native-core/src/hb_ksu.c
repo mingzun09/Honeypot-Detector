@@ -35,6 +35,9 @@
 #ifndef AT_SYMLINK_NOFOLLOW
 #define AT_SYMLINK_NOFOLLOW 0x100
 #endif
+#ifndef IN_DONT_FOLLOW
+#define IN_DONT_FOLLOW 0x02000000
+#endif
 
 /* ============================================================================
  * [C1] EROFS statx() Driver Metadata Fingerprint (Immune to touch + chcon)
@@ -63,18 +66,18 @@ void hb_probe_c1_erofs_statx(hb_ctx_t *ctx) {
     if (hits > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "EROFS/Kasumi VFS break: mask=%d no_immut=%d btime=%d ctime=%d ksm_ino=%d vdir_xa=%d (%d EROFS)",
+                 "RO partition metadata break: mask=%d no_immut=%d btime=%d ctime=%d synth_ino=%d vdir_xa=%d (%d EROFS)",
                  w->c1_attr_mask_hits, w->c1_no_immutable_hits, w->c1_btime_hits,
                  w->c1_ctime_live_hits, w->c1_kasumi_ino_hits, w->c1_vdir_xattr_hits, w->erofs_files);
         hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
-                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          "只读分区元数据属性与合成节点异常",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, w->c1_first_ev, raw[0] ? raw : NULL);
     } else if (w->erofs_files == 0) {
         hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
-                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          "只读分区元数据属性与合成节点异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
-                          "No pure EROFS RO files scanned (device uses EXT4; 0 Kasumi 0xC0000000 inodes)",
+                          "No pure EROFS RO files scanned (device uses EXT4; 0 synthetic 0xC0000000 inodes)",
                           "EROFS-only rules skipped to guarantee 0 FP on EXT4 partitions",
                           raw[0] ? raw : NULL);
     } else {
@@ -83,7 +86,7 @@ void hb_probe_c1_erofs_statx(hb_ctx_t *ctx) {
                  "All %d pure EROFS files preserve 0x14 fs-attr-mask, IMMUTABLE, !BTIME & physical nid bounds",
                  w->erofs_files);
         hb_add_finding_ex(rep, "C1", "ksu_erofs_statx", "ksu_vfs",
-                          "只读 EROFS statx 驱动层元数据指纹 (NoMount/Kasumi)",
+                          "只读分区元数据属性与合成节点异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "verified (stx_attributes_mask & 0x100874)==0x14 + IMMUTABLE + !BTIME + ino<0xC0000000",
                           raw[0] ? raw : NULL);
@@ -119,7 +122,7 @@ void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx) {
                  w->c3_cursor_sig_hits, w->c3_doff_oob_hits, w->c3_lex_order_hits,
                  w->c3_nlink_mismatch_hits, w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits);
         hb_add_finding_ex(rep, "C3", "ksu_erofs_dirent", "ksu_vfs",
-                          "EROFS getdents64 物理格式与 O_PATH 真实路径审计",
+                          "只读目录物理布局与真实路径异常",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, w->c3_first_ev, raw[0] ? raw : NULL);
     } else {
@@ -128,7 +131,7 @@ void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx) {
                  "EROFS dirent invariants & O_PATH d_path intact across %d dirs / %d files",
                  w->total_dirs, w->total_files);
         hb_add_finding_ex(rep, "C3", "ksu_erofs_dirent", "ksu_vfs",
-                          "EROFS getdents64 物理格式与 O_PATH 真实路径审计",
+                          "只读目录物理布局与真实路径异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "d_off bounds, ASCII lex order, st_nlink==2+subdirs, d_ino==stx_ino & d_path OK",
                           raw[0] ? raw : NULL);
@@ -266,7 +269,7 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
                  snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_errno,
                  orphans, dlkm_tampered, ro_polluted, statx_hidden, w->c5_late_mount_inv_hits);
         hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
-                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          "挂载拓扑、挂载间隙与叠加挂载异常",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev[0] ? ev : "mount matrix contradiction", raw[0] ? raw : NULL);
     } else if (holes > 0) {
@@ -275,7 +278,7 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
                  "RO mount_id gaps detected (holes=%d, %d mounts, %d OEM overlays whitelisted)",
                  holes, snap->mnt_count, oem_legit_overlays);
         hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
-                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          "挂载拓扑、挂载间隙与叠加挂载异常",
                           2, 20, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           sum, "non-contiguous RO partition mnt_id sequence", raw[0] ? raw : NULL);
     } else {
@@ -284,7 +287,7 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
                  "Mount matrix & statx MNT_ID intact (%d mounts, %d OEM RO overlays, 64b_uniq=%s)",
                  snap->mnt_count, oem_legit_overlays, w->c5_statx_unique_supported ? "on" : "off");
         hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
-                          "挂载矩阵 / STATX_MNT_ID_UNIQUE / OEM Overlay 语义审计",
+                          "挂载拓扑、挂载间隙与叠加挂载异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "views consistent, 0 ghost/starburst mnt_ids, 0 non-OEM overlays",
                           raw[0] ? raw : NULL);
@@ -463,7 +466,7 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
                  "Persistent global residue: nonstd_debugfs=%d proc/sys_tmpfs=%d maps_ghost=%d vma_split=%d",
                  nonstd_debugfs, proc_sys_tmpfs, maps_ghost_dev, vma_content_split);
         hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
-                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          "全局异常挂载残留与预加载页内容异常",
                           1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (clean_ns_anomaly > 0 || extra_ext4_loops > 0) {
@@ -472,7 +475,7 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
                  "Global namespace/loop heuristic: clean_ns=%d unmounted_ext4_loops=%d",
                  clean_ns_anomaly, extra_ext4_loops);
         hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
-                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          "全局异常挂载残留与预加载页内容异常",
                           2, 20, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           sum, ev[0] ? ev : "unlisted /sys/fs/ext4/loop* node(s)",
                           raw[0] ? raw : NULL);
@@ -482,7 +485,7 @@ void hb_probe_c6_global_residue(hb_ctx_t *ctx) {
                  "No debugfs, /proc|/sys tmpfs masks, maps ghost, or Zygote zero-dirty VMA splits (%d VMAs verified)",
                  vma_content_checked);
         hb_add_finding_ex(rep, "C6", "ksu_global_residue", "ksu_vfs",
-                          "免疫 umount 全局残痕 (debugfs / tmpfs 遮蔽 / Zygote maps)",
+                          "全局异常挂载残留与预加载页内容异常",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           sum, "root propagation, ext4 loops & Zygote zero-dirty page-0 pread64 intact",
                           raw[0] ? raw : NULL);
@@ -510,7 +513,7 @@ void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (w->c7_files_checked == 0) {
         hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
-                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          "句柄挂载标识与文件系统元数据一致性",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "No /proc/self/fdinfo entries readable for RO O_PATH samples",
                           "gracefully skipped (fdinfo unavailable or 0 RO files scanned)",
@@ -522,7 +525,7 @@ void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx) {
                  w->c7_mntid_mismatch_hits, w->c7_ino_mismatch_hits,
                  w->c7_fsid_mismatch_hits, w->c7_files_checked);
         hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
-                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          "句柄挂载标识与文件系统元数据一致性",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, w->c7_first_ev, raw[0] ? raw : NULL);
     } else {
@@ -531,7 +534,7 @@ void hb_probe_c7_fdinfo_oracle(hb_ctx_t *ctx) {
                  "All %d RO O_PATH fdinfo mnt_id/ino & fstatfs f_fsid match statx & mountinfo",
                  w->c7_files_checked);
         hb_add_finding_ex(rep, "C7", "ksu_fdinfo_oracle", "ksu_vfs",
-                          "O_PATH fdinfo mnt_id/ino 与 fstatfs 三方预言机",
+                          "句柄挂载标识与文件系统元数据一致性",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "verified /proc/self/fdinfo mnt_id & ino == statx == fstatfs(O_PATH)",
                           raw[0] ? raw : NULL);
@@ -596,7 +599,7 @@ void hb_probe_c8_kasumi_dir_lseek(hb_ctx_t *ctx) {
             a1_seek_end_hits++;
             if (ev[0] == '\0') {
                 snprintf(ev, sizeof(ev),
-                         "%s: lseek(0,SEEK_END) non-idempotent %ld->%ld->%ld (Kasumi dir_view cookie!)",
+                         "%s: lseek(0,SEEK_END) non-idempotent %ld->%ld->%ld (virtual dir cookie drift)",
                          dir, r1, r2, r3);
             }
         }
@@ -659,17 +662,17 @@ void hb_probe_c8_kasumi_dir_lseek(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (dirs_checked == 0) {
         hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
-                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          "只读目录定位幂等性与游标序列异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "No readable RO system directories available for C8",
                           "skipped cleanly", raw[0] ? raw : NULL);
     } else if (hits > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "Kasumi dir_view shadow_fop detected (SPOOF-piercing!): seek_end=%d seek12=%d linear_doff=%d (%d dirs)",
+                 "RO directory seek/cursor anomaly: seek_end=%d seek12=%d linear_doff=%d (%d dirs)",
                  a1_seek_end_hits, a2_seek12_einval_hits, a3_linear_doff_hits, dirs_checked);
         hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
-                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          "只读目录定位幂等性与游标序列异常",
                           1, 70, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
@@ -678,7 +681,7 @@ void hb_probe_c8_kasumi_dir_lseek(hb_ctx_t *ctx) {
                  "All %d RO parent dirs preserve POSIX SEEK_END idempotency, lseek(12) & native d_off",
                  dirs_checked);
         hb_add_finding_ex(rep, "C8", "kasumi_dir_lseek", "ksu_vfs",
-                          "Kasumi 穿透 SPOOF 目录 lseek/d_off 三联预言机",
+                          "只读目录定位幂等性与游标序列异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "0 SEEK_END cookie drifts, 0 lseek(12)==-EINVAL, 0 linear +1 d_off sequences",
                           raw[0] ? raw : NULL);
@@ -708,7 +711,8 @@ static int probe_single_inotify_fdinfo(
         *out_wd_err = (int)(-ifd);
         return -1;
     }
-    long wd = hb_raw_syscall6(__NR_inotify_add_watch, ifd, (long)(uintptr_t)path, IN_ATTRIB, 0, 0, 0);
+    long wd = hb_raw_syscall6(__NR_inotify_add_watch, ifd, (long)(uintptr_t)path,
+                              IN_ATTRIB | IN_DONT_FOLLOW, 0, 0, 0);
     if (wd < 0) {
         *out_wd_err = (int)(-wd);
         hb_raw_syscall6(__NR_close, ifd, 0, 0, 0, 0, 0);
@@ -767,6 +771,7 @@ void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx) {
         if (cov && (cov->is_oem_legit_ovl || strstr(cov->fs_type, "overlay") != NULL)) continue;
         hb_statx_t stx;
         if (hb_raw_statx(AT_FDCWD, k_anchors[i], AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &stx) != 0) continue;
+        if (S_ISLNK(stx.stx_mode)) continue;
         uint32_t exp_sdev = (stx.stx_dev_major << 20) | stx.stx_dev_minor;
         int seen = 0;
         for (int b = 0; b < base_cnt; b++) if (base_sdev[b] == exp_sdev) { seen = 1; break; }
@@ -817,8 +822,27 @@ void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx) {
         hb_statx_t stx;
         struct statfs sfs;
         if (hb_raw_statx(AT_FDCWD, p, AT_SYMLINK_NOFOLLOW, HB_STATX_BASIC_STATS, &stx) != 0) continue;
+        if (S_ISLNK(stx.stx_mode)) continue;
         if (statfs(p, &sfs) != 0) continue;
         if ((unsigned long)sfs.f_type != EROFS_SUPER_MAGIC_V1 && (unsigned long)sfs.f_type != EXT4_SUPER_MAGIC) continue;
+        /* Also resolve canonical path via O_PATH so parent symlinks (e.g. /odm -> /vendor/odm)
+         * pointing onto a legitimate OEM read-only overlay are properly excluded. */
+        long pfd_chk = hb_raw_syscall6(__NR_openat, AT_FDCWD, (long)(uintptr_t)p,
+                                       O_PATH | O_NOFOLLOW | O_CLOEXEC, 0, 0, 0);
+        if (pfd_chk >= 0) {
+            char fdp[64], realp[256];
+            snprintf(fdp, sizeof(fdp), "/proc/self/fd/%ld", pfd_chk);
+            long rlen = hb_raw_syscall6(__NR_readlinkat, AT_FDCWD, (long)(uintptr_t)fdp,
+                                        (long)(uintptr_t)realp, sizeof(realp) - 1, 0, 0);
+            hb_raw_syscall6(__NR_close, pfd_chk, 0, 0, 0, 0, 0);
+            if (rlen > 0) {
+                realp[rlen] = '\0';
+                const hb_mnt_t *cov_real = hb_find_covering_mount(snap->mnts, snap->mnt_count, realp);
+                if (cov_real && (cov_real->is_oem_legit_ovl || strstr(cov_real->fs_type, "overlay") != NULL)) {
+                    continue;
+                }
+            }
+        }
 
         uint32_t exp_sdev = (stx.stx_dev_major << 20) | stx.stx_dev_minor;
         int sdev_has_fh_base = -1;
@@ -886,17 +910,17 @@ void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (watched == 0 && eopnotsupp_hits == 0) {
         hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
-                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          "文件事件监控底层设备号与句柄异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "inotify_add_watch / fdinfo unavailable on RO partitions in this sandbox",
                           "0 RO targets watched (gracefully skipped)", raw[0] ? raw : NULL);
     } else if (hits > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "inotify fdinfo anomaly: sdev_ino=%d no_fhandle=%d ksm_ino=%d eopnotsupp=%d (%d watched)",
+                 "inotify fdinfo anomaly: sdev_ino=%d no_fhandle=%d synth_ino=%d eopnotsupp=%d (%d watched)",
                  sdev_ino_split, fhandle_missing, ksm_ino_hits, eopnotsupp_hits, watched);
         hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
-                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          "文件事件监控底层设备号与句柄异常",
                           1, 65, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
@@ -905,7 +929,7 @@ void hb_probe_c9_kasumi_inotify_fdinfo(hb_ctx_t *ctx) {
                  "All %d RO inotify watches match statx sdev/ino & preserve exportfs fhandle-bytes (%d sbs)",
                  watched, base_cnt);
         hb_add_finding_ex(rep, "C9", "kasumi_inotify_fdinfo", "ksu_vfs",
-                          "inotify fdinfo 后端 sdev/ino 与 fhandle 缺失预言机 (Kasumi)",
+                          "文件事件监控底层设备号与句柄异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "verified inotify fdinfo sdev==MKDEV(maj,min), ino==stx_ino & fhandle-bytes intact",
                           raw[0] ? raw : NULL);
@@ -933,7 +957,7 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
 
     if (w->c2_cand_count == 0) {
         hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
-                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          "隔离子进程只读映射与写权限异常",
                           1, 0, 3, HB_ISO_FORK, hb_monotonic_us() - t0,
                           HB_VERDICT_UNAVAILABLE, "No RO candidate files collected for C2",
                           "Phase 1 produced 0 readable RO samples", NULL);
@@ -1122,7 +1146,7 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                  shm->w_ok_eacces, shm->mmap_dev_ino_split, shm->mmap_mincore_hole,
                  shm->fstatfs_mismatch, shm->xattr_mismatch);
         hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
-                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          "隔离子进程只读映射与写权限异常",
                           1, 65, 3, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
                           sum, shm->first_ev, raw[0] ? raw : NULL);
     } else {
@@ -1131,7 +1155,7 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
                  "%d RO samples verified in isolated fork() child (W_OK=-EROFS, mmap/maps/xattr intact)",
                  shm->checked);
         hb_add_finding_ex(rep, "C2", "ksu_vfs_mmap_w_ok", "ksu_vfs",
-                          "隔离子进程 mmap 四维互证与 faccessat(W_OK) 预言机",
+                          "隔离子进程只读映射与写权限异常",
                           1, 0, 3, HB_ISO_FORK, dur, HB_VERDICT_CLEAN, sum,
                           "zero parent maps pollution; all samples matched EROFS/statx invariants",
                           raw[0] ? raw : NULL);
@@ -1225,21 +1249,21 @@ void hb_probe_c4_renameat2_tmpfs(hb_ctx_t *ctx) {
                  "vfsmount/tmpfs boundary break: EXDEV=%d writable=%d tmpfs_skel=%d (%d dir pairs)",
                  exdev_hits, writable_hits, skel_hits, pairs_tested);
         hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
-                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          "跨挂载点重命名边界与临时骨架目录异常",
                           1, 65, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (ext_storage_tmpfs > 0) {
         hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
-                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          "跨挂载点重命名边界与临时骨架目录异常",
                           2, 25, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
-                          "External Android/{data,obb} tmpfs isolation detected (HMA Vold/Propless)",
+                          "External Android/{data,obb} tmpfs isolation detected",
                           ev, raw[0] ? raw : NULL);
     } else {
         char sum[220];
         snprintf(sum, sizeof(sum),
                  "All %d RO parent->child pairs returned -EROFS; 0 tmpfs skeletons", pairs_tested);
         hb_add_finding_ex(rep, "C4", "ksu_renameat2_tmpfs", "ksu_vfs",
-                          "renameat2 跨挂载点预言机与 tmpfs 骨架审计",
+                          "跨挂载点重命名边界与临时骨架目录异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "renameat2(276) verified single vfsmount per RO partition",
                           raw[0] ? raw : NULL);
@@ -1315,7 +1339,7 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (mand_hidden > 0 || gp_sp_mis > 0) {
         hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
-                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          "用户进程优先级系统调用双向一致性",
                           1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           "getpriority/setpriority(-20) find_user ABI contradiction detected",
                           pev, raw[0] ? raw : NULL);
@@ -1324,7 +1348,7 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
                  "getpriority(PRIO_USER) sees %d system UIDs [1000..2000] yet ONLY %d app UID (self=%ld) in [%ld..%ld]",
                  sys_vis, app_vis, my_uid, app_base, app_base + 999L);
         hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
-                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          "用户进程优先级系统调用双向一致性",
                           1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           "TIF_SECCOMP-gated find_user() inline hook stripped all sibling app UIDs",
                           pev, raw[0] ? raw : NULL);
@@ -1332,7 +1356,7 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
         snprintf(pev, sizeof(pev), "userId=%ld sys_visible=%d app_visible=%d mismatch=0 (nice=-20 safe)",
                  my_user_id, sys_vis, app_vis);
         hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
-                          "find_user 内联 Hook 与 getpriority 双向检测 (fgetpriority)",
+                          "用户进程优先级系统调用双向一致性",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           "Priority syscalls consistent across system & app UIDs",
                           pev, raw[0] ? raw : NULL);
@@ -1434,26 +1458,26 @@ void hb_probe_d2s_selinux_active(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (mac_bypass_cnt > 0 || permissive_val) {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
-                          "SELinux 强制态与 status 分裂脑审计",
+                          "安全强制模式与策略接口访问异常",
                           1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           "SELinux Permissive / MAC bypass detected (untrusted_app opened selinuxfs!)",
                           sev, raw[0] ? raw : NULL);
     } else if (rd_ok && mm_ok &&
                (rs.sequence != ms.sequence || rs.policyload != ms.policyload || rs.enforcing != ms.enforcing)) {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
-                          "SELinux 强制态与 status 分裂脑审计",
+                          "安全强制模式与策略接口访问异常",
                           1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           "selinux_hide split-brain: status read() != mmap()",
                           sev, raw[0] ? raw : NULL);
     } else if ((rd_ok && rs.policyload > 2) || (mm_ok && ms.policyload > 2)) {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
-                          "SELinux 强制态与 status 分裂脑审计",
+                          "安全强制模式与策略接口访问异常",
                           2, 30, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           "Runtime SELinux policy reloads > 2 detected",
                           sev, raw[0] ? raw : NULL);
     } else {
         hb_add_finding_ex(rep, "D2S", "ksu_selinux", "ksu_abi",
-                          "SELinux 强制态与 status 分裂脑审计",
+                          "安全强制模式与策略接口访问异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           "SELinux Enforcing MAC verified (all world-readable selinuxfs nodes denied EACCES)",
                           sev, raw[0] ? raw : NULL);
@@ -1876,7 +1900,7 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
                  "Property integrity break: ctx_diff=%d ro_sec_mod=%d adb_root=%d boot_sel=%d del_leaf=%d (%d ro.*)",
                  diff_hits, rsc.ro_sec_modified, adb_root_hit, boot_selinux_perm, pa_empty_leaves, rsc.ro_total);
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
-                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          "系统属性共享内存域与只读属性篡改",
                           1, 60, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (pa_order_anom > 0) {
@@ -1885,7 +1909,7 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
                  "Property bump-allocator order anomaly: order_anom=%d across %d prop_areas",
                  pa_order_anom, pa_areas);
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
-                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          "系统属性共享内存域与只读属性篡改",
                           2, 30, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
@@ -1894,7 +1918,7 @@ void hb_probe_d3_prop_integrity(hb_ctx_t *ctx) {
                  "Property trie, %d prop_areas & security ro.* serials intact (0 ctx_diff, 0 resetprop)",
                  pa_areas);
         hb_add_finding_ex(rep, "D3", "ksu_prop_integrity", "ksu_abi",
-                          "属性共享内存域差集 / ro.* serial 篡改 / adb_root 审计",
+                          "系统属性共享内存域与只读属性篡改",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "property_info matches disk *_property_contexts & all security ro.* serial_upd==0",
                           raw[0] ? raw : NULL);
@@ -2135,12 +2159,12 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
                  "Kernel/CPU anchor break: auxv=%d vdso=%d uname_pv=%d cpu_spoof=%d",
                  auxv_mismatch, vdso_mismatch, uname_pv_mismatch, cpu_spoof_mismatch);
         hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
-                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          "进程入口锚点、内核版本与芯片标识一致",
                           1, 60, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (dirty_sig) {
         hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
-                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          "进程入口锚点、内核版本与芯片标识一致",
                           2, 30, 4, HB_ISO_FORK, dur, HB_VERDICT_SUSPICIOUS,
                           "Custom root/dirty keyword in uname release", rep->uname_release,
                           raw[0] ? raw : NULL);
@@ -2150,7 +2174,7 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
                  "AT_ENTRY, [vdso] (%u.%u.%u) & MIDR_EL1 (0x%x/0x%x) all consistent",
                  (vdso_ver >> 16) & 0xffU, (vdso_ver >> 8) & 0xffU, vdso_ver & 0xffU, hw_impl, hw_part);
         hb_add_finding_ex(rep, "D4", "ksu_kernel_anchor", "ksu_abi",
-                          "auxv AT_ENTRY / [vdso] 版本锚点 / MIDR_EL1 交叉审计",
+                          "进程入口锚点、内核版本与芯片标识一致",
                           1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN, sum,
                           rep->uname_release, raw[0] ? raw : NULL);
     }
@@ -2235,18 +2259,18 @@ void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
         char sum[200];
         snprintf(sum, sizeof(sum), "%d Linux syscall ABI precedence / bait violation(s)", anomalies);
         hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
-                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          "内核系统调用 ABI 优先级与哨兵页校验",
                           1, 60, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (fork_errs >= 5) {
         hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
-                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          "内核系统调用 ABI 优先级与哨兵页校验",
                           1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
                           "Disposable fork() unavailable during syscall ABI oracle",
                           "degraded cleanly without false positive", raw[0] ? raw : NULL);
     } else {
         hb_add_finding_ex(rep, "D1A", "ksu_abi_oracle", "ksu_abi",
-                          "内核 ABI 哨兵页与 execveat 优先级预言机",
+                          "内核系统调用 ABI 优先级与哨兵页校验",
                           1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
                           "All 7 syscall ABI precedence checks (incl. execveat) match clean Linux",
                           "faccessat/newfstatat/statx/prctl/reboot/execveat/su-bait OK",
@@ -2418,17 +2442,17 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (shm->sigsys) {
         hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
-                          "APatch __NR_truncate(45) 双模预言机",
+                          "负长度截断系统调用边界行为异常",
                           1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
                           "__NR_truncate blocked by Seccomp (SIGSYS) in isolated child",
                           "gracefully degraded; parent unaffected", raw[0] ? raw : NULL);
     } else if (shm->lazy_fault_hits > 0 || shm->cold_runs_hit == 3) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "APatch/KernelPatch __NR_truncate(45) supercall detected (lazy=%d cold_3of3=%d)",
+                 "Negative-length __NR_truncate(45) supercall boundary anomaly (lazy=%d cold_3of3=%d)",
                  shm->lazy_fault_hits, shm->cold_runs_hit);
         hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
-                          "APatch __NR_truncate(45) 双模预言机",
+                          "负长度截断系统调用边界行为异常",
                           1, 65, 4, HB_ISO_FORK, dur, HB_VERDICT_DETECTED,
                           sum, shm->ev, raw[0] ? raw : NULL);
     } else {
@@ -2439,7 +2463,7 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
                  shm->r3_med[0], shm->r3_med[1], shm->r3_med[2],
                  shm->delta_ns[0], shm->delta_ns[1], shm->delta_ns[2], shm->big_cpu);
         hb_add_finding_ex(rep, "D5", "ksu_apatch_truncate", "ksu_abi",
-                          "APatch __NR_truncate(45) 双模预言机",
+                          "负长度截断系统调用边界行为异常",
                           1, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
                           "__NR_truncate(45) short-circuits cleanly on length < 0",
                           cev, raw[0] ? raw : NULL);
@@ -2628,15 +2652,15 @@ void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
         char sum[220];
         if (j7_hard || j7_soft) {
             snprintf(sum, sizeof(sum),
-                "KSU Jailbreak Mode confirmed (J6+J7): enforce.mtime +%llds after policy & emulated-soft-reboot (zygote=%u, sf=%u, bc=%u)",
+                "Policy timestamp cliff + soft-reboot generation anomaly: enforce.mtime +%llds after policy (zygote=%u, sf=%u, bc=%u)",
                 (long long)delta_vs_policy, zyg_cnt, sf_cnt, bc_cnt);
         } else {
             snprintf(sum, sizeof(sum),
-                "KSU late-load detected (J6): /sys/fs/selinux/enforce modified +%llds after SEPolicy load (+%llds after boot)",
+                "Policy node late-modification cliff: /sys/fs/selinux/enforce mtime +%llds after policy (+%llds after boot)",
                 (long long)delta_vs_policy, (long long)delta_vs_boot);
         }
         hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
-                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          "策略节点时间戳断层与服务软重启代际",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (j7_hard || j7_soft) {
@@ -2645,12 +2669,12 @@ void hb_probe_d6_jailbreak_chronometer(hb_ctx_t *ctx) {
             "Suspicious soft-reboot pattern (J7): init.svc.zygote(cnt=%u) & surfaceflinger(cnt=%u) boot_completed(cnt=%u)",
             zyg_cnt, sf_cnt, bc_cnt);
         hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
-                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          "策略节点时间戳断层与服务软重启代际",
                           2, 35, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
         hb_add_finding_ex(rep, "D6", "ksu_jailbreak_chronometer", "ksu_abi",
-                          "KSU 越狱模式时间断层与软重启代际预言机 (J6/J7)",
+                          "策略节点时间戳断层与服务软重启代际",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           "selinux/enforce 时间戳与 init.svc.zygote/surfaceflinger 启动代际均符合原生冷启动",
                           ev, raw[0] ? raw : NULL);
@@ -2777,9 +2801,9 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) != 0) {
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
-                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          "用户优先级查询跨阈值响应阶跃异常",
                           2, 0, 4, HB_ISO_FORK, hb_monotonic_us() - t0, HB_VERDICT_UNAVAILABLE,
-                          "pipe2 失败，跳过 TSY-H1 阶跃预言机", "pipe2 failed", NULL);
+                          "pipe2 失败，跳过优先级边界阶跃校验", "pipe2 failed", NULL);
         return;
     }
 
@@ -2902,9 +2926,9 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
 
     if (pid < 0 || got != (ssize_t)sizeof(res) || !res.ok) {
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
-                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          "用户优先级查询跨阈值响应阶跃异常",
                           2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_UNAVAILABLE,
-                          "隔离子进程未完成采样，跳过 TSY-H1 阶跃预言机",
+                          "隔离子进程未完成采样，跳过优先级边界阶跃校验",
                           "fork/pipe incomplete", NULL);
         return;
     }
@@ -2932,7 +2956,7 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
     char ev[356];
     if (res.blanket_blocked) {
         snprintf(ev, sizeof(ev),
-                 "cpu=%d otherAppVis=%d (<2: blanket fgetpriority gate blocked; attributed to B6)",
+                 "cpu=%d otherAppVis=%d (<2: blanket sibling UID block active; covered by B6)",
                  res.pinned_cpu, res.other_app_vis);
     } else {
         snprintf(ev, sizeof(ev),
@@ -2964,26 +2988,26 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
     if (res.blanket_blocked) {
         char sum[216];
         snprintf(sum, sizeof(sum),
-                 "全局 sibling UID 不可见 (otherAppVis=%d)，属 fgetpriority 类全局拦截（由 B6 归因）或空沙盒，跳过 Tosya 阶跃判定",
+                 "全局同级应用 UID 不可见 (otherAppVis=%d)，属全局优先级拦截（已由 B6 检出）或空沙盒，跳过选择性阶跃判定",
                  res.other_app_vis);
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
-                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          "用户优先级查询跨阈值响应阶跃异常",
                           2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
                           sum, ev, raw[0] ? raw : NULL);
     } else if (res.pass_rounds == 3) {
         char sum[216];
         snprintf(sum, sizeof(sum),
-                 "Tosya find_user <10000 正向阈值阶跃 (3/3 轮命中，非 fgetpriority): X1 %+.1fns (%+.1f%%), X2 %+.1fns (%+.1f%%), sibling 可见=%d",
+                 "getpriority 在 UID 10000 边界出现选择性正向响应阶跃 (3/3 轮): X1 %+.1fns (%+.1f%%), X2 %+.1fns (%+.1f%%), 可见同级 UID=%d",
                  med_x1, med_p1, med_x2, med_p2, res.other_app_vis);
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
-                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          "用户优先级查询跨阈值响应阶跃异常",
                           2, 35, 4, HB_ISO_FORK, dur, HB_VERDICT_SUSPICIOUS,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
-                          "Tosya find_user <10000 阈值阶跃启发式预言机 (TSY-H1)",
+                          "用户优先级查询跨阈值响应阶跃异常",
                           2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
-                          "getpriority(-ESRCH) 在 UID 10000 边界无 Tosya 选择性正向阶跃特征",
+                          "getpriority(-ESRCH) 在 UID 10000 边界无选择性正向响应阶跃异常",
                           ev, raw[0] ? raw : NULL);
     }
 }

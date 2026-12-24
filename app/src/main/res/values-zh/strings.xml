@@ -32,8 +32,8 @@
     <string name="filter_all">全部</string>
     <string name="filter_all_count_fmt">全部(%1$d)</string>
     <string name="filter_attestation">证书链</string>
-    <string name="filter_zygisk">Zygisk</string>
-    <string name="filter_ksu">KSU</string>
+    <string name="filter_zygisk">运行时</string>
+    <string name="filter_ksu">挂载/内核</string>
     <string name="findings_header_fmt">探针明细 (%1$d) · 点击展开完整取证</string>
     <string name="filter_anomalies_only_fmt">仅异常(%1$d)</string>
     <string name="empty_filter_msg">当前筛选条件下无异常项。</string>
@@ -41,13 +41,13 @@
     <string name="scanning_title">正在执行 6 阶段蜜罐探针流水线</string>
     <string name="scanning_subtitle">依次执行零污染快照、VFS、KeyMint 矩阵、Binder AIDL 与隔离进程探测…</string>
     <string name="intro_title">无 Root 蜜罐系统完整性研究</string>
-    <string name="intro_subtitle">4 大技术域 · 38 组探针 · 49 项检测 · 6 阶段零污染流水线</string>
-    <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A9)</string>
-    <string name="intro_pillar_att_desc">AttestKey 双引擎、Google 2016–2026 根与 1,822 条离线 CRL、RKP ProvisioningInfo CBOR、API 36 MODULE_HASH/APEX 闭环、eGreen/fOrange 判别、libbinder_ndk AIDL 与 OMK 异常链蜜罐。</string>
-    <string name="intro_pillar_zygisk_title">Zygisk Next / LSPosed / Bionic / HMA / Tosya (B1–B14)</string>
-    <string name="intro_pillar_zygisk_desc">RELRO 影子备份 + ARMv9 BTI、CFI Shadow、@lsp_dex2oat、信号处理器 (B12)、Tosya 双联与 &lt;10000 阈值阶跃预言机 (B13/B14)、32MB .text/GLOB_DAT 与 Settings↔adbd。</string>
-    <string name="intro_pillar_ksu_title">VFS / 元模块与内核底座 (C1–C9 · D1–D6)</string>
-    <string name="intro_pillar_ksu_desc">EROFS statx/0xC0000000/getdents64、O_PATH fdinfo (C7)、Kasumi 穿透 SPOOF 目录 lseek/d_off (C8)、inotify fdinfo (C9)、Zygote 零脏页内容比对、AppZygote SELinux 与 D2/D3+/J6-J7。</string>
+    <string name="intro_subtitle">4 大技术域 · 39 组探针 · 50 项检测 · 6 阶段零污染流水线</string>
+    <string name="intro_pillar_att_title">硬件证明与密钥链 (A1–A9)</string>
+    <string name="intro_pillar_att_desc">证明密钥双引擎、2016–2026 官方硬件根与 1,822 条离线吊销表、远程配置 CBOR、API 36 模块摘要与 APEX 闭环、启动态判别、原生密钥库 AIDL 与操作句柄生命周期审计。</string>
+    <string name="intro_pillar_zygisk_title">运行时、进程空间与系统服务 (B1–B15)</string>
+    <string name="intro_pillar_zygisk_desc">核心共享库脏页/代码段/符号表、CFI 影子页残影、编译守护抽象套接字、信号处理器归属、隔离视角与优先级边界响应、方法/代理完整性与多服务可见性一致性。</string>
+    <string name="intro_pillar_ksu_title">挂载拓扑、文件系统与内核底座 (C1–C9 · D1–D6)</string>
+    <string name="intro_pillar_ksu_desc">只读分区元数据与物理布局、挂载拓扑与挂载间隙、句柄与事件监控底层设备号、目录定位幂等性、预加载页内容比对、隔离孵化器策略、属性共享内存与策略时间戳断层。</string>
 
     <string name="hero_clean">环境纯净 · 全域通过</string>
     <string name="hero_suspicious">发现启发式异常信号</string>
@@ -56,8 +56,8 @@
     <string name="hero_meta_fmt">风险 %1$d/100 · UID %2$d · Seccomp %3$d/%4$d</string>
     <string name="pill_probes_fmt">探针: %1$d</string>
     <string name="domain_short_attestation">证书链/TEE</string>
-    <string name="domain_short_zygisk">Zygisk/ART</string>
-    <string name="domain_short_ksu">KSU/内核</string>
+    <string name="domain_short_zygisk">运行时/内存</string>
+    <string name="domain_short_ksu">挂载/内核</string>
     <string name="badge_clean">通过</string>
     <string name="badge_unavailable">跳过</string>
 
@@ -104,7 +104,7 @@
     <string name="settings_section_intro">软件简介与架构</string>
     <string name="settings_intro_body">面向 Android 13–18（ARM64, 无 Root untrusted_app 沙盒, Seccomp=2）的确定性系统不变量蜜罐研究框架。采用「6 阶段归拢式快照 + 分段式隔离挑衅」流水线，零路径黑名单、零高噪全局时间侧信道。</string>
     <string name="settings_kv_domains">覆盖领域</string>
-    <string name="settings_kv_domains_val">TEE/KeyMint · Zygisk/Bionic/HMA · VFS/元模块 · 内核/SELinux</string>
+    <string name="settings_kv_domains_val">硬件证明与密钥链 · 运行时与进程空间 · 挂载与文件系统 · 内核与安全策略</string>
     <string name="settings_kv_arch">执行架构</string>
     <string name="settings_kv_arch_val">Phase 0–2 归拢快照 + Phase 3–5 独立 fork() / :probe_b2 / AppZygote</string>
     <string name="settings_kv_compat">兼容范围</string>

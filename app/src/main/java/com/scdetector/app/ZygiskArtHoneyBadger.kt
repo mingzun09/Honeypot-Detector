@@ -140,7 +140,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_method",
                 domain = "zygisk_art",
-                title = "ART 方法 Native 标志与 Resources 构造器篡改审计 (LSPosed/LSPlant)",
+                title = "运行时核心方法标记与构造器完整性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -159,7 +159,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_method",
                 domain = "zygisk_art",
-                title = "ART 方法 Native 标志与 Resources 构造器篡改审计 (LSPosed/LSPlant)",
+                title = "运行时核心方法标记与构造器完整性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -272,7 +272,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_binder_proxy",
                 domain = "zygisk_art",
-                title = "Binder / PackageManager / KeyStore 代理劫持审计",
+                title = "系统服务 Binder 与管理器代理完整性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -287,7 +287,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_binder_proxy",
                 domain = "zygisk_art",
-                title = "Binder / PackageManager / KeyStore 代理劫持审计",
+                title = "系统服务 Binder 与管理器代理完整性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -363,7 +363,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_loader",
                 domain = "zygisk_art",
-                title = "ClassLoader 链与反射调用栈注入审计",
+                title = "类加载器链与反射调用栈完整性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -378,7 +378,7 @@ object ZygiskArtHoneyBadger {
             HoneyBadgerFinding(
                 id = "zygisk_art_loader",
                 domain = "zygisk_art",
-                title = "ClassLoader 链与反射调用栈注入审计",
+                title = "类加载器链与反射调用栈完整性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",

@@ -172,7 +172,7 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
 
     if (!snap->smaps_ok) {
         hb_add_finding_ex(rep, "B1", "zygisk_smaps", "zygisk_mem",
-                          "smaps CoW 脏页 / PT_GNU_RELRO / ARMv9 BTI 审计",
+                          "核心共享库脏页、RELRO 与 BTI 完整性",
                           1, 0, 0, HB_ISO_IN_PROC, hb_monotonic_us() - t0,
                           HB_VERDICT_UNAVAILABLE, "Cannot read /proc/self/smaps",
                           "permission denied or unavailable", NULL);
@@ -366,7 +366,7 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
                  "Core smaps invariant break: rx_dirty=%d relro(cow=%d,anon=%d,shd=%d) bti=%d splits=%d del=%d",
                  rx_dirty + rx_shared_dirty, relro_cow, relro_anon, relro_shadow, bti_missing, vma_splits, deleted_so);
         hb_add_finding_ex(rep, "B1", "zygisk_smaps", "zygisk_mem",
-                          "smaps CoW 脏页 / PT_GNU_RELRO / ARMv9 BTI 审计",
+                          "核心共享库脏页、RELRO 与 BTI 完整性",
                           1, 65, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED, sum, ev,
                           raw[0] ? raw : NULL);
     } else {
@@ -375,7 +375,7 @@ void hb_probe_b1_smaps_relro_bti(hb_ctx_t *ctx) {
                  "%d preloaded core ELFs clean (0 RELRO CoW, 0 .text dirty, BTI=%s, 0 splits)",
                  cores.count, check_bti ? "verified" : "n/a");
         hb_add_finding_ex(rep, "B1", "zygisk_smaps", "zygisk_mem",
-                          "smaps CoW 脏页 / PT_GNU_RELRO / ARMv9 BTI 审计",
+                          "核心共享库脏页、RELRO 与 BTI 完整性",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "all 6 Zygote-preloaded ELF PT_GNU_RELRO & r-xp segments intact",
                           raw[0] ? raw : NULL);
@@ -674,7 +674,7 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
     uint64_t dur = hb_monotonic_us() - t0;
     if (atexit_vmas == 0) {
         hb_add_finding_ex(rep, "B3", "zygisk_atexit", "zygisk_mem",
-                          "Bionic atexit 回调表合法性与重压实代数审计",
+                          "进程退出回调表指针合法性与重压实代数",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "No [anon:atexit handlers] VMA found in process",
                           "gracefully skipped (possible ROM/version difference)",
@@ -685,7 +685,7 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
                  "Bionic atexit anomaly: bad_fn=%d bad_dso=%d scrub_algebra=%d (%d entries checked)",
                  bad_fn, bad_dso, garray_algebra_hit, entries_checked);
         hb_add_finding_ex(rep, "B3", "zygisk_atexit", "zygisk_mem",
-                          "Bionic atexit 回调表合法性与重压实代数审计",
+                          "进程退出回调表指针合法性与重压实代数",
                           1, 65, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED, sum, ev,
                           raw[0] ? raw : NULL);
     } else {
@@ -694,7 +694,7 @@ void hb_probe_b3_atexit_audit(hb_ctx_t *ctx) {
                  "%d atexit callbacks verified in registered .so (g_array=%s)",
                  entries_checked, garray_verified ? "consistent" : "fallback-scan");
         hb_add_finding_ex(rep, "B3", "zygisk_atexit", "zygisk_mem",
-                          "Bionic atexit 回调表合法性与重压实代数审计",
+                          "进程退出回调表指针合法性与重压实代数",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "all non-null fn/dso resolve inside registered file-backed ELFs",
                           raw[0] ? raw : NULL);
@@ -954,7 +954,7 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
                  anon_elf_hits, anon_topo_hits, dl_anon_backing, dl_phantom_hits,
                  zn_alloc_hits, lsp_mlock_tramp, lsp_fault_trap, unknown_exec_hard);
         hb_add_finding_ex(rep, "B4", "zygisk_anon_elf", "zygisk_mem",
-                          "VMA↔Linker 三向闭环 / 隐身 ELF / 反伪装 JIT 审计",
+                          "内存映射与链接器闭环及隐身镜像审计",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED, sum, ev,
                           raw[0] ? raw : NULL);
     } else if (unknown_exec_soft > 0 || (snap->has_gpu_or_webview && rwx_hits > 0)) {
@@ -963,7 +963,7 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
                  "Unregistered exec VMAs present alongside GPU/WebView (soft=%d rwx=%d, 0 \\x7fELF)",
                  unknown_exec_soft, rwx_hits);
         hb_add_finding_ex(rep, "B4", "zygisk_anon_elf", "zygisk_mem",
-                          "VMA↔Linker 三向闭环 / 隐身 ELF / 反伪装 JIT 审计",
+                          "内存映射与链接器闭环及隐身镜像审计",
                           2, 10, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "GPU/WebView JIT tolerance applied; no ARM64 \\x7fELF or 3-seg RELRO topology",
                           raw[0] ? raw : NULL);
@@ -973,7 +973,7 @@ void hb_probe_b4_vma_closed_loop(hb_ctx_t *ctx) {
                  "VMA<->dl_iterate_phdr closed loop intact (%d VMAs, %d registered exec segs)",
                  snap->vma_count, snap->dl_seg_count);
         hb_add_finding_ex(rep, "B4", "zygisk_anon_elf", "zygisk_mem",
-                          "VMA↔Linker 三向闭环 / 隐身 ELF / 反伪装 JIT 审计",
+                          "内存映射与链接器闭环及隐身镜像审计",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "0 hidden ARM64 ELFs, 0 wiped-header 3-seg clusters, verified ART JIT only",
                           raw[0] ? raw : NULL);
@@ -1254,7 +1254,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
         char sum[200];
         snprintf(sum, sizeof(sum), "%d core ELF .text segment(s) modified vs on-disk image", ectx.text_tamper_hits);
         hb_add_finding_ex(rep, "B5", "zygisk_elf_text", "zygisk_elf",
-                          "核心 ELF .text 磁盘-内存逐字节比对 (Dobby/Inline)",
+                          "核心共享库代码段磁盘与内存一致性",
                           1, 70, 0, HB_ISO_IN_PROC, dur_elf, HB_VERDICT_DETECTED,
                           sum, ectx.text_ev, raw_text[0] ? raw_text : NULL);
     } else {
@@ -1262,7 +1262,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
         snprintf(sum, sizeof(sum), "%d core ELF .text segments match on-disk images byte-for-byte",
                  ectx.core_libs_text);
         hb_add_finding_ex(rep, "B5", "zygisk_elf_text", "zygisk_elf",
-                          "核心 ELF .text 磁盘-内存逐字节比对 (Dobby/Inline)",
+                          "核心共享库代码段磁盘与内存一致性",
                           1, 0, 0, HB_ISO_IN_PROC, dur_elf, HB_VERDICT_CLEAN,
                           sum, "app_process64/libc/libart/libandroid_runtime/libbinder/linker64 intact",
                           raw_text[0] ? raw_text : NULL);
@@ -1273,7 +1273,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
         snprintf(sum, sizeof(sum), "%d PLT/GOT slot(s) redirected outside registered file-backed .so",
                  ectx.got_hook_hits);
         hb_add_finding_ex(rep, "B5", "zygisk_elf_got", "zygisk_elf",
-                          "全量 ELF PLT/GOT 归属审计 (YukiPLT/LSPlt/ReZygisk)",
+                          "全量符号跳转表与全局偏移表归属审计",
                           1, 70, 0, HB_ISO_IN_PROC, dur_elf, HB_VERDICT_DETECTED,
                           sum, ectx.got_ev, raw_got[0] ? raw_got : NULL);
     } else {
@@ -1281,7 +1281,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
         snprintf(sum, sizeof(sum), "All PLT/GOT slots across %d loaded ELFs resolve to registered file-backed .so",
                  ectx.total_libs_got);
         hb_add_finding_ex(rep, "B5", "zygisk_elf_got", "zygisk_elf",
-                          "全量 ELF PLT/GOT 归属审计 (YukiPLT/LSPlt/ReZygisk)",
+                          "全量符号跳转表与全局偏移表归属审计",
                           1, 0, 0, HB_ISO_IN_PROC, dur_elf, HB_VERDICT_CLEAN,
                           sum, "TBI/MTE-safe full dl_iterate_phdr GOT audit passed",
                           raw_got[0] ? raw_got : NULL);
@@ -1399,7 +1399,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
                  "Process injection artifacts: fd=%d thr=%d tracer=%d (sealed=%d root_sock=%d)",
                  fd_hits, thr_hits, rep->tracer_pid, sealed_memfd, root_sock_hits);
         hb_add_finding_ex(rep, "B5", "zygisk_env", "zygisk_mem",
-                          "进程 FD / 密封 memfd / SO_PEERCRED / 线程审计",
+                          "进程句柄、匿名内存文件与套接字环境",
                           1, 60, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_DETECTED,
                           sum, env_ev[0] ? env_ev : "TracerPid != 0",
                           raw_env[0] ? raw_env : NULL);
@@ -1409,7 +1409,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
                  "Heuristic env signal: sealed_memfd=%d root_sock=%d small_ros=%d nativeBridge=%s",
                  sealed_memfd, root_sock_hits, small_ros_memfd, nb[0] ? nb : "0");
         hb_add_finding_ex(rep, "B5", "zygisk_env", "zygisk_mem",
-                          "进程 FD / 密封 memfd / SO_PEERCRED / 线程审计",
+                          "进程句柄、匿名内存文件与套接字环境",
                           2, 25, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_SUSPICIOUS,
                           sum, env_ev[0] ? env_ev : nb, raw_env[0] ? raw_env : NULL);
     } else {
@@ -1417,7 +1417,7 @@ void hb_probe_b5_elf_got_text_env(hb_ctx_t *ctx) {
         snprintf(cev, sizeof(cev), "fds=%d tracerPid=0 nativeBridge=%s sealed_memfd=0 root_sock=0",
                  snap->fd_count, nb[0] ? nb : "0");
         hb_add_finding_ex(rep, "B5", "zygisk_env", "zygisk_mem",
-                          "进程 FD / 密封 memfd / SO_PEERCRED / 线程审计",
+                          "进程句柄、匿名内存文件与套接字环境",
                           2, 0, 0, HB_ISO_IN_PROC, dur_env, HB_VERDICT_CLEAN,
                           "Process FDs, sealed memfd, peer sockets & threads clean",
                           cev, raw_env[0] ? raw_env : NULL);
@@ -1484,7 +1484,7 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
     if (true_shadow_base == (uintptr_t)-1 || true_shadow_end <= true_shadow_base || readable_slices == 0) {
         uint64_t dur = hb_monotonic_us() - t0;
         hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
-                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          "控制流完整性影子页零残影校验",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "No readable [anon:cfi shadow] VMA present in process",
                           "gracefully skipped (CFI shadow not initialized)",
@@ -1607,7 +1607,7 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
                  "CFI shadow residue detected: orphan_unmapped=%d orphan_mapped=%d (total 0x0001=%d)",
                  orphan_unmapped, orphan_mapped, unchecked_granules);
         hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
-                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          "控制流完整性影子页零残影校验",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
@@ -1616,7 +1616,7 @@ void hb_probe_b10_cfi_shadow(hb_ctx_t *ctx) {
                  "CFI shadow intact (%zu resident pages, %d unchecked granules all match registered DSOs)",
                  resident_pages, unchecked_granules);
         hb_add_finding_ex(rep, "B10", "zygisk_cfi_shadow", "zygisk_mem",
-                          "CFI Shadow 零残影不变量 (Zygisk Next 内置链接器)",
+                          "控制流完整性影子页零残影校验",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
                           "0 orphan kUncheckedShadow(0x0001) granules outside dl_iterate_phdr envelopes",
                           raw[0] ? raw : NULL);
@@ -1762,10 +1762,10 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
     if (sock_hits > 0 || bind_mount_hits > 0 || prop_noinline > 0) {
         char sum[220];
         snprintf(sum, sizeof(sum),
-                 "LSPosed v2.x daemon/dex2oat active: sock=%d bind=%d prop_noinline=%d (ctrl=ECONNREFUSED)",
+                 "Dex2Oat abstract socket or compiler wrapper anomaly: sock=%d bind=%d prop_noinline=%d (ctrl=ECONNREFUSED)",
                  sock_hits, bind_mount_hits, prop_noinline);
         hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
-                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          "编译守护抽象套接字与编译参数异常",
                           1, 70, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, hit_ev, raw[0] ? raw : NULL);
     } else if (probed_cnt == 0) {
@@ -1773,13 +1773,13 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
         snprintf(uev, sizeof(uev), "stat(dex2oat_exec) blocked by SELinux (errno=%d); ctrl=%d flags='%s'",
                  first_stat_err, ctrl_err, dflags);
         hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
-                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          "编译守护抽象套接字与编译参数异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "SELinux denies stat(dex2oat_exec) in untrusted_app sandbox; fallback flags clean",
                           uev, raw[0] ? raw : NULL);
     } else if (!ctrl_valid) {
         hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
-                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          "编译守护抽象套接字与编译参数异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_UNAVAILABLE,
                           "Abstract UNIX socket negative control did not return ECONNREFUSED",
                           "skipped safely to prevent false positive", raw[0] ? raw : NULL);
@@ -1788,7 +1788,7 @@ void hb_probe_b11_lsp_dex2oat_oracle(hb_ctx_t *ctx) {
         snprintf(cev, sizeof(cev), "probed=%d ctrl=ECONNREFUSED(111) first=@%s(err=%d) flags='%s'",
                  probed_cnt, first_sock, first_err, dflags);
         hb_add_finding_ex(rep, "B11", "lsp_dex2oat_oracle", "zygisk_mem",
-                          "LSPosed Dex2Oat 抽象 Socket 与降级通道预言机",
+                          "编译守护抽象套接字与编译参数异常",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           "No @lsp_dex2oat abstract socket or dex2oat wrapper detected",
                           cev, raw[0] ? raw : NULL);
@@ -1893,7 +1893,7 @@ void hb_probe_b12_sigaction_audit(hb_ctx_t *ctx) {
                  "Signal handler ownership break: bad_handlers=%d altstack_bad=%d (active=%d)",
                  bad_handlers, altstack_bad, handlers_active);
         hb_add_finding_ex(rep, "B12", "zygisk_sigaction", "zygisk_mem",
-                          "信号处理器归属与 sigaltstack 闭环审计",
+                          "信号处理器归属与备用信号栈闭环",
                           1, 70, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev, raw[0] ? raw : NULL);
     } else {
@@ -1902,7 +1902,7 @@ void hb_probe_b12_sigaction_audit(hb_ctx_t *ctx) {
                  "All %d active signal handlers & sigaltstack resolve inside registered file-backed .so",
                  handlers_active);
         hb_add_finding_ex(rep, "B12", "zygisk_sigaction", "zygisk_mem",
-                          "信号处理器归属与 sigaltstack 闭环审计",
+                          "信号处理器归属与备用信号栈闭环",
                           1, 0, 0, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
                           sum, desc[0] ? desc : "all 5 fatal signals default",
                           raw[0] ? raw : NULL);

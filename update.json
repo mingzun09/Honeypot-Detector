@@ -1,24 +1,26 @@
 {
-  "version": "2.3.1",
-  "versionCode": 231,
-  "tag": "v2.3.1",
+  "version": "2.4.0",
+  "versionCode": 240,
+  "tag": "v2.4.0",
   "releaseDate": "2026-12-24",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.3.1-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.3.1/HoneypotDetector-v2.3.1-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.3.1",
-  "sha256": "3bf481bb381b11da86b5a4ffa8e62807efab1c87e1428463fe1789ece1dc3e92",
+  "apkName": "HoneypotDetector-v2.4.0-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.0/HoneypotDetector-v2.4.0-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.0",
+  "sha256": "2bd22dd2f4c0b4f1e214e9660dc2a54d108ee90e6304c72dd2b61ecaa63fab8f",
   "changelog": {
     "zh": [
-      "修复 [B13] (TSY-T2) 在纯净设备 App 安装→打开→退出/卸载后因残留空 cgroup pid_* 子目录（st_nlink>=3 但 populated 0）导致的误报：彻底废弃 lstat/st_nlink，改为严格校验 uid_<U>/cgroup.events 的内核原子活体标志 \"populated 1\"（含 5ms 双轮防竞态与自身锚点校准；SELinux 无 cgroup_v2:file read 权限或 Android 18 收紧时优雅降级 UNAVAILABLE）",
-      "严格解耦 Tosya 与 fgetpriority 检测归因：[B13] 增加 prioVisibleOther > 0 门控，全局阻断 sibling UID 的 fgetpriority 类行为不再归因为 Tosya，统一交由 [B6] 负责检出",
-      "新增独立 Tier-2 启发式探针 [B14] (tosya_find_user_step / TSY-H1，总探针数 38 组 · 49 项)：Phase 4 一次性零 malloc fork() 子进程绑 CPU 0 执行 3 轮 4 对对称 ABBA 交错采样，捕获 Tosya hooks_asm.S cmp w0, #10000 产生的正向阈值阶跃（一加 15 实机 +13.1%–14.1%、SNR 15x–27x），并前置 otherAppVisible >= 2 门控与正向符号检验确保对纯净设备与 fgetpriority 零误报"
+      "新增 [B15] 进程早期读写记账与通道自检（Tier 2，总探针数 39 组 · 50 项）：在 HbAppComponentFactory.instantiateClassLoader() 极早时机通过临时 prctl(PR_SET_DUMPABLE, 1) 零副作用解锁 Release 包 /proc/self/task/<pid>/io，整合 ① 纯 ioctl 原生 Binder 零增量自校准（0% OEM 耦合）、② 内核 signal->ioac 已退出幽灵线程守恒差、③ 等长 46/46 字节进程名（IoN vs IoI）主线程双向二进制短写 IPC 密度（dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w）与 2/2 轮新 PID 冷启复核（已通过一加 15 关/开模块同机因果对照与纯净 PLC110 零误报实证）",
+      "修复 [B7] 在 Android 17 (API 37 / A17 QPR3+) 上因系统原生对非特权应用脱敏 Settings.Global.ADB_ENABLED 返回 0 导致的误报（保留 call vs query 一致性与 InstallSource 签名闭环）",
+      "修复 [C9] 因 statx 使用 AT_SYMLINK_NOFOLLOW 而 inotify_add_watch 未传 IN_DONT_FOLLOW 导致的符号链接（如 /odm/etc）跨设备号误报：跳过 S_ISLNK、改传 IN_ATTRIB | IN_DONT_FOLLOW 并经 O_PATH readlink 排除合法 OEM 只读叠加挂载",
+      "全量 50 项探针标题、3 大技术域标签、摘要、展开页标识与 Markdown 分析报告全面去模块名中性化改造，统一采用规范的底层异常/机制描述"
     ],
     "en": [
-      "Fixed [B13] (TSY-T2) false positive on clean devices caused by stale empty cgroup pid_* subdirs (st_nlink>=3 with populated 0) surviving app exit/uninstall: removed lstat/st_nlink completely and now strictly requires reading kernel-atomic \"populated 1\" from uid_<U>/cgroup.events (with self-anchor calibration, 5ms 2-pass confirmation, and clean UNAVAILABLE fallback when SELinux denies cgroup_v2:file read or on Android 18)",
-      "Strictly decoupled Tosya vs fgetpriority attribution: [B13] enforces prioVisibleOther > 0 so blanket sibling-UID blocking (fgetpriority class) is exclusively attributed to [B6] and never misreported as selective Tosya hiding",
-      "Added dedicated Tier-2 heuristic probe [B14] (tosya_find_user_step / TSY-H1; 38 probe groups / 49 probes): Phase 4 disposable zero-malloc fork() child pinned to CPU 0 runs 3 rounds of 4-pair symmetric ABBA batches over verified absent (-ESRCH) UIDs to detect Tosya's cmp w0, #10000 positive threshold cliff (+13.1%–14.1%, SNR 15x–27x on OnePlus 15), gated by otherAppVisible >= 2 and positive-sign checks for 0 FP on clean devices and fgetpriority"
+      "Added [B15] Early Process I/O Accounting & Channel Audit (Tier 2; 39 probe groups / 50 probes): captures /proc/self/task/<pid>/io inside HbAppComponentFactory.instantiateClassLoader() using temporary zero-I/O prctl(PR_SET_DUMPABLE, 1) unlock/restore on Release APKs, combining (1) in-process pure-ioctl Binder zero-delta self-calibration, (2) exact kernel signal->ioac dead-thread conservation law, and (3) equal-length 46/46-byte process-name (IoN vs IoI) bidirectional binary short-write density (dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w, rejecting >40 B/w OEM logd bursts) confirmed across 2/2 fresh-PID cold starts",
+      "Fixed [B7] false positive on Android 17 (API 37 / A17 QPR3+) where AOSP natively redacts Settings.Global.ADB_ENABLED to 0 for non-privileged apps (retaining call-vs-query & InstallSource signature closure checks)",
+      "Fixed [C9] symlink sdev/ino false positive (e.g. /odm/etc): skips S_ISLNK, passes IN_ATTRIB | IN_DONT_FOLLOW to inotify_add_watch, and checks canonical O_PATH readlink against legitimate OEM read-only overlays",
+      "Neutralized all 50 probe titles, 3 domain labels, expanded-card IDs, summaries, and Markdown report sections to clean mechanism/anomaly phrasing without hardcoding specific module names"
     ]
   }
 }

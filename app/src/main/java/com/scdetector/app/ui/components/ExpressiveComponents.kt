@@ -968,7 +968,7 @@ fun ExpressiveFindingCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = stringResource(R.string.finding_forensics_title_fmt, finding.id),
+                                    text = stringResource(R.string.finding_forensics_title_fmt, ProbeLocalizer.displayId(finding)),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = cs.primary,
@@ -977,7 +977,7 @@ fun ExpressiveFindingCard(
                                 IconButton(
                                     onClick = {
                                         val copyBundle = buildString {
-                                            appendLine("[${finding.code.ifEmpty { "-" }}] ${finding.id} (${finding.verdict}, T${finding.tier}, +${finding.score})")
+                                            appendLine("[${finding.code.ifEmpty { "-" }}] ${ProbeLocalizer.displayId(finding)} (${finding.verdict}, T${finding.tier}, +${finding.score})")
                                             appendLine("Title    : $displayTitle")
                                             appendLine("Domain   : ${finding.domain} | Phase: P${finding.phase} | Isolation: ${finding.isolation}${if (durStr.isNotEmpty()) " | Time: $durStr" else ""}")
                                             appendLine("Summary  : $displaySummary")

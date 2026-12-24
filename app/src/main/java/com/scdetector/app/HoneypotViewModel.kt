@@ -97,7 +97,7 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val attCodes = setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9")
         val hmaCodes = setOf("B6A", "B7", "B8")
         val artCodes = setOf("B8A")
-        val batch2Codes = setOf("B2", "B9", "B13", "D1", "D2")
+        val batch2Codes = setOf("B2", "B9", "B13", "B15", "D1", "D2")
 
         val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in batch2Codes }
         val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in attCodes }
@@ -194,10 +194,19 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        val b15Deferred = async(Dispatchers.IO) {
+            val runB15 = when {
+                isBatch2Single -> "B15" in probeTokens
+                isSingleNative || isAttSingle || isHmaSingle || isArtSingle -> false
+                else -> true
+            }
+            if (runB15) listOf(EarlyIoProbeRunner.run(appCtx)) else emptyList()
+        }
+
         val (attTel, attFindings) = attDeferred.await()
         val artFindings = artDeferred.await()
         val hmaFindings = hmaDeferred.await()
-        val batch2Findings = b2Deferred.await() + d1d2Deferred.await()
+        val batch2Findings = b2Deferred.await() + d1d2Deferred.await() + b15Deferred.await()
 
         val unified = UnifiedHoneyBadgerReport.combine(
             nativeJson = nativeJson,

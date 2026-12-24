@@ -32,8 +32,8 @@
     <string name="filter_all">All</string>
     <string name="filter_all_count_fmt">All (%1$d)</string>
     <string name="filter_attestation">Attest</string>
-    <string name="filter_zygisk">Zygisk</string>
-    <string name="filter_ksu">KSU</string>
+    <string name="filter_zygisk">Runtime</string>
+    <string name="filter_ksu">Kernel/VFS</string>
     <string name="findings_header_fmt">Probes (%1$d) · Tap for full forensics</string>
     <string name="filter_anomalies_only_fmt">Alerts (%1$d)</string>
     <string name="empty_filter_msg">No anomalies match the current filter.</string>
@@ -41,13 +41,13 @@
     <string name="scanning_title">Running 6-Phase Honeypot Probe Pipeline</string>
     <string name="scanning_subtitle">Executing zero-pollution snapshots, VFS, KeyMint matrix, Binder AIDL, and isolated process probes…</string>
     <string name="intro_title">Non-Root Honeypot Integrity Research</string>
-    <string name="intro_subtitle">4 Domains · 38 Probe Groups · 49 Probes · 6-Phase Pipeline</string>
-    <string name="intro_pillar_att_title">TEE / KeyMint / Keystore2 (A1–A9)</string>
-    <string name="intro_pillar_att_desc">AttestKey dual-engine, Google 2016–2026 roots &amp; 1,822-entry CRL, RKP ProvisioningInfo CBOR, API 36 MODULE_HASH/APEX closure, eGreen/fOrange, libbinder_ndk AIDL &amp; OMK Binder oracle.</string>
-    <string name="intro_pillar_zygisk_title">Zygisk Next / LSPosed / Bionic / HMA / Tosya (B1–B14)</string>
-    <string name="intro_pillar_zygisk_desc">RELRO shadow backup + ARMv9 BTI, CFI Shadow, @lsp_dex2oat socket, sigaction (B12), Tosya dual &amp; &lt;10000 step-cliff oracles (B13/B14), .text/GLOB_DAT &amp; Settings↔adbd.</string>
-    <string name="intro_pillar_ksu_title">VFS / Meta-Modules &amp; Kernel Base (C1–C9 · D1–D6)</string>
-    <string name="intro_pillar_ksu_desc">EROFS statx/0xC0000000/getdents64, O_PATH fdinfo (C7), Kasumi SPOOF-piercing dir lseek/d_off (C8), inotify fdinfo (C9), Zygote VMA↔disk pread64, AppZygote SELinux &amp; D2/D3+/J6-J7.</string>
+    <string name="intro_subtitle">4 Domains · 39 Probe Groups · 50 Probes · 6-Phase Pipeline</string>
+    <string name="intro_pillar_att_title">Hardware Attestation &amp; Keystore (A1–A9)</string>
+    <string name="intro_pillar_att_desc">AttestKey dual-engine, Google 2016–2026 roots &amp; 1,822-entry CRL, RKP ProvisioningInfo CBOR, API 36 MODULE_HASH/APEX closure, boot-state classification, native Binder AIDL &amp; operation-handle lifecycle.</string>
+    <string name="intro_pillar_zygisk_title">Runtime, Process Memory &amp; Services (B1–B15)</string>
+    <string name="intro_pillar_zygisk_desc">Core ELF RELRO/BTI/text/GOT, CFI Shadow, abstract sockets, signal handlers, isolated profile/cgroup &amp; priority threshold checks, method/proxy integrity &amp; cross-service visibility.</string>
+    <string name="intro_pillar_ksu_title">Mounts, VFS &amp; Kernel Base (C1–C9 · D1–D6)</string>
+    <string name="intro_pillar_ksu_desc">RO partition metadata &amp; layout, mount-ID gaps &amp; overlay semantics, O_PATH &amp; inotify fdinfo, dir seek idempotency, preloaded VMA content, AppZygote SELinux, prop_area &amp; timestamp chronometer.</string>
 
     <string name="hero_clean">Clean · All Domains Passed</string>
     <string name="hero_suspicious">Heuristic Anomalies Found</string>
@@ -56,8 +56,8 @@
     <string name="hero_meta_fmt">Risk %1$d/100 · UID %2$d · Seccomp %3$d/%4$d</string>
     <string name="pill_probes_fmt">Probes: %1$d</string>
     <string name="domain_short_attestation">Attest/TEE</string>
-    <string name="domain_short_zygisk">Zygisk/ART</string>
-    <string name="domain_short_ksu">KSU/Kernel</string>
+    <string name="domain_short_zygisk">Runtime/Mem</string>
+    <string name="domain_short_ksu">VFS/Kernel</string>
     <string name="badge_clean">PASS</string>
     <string name="badge_unavailable">SKIP</string>
 
@@ -104,7 +104,7 @@
     <string name="settings_section_intro">Overview &amp; Architecture</string>
     <string name="settings_intro_body">Deterministic system-invariant honeypot research framework for Android 13–18 (ARM64, non-root untrusted_app sandbox, Seccomp=2). Uses a 6-phase consolidated snapshot + segmented isolated probe pipeline with zero path blacklists and zero noisy global timing side-channels.</string>
     <string name="settings_kv_domains">Coverage</string>
-    <string name="settings_kv_domains_val">TEE/KeyMint · Zygisk/Bionic/HMA · VFS/Meta-Modules · Kernel/SELinux</string>
+    <string name="settings_kv_domains_val">Hardware Attestation · Runtime/Memory · Mounts/VFS · Kernel/SELinux</string>
     <string name="settings_kv_arch">Pipeline</string>
     <string name="settings_kv_arch_val">Phase 0–2 consolidated snapshots + Phase 3–5 isolated fork() / :probe_b2 / AppZygote</string>
     <string name="settings_kv_compat">Compatibility</string>

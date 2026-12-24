@@ -167,15 +167,15 @@ data class UnifiedHoneyBadgerReport(
                 return DomainSummary(key, title, verdict, t1, score, summary)
             }
 
-            val attDomain = rollup("attestation", "Attestation / TEE (TS · Teesim · OMK)", attestationFindings)
+            val attDomain = rollup("attestation", "Hardware Attestation & Keystore", attestationFindings)
             val zygDomain = rollup(
                 "zygisk",
-                "Zygisk / ART (ReZygisk · LSPosed)",
+                "Runtime & Process Memory",
                 combinedNativeAndExtra.filter { it.domain.startsWith("zygisk_") } + artFindings,
             )
             val ksuDomain = rollup(
                 "ksu",
-                "KSU / Kernel VFS (SukiSU · NoMount)",
+                "Mounts, VFS & Kernel Base",
                 combinedNativeAndExtra.filter { it.domain.startsWith("ksu_") },
             )
 
@@ -191,11 +191,11 @@ data class UnifiedHoneyBadgerReport(
             }
             val overallSummary = when (overallVerdict) {
                 "DETECTED" -> "ANOMALY DETECTED | T1=$totalT1 Score=$totalScore/100 | " +
-                    "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
+                    "Attest=${attDomain.verdict} Runtime=${zygDomain.verdict} Kernel=${ksuDomain.verdict}"
                 "SUSPICIOUS" -> "SUSPICIOUS | Score=$totalScore/100 | " +
-                    "TEE=${attDomain.verdict} Zygisk=${zygDomain.verdict} KSU=${ksuDomain.verdict}"
+                    "Attest=${attDomain.verdict} Runtime=${zygDomain.verdict} Kernel=${ksuDomain.verdict}"
                 "UNAVAILABLE" -> "UNAVAILABLE | Native/probe telemetry incomplete (${natErr ?: "all probes unavailable"})"
-                else -> "CLEAN | All Attestation/TEE, Zygisk/ART & KSU/VFS honeypot probes passed"
+                else -> "CLEAN | All Attestation, Runtime & Mount/Kernel honeypot probes passed"
             }
 
             val unifiedJson = JSONObject().apply {

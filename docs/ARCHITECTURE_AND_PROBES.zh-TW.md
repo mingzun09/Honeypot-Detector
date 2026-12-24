@@ -1,4 +1,4 @@
-# Honeypot Detector v2.3 架構設計、蜜罐探針原理與相容性詳解
+# Honeypot Detector v2.4 架構設計、蜜罐探針原理與相容性詳解
 
 [简体中文](ARCHITECTURE_AND_PROBES.md) · [English](ARCHITECTURE_AND_PROBES.en.md) · **繁體中文** · [日本語](ARCHITECTURE_AND_PROBES.ja.md)
 
@@ -14,7 +14,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會無權限需求地永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規 KeyMint 認證執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.3.1` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出 5 路獨立引擎，兼顧零自污染與 50%–70% 提速）：
+因此 `v2.4.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出 6 路獨立引擎，兼顧零自污染與 50%–70% 提速）：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費探針 |
 | :--- | :--- | :--- | :--- |
@@ -24,7 +24,7 @@
 | **Phase 2** | 歸攏式 | 產生標準 KeyMint 金鑰矩陣（行程快取 CRL/VINTF、移除死金鑰）並執行只讀 ART / PMS / Settings 審計 | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
 | **Phase 3** | 分段式 | 低副作用單點挑釁：`A4`、`B11`、`C2`（零 `malloc` `fork()`）、`C4`、`C9`（`inotify` `fdinfo`）、`B6`、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
 | **Phase 4** | 分段式 | KeyMint 串行 `A6 → A5 → A9+`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（Tosya `TSY-H1` 綁 `CPU 0` ABBA 零 `malloc`）各自於獨立一次性 `fork()` 子行程執行 | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | 分段式 | 跨行程隔離（非主執行緒 IPC）：`:probe_b2`（`B2`）與 `AppZygote` + `IsolatedProcess`（`B9`/`B13`/`D1`/`D2+`） | `B2`, `B9`, `B13`, `D1`, `D2+` |
+| **Phase 5** | 分段式 | 跨行程隔離（非主執行緒 IPC）：`:probe_b2`（`B2`）、等長 46B 早期 `task_io_accounting`（`B15`）與 `AppZygote` + `IsolatedProcess`（`B9`/`B13`/`D1`/`D2+`） | `B2`, `B9`, `B13`, `B15`, `D1`, `D2+` |
 
 ---
 
@@ -40,7 +40,7 @@
 - **`A7`（`RootOfTrust` 同源補丁、時間因果律與持久化哨兵 `K_sentinel`）**：同分區核對 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`；新增時間因果律（證書補丁超前 `max(ro.build.date.utc, ro.vendor.build.date.utc)` 超過 90 天觸發 Tier 2）與 `sys.usb.adb.disabled` 單空格 `0x20` 檢測（Tier 1 命中 OMK `service.sh`），並透過持久金鑰 `hb_sentinel_v2` 監測靜默 ReAttest 竄改。
 - **`A8+` / `A9+`**：`A8+` 新增 API 36+ `KeyStoreManager` DER `Modules` 解析與 `/apex/apex-info-list.xml` 版本閉環；`A9+` 在 `OMK-1/2/4/5` 基礎上新增 `TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 硬件狀態機預言機、無 TA Binder RTT 基線歸一化與 17/35 階梯槽位。
 
-### 域 B：Zygisk Next / LSPosed / Bionic Linker / ART / 遠端 `system_server` / Tosya（`B1–B14`）
+### 域 B：執行時、行程空間與系統服務（`B1–B15`）
 
 - **`B1`**：6 個 Zygote 預載核心 ELF `r-xp`/`PT_GNU_RELRO` 零髒頁、ARMv9 BTI 一致性與 **ZN-4 RELRO 匿名化 + 同 inode 孤立 `---p` 影子備份 VMA**。
 - **`B2`**：短命無 UI `:probe_b2` 載入兩枚純 C 16KB 空庫，觀測 `LinkerBlockAllocator` LIFO 空洞與純匿名可執行頁。
@@ -52,7 +52,8 @@
 - **`B11`（`LSP-B1` + `LSP-B3`）**：衍生 `@lsp_dex2oat<stat_hex>` 利用 `EACCES` vs `ECONNREFUSED` 優先序（Android 16/17 禁止 `stat` 時優雅降級 `UNAVAILABLE`），輔以 `dalvik.vm.dex2oat-flags`。
 - **`B12`（訊號處理器歸屬與 `sigaltstack` 審計，10 µs）** 與 **`B5+`/`B8+`/`B8A`**：只讀驗證 5 個致命訊號處理器均落於已註冊 `.so` `PF_X`（免疫 GPU/WebView）；`B5+` 擴至 32MB `.text` + `GLOB_DAT` + `dladdr` 入口驗證；`B8+`/`B8A` 補齊跨服務可見性與 OEM `PackageManager` 父類鏈遍歷。
 - **`B13`（Tosya 確定性雙聯預言機 — `TSY-T1` + `TSY-T2`）**：徹底棄用會在 App 卸載／退出殘留空 `pid_*` 目錄誤報的 `lstat`/`st_nlink >= 3`，改為讀取 `uid_<U>/cgroup.events` `"populated 1"`（自身錨點校準 + 5ms 雙輪複核，無 `read` 權限或 Android 18 安全降級 `UNAVAILABLE`），並以 `prioVisibleOther > 0` 嚴格區分 Tosya 與全局 `fgetpriority`（交由 `B6` 歸因）；輔以 `IsolatedProcess` ART Profile 雙路徑比對（含 `curTmpfs` 防護）。
-- **`B14`（Tosya `find_user <10000` 閾值階躍啟發式預言機 — `TSY-H1`, Tier 2）**：Phase 4 一次性零 `malloc` `fork()` 子行程綁 `CPU 0`，先驗 `otherAppVisible >= 2` 徹底隔離 `fgetpriority`，對 5 個驗證不存在（`-ESRCH`）UID 執行 3 輪 4 對對稱 ABBA 採樣，捕捉 Tosya `cmp w0, #10000` 正向階躍（實機 `+13.1%–14.1%`，信噪比 `15×–27×`）。
+- **`B14`（用戶優先權查詢跨閾值響應階躍異常 — Tier 2）**：Phase 4 一次性零 `malloc` `fork()` 子行程綁 `CPU 0`，先驗 `otherAppVisible >= 2` 徹底隔離全局阻斷，對 5 個驗證不存在（`-ESRCH`）UID 執行 3 輪 4 對對稱 ABBA 採樣。
+- **`B15`（行程早期讀寫記帳與通道自檢 — Tier 2）**：於 `HbAppComponentFactory.instantiateClassLoader()` 搭配 `prctl(PR_SET_DUMPABLE, 1)` 臨時解鎖並還原，整合 ① 純 `ioctl` Binder 零增量自校準、② 內核 `signal->ioac` 已退出幽靈執行緒守恆差，以及 ③ 等長 `46/46` 行程名（`IoN` vs `IoI`）主執行緒雙向二進位短寫密度（`dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w`，2/2 輪新 PID 冷啟複核）。
 
 ### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`）
 

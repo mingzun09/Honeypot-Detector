@@ -261,7 +261,7 @@ object KeyAttestationHoneyBadger {
                 findings += HoneyBadgerFinding(
                     id = "att_chain_root",
                     domain = "attestation",
-                    title = "证书链签名 / AKI↔SKI / 官方硬件信任根锚定",
+                    title = "硬件证书链签名与信任根校验",
                     tier = 1,
                     score = if (isXiaomiUnprov) 0 else 45,
                     verdict = if (isXiaomiUnprov) "UNAVAILABLE" else "SUSPICIOUS",
@@ -360,7 +360,7 @@ object KeyAttestationHoneyBadger {
                     chainErrors.isNotEmpty() || (!isOfficialGoogleHw && !isHuaweiNonGms) -> findings += HoneyBadgerFinding(
                         id = "att_chain_root",
                         domain = "attestation",
-                        title = "证书链签名 / AKI↔SKI / 官方硬件信任根锚定",
+                        title = "硬件证书链签名与信任根校验",
                         tier = 1,
                         score = 70,
                         verdict = "DETECTED",
@@ -379,7 +379,7 @@ object KeyAttestationHoneyBadger {
                     isHuaweiNonGms -> findings += HoneyBadgerFinding(
                         id = "att_chain_root",
                         domain = "attestation",
-                        title = "证书链签名 / AKI↔SKI / 官方硬件信任根锚定",
+                        title = "硬件证书链签名与信任根校验",
                         tier = 2,
                         score = 0,
                         verdict = "CLEAN",
@@ -394,7 +394,7 @@ object KeyAttestationHoneyBadger {
                     else -> findings += HoneyBadgerFinding(
                         id = "att_chain_root",
                         domain = "attestation",
-                        title = "证书链签名 / AKI↔SKI / 官方硬件信任根锚定",
+                        title = "硬件证书链签名与信任根校验",
                         tier = 1,
                         score = 0,
                         verdict = "CLEAN",
@@ -532,7 +532,7 @@ object KeyAttestationHoneyBadger {
                 hardBreak -> findings += HoneyBadgerFinding(
                     id = "att_multikey_matrix",
                     domain = "attestation",
-                    title = "多密钥矩阵与四维 StrongBox/VINTF 声明交叉",
+                    title = "多密钥矩阵与安全芯片声明一致性",
                     tier = 1,
                     score = 65,
                     verdict = "DETECTED",
@@ -547,7 +547,7 @@ object KeyAttestationHoneyBadger {
                 anomalies.isNotEmpty() -> findings += HoneyBadgerFinding(
                     id = "att_multikey_matrix",
                     domain = "attestation",
-                    title = "多密钥矩阵与四维 StrongBox/VINTF 声明交叉",
+                    title = "多密钥矩阵与安全芯片声明一致性",
                     tier = 2,
                     score = 30,
                     verdict = "SUSPICIOUS",
@@ -562,7 +562,7 @@ object KeyAttestationHoneyBadger {
                 else -> findings += HoneyBadgerFinding(
                     id = "att_multikey_matrix",
                     domain = "attestation",
-                    title = "多密钥矩阵与四维 StrongBox/VINTF 声明交叉",
+                    title = "多密钥矩阵与安全芯片声明一致性",
                     tier = 1,
                     score = 0,
                     verdict = "CLEAN",
@@ -664,7 +664,7 @@ object KeyAttestationHoneyBadger {
                     finding = HoneyBadgerFinding(
                         id = "att_rkp_crl_egreen",
                         domain = "attestation",
-                        title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                        title = "远程配置、证书吊销与启动态判别",
                         tier = 1,
                         score = 0,
                         verdict = "UNAVAILABLE",
@@ -748,7 +748,7 @@ object KeyAttestationHoneyBadger {
             return HoneyBadgerFinding(
                 id = "att_attest_key_split",
                 domain = "attestation",
-                title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                title = "证明密钥双引擎一致性与跨级隔离",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -764,7 +764,7 @@ object KeyAttestationHoneyBadger {
             ?: return HoneyBadgerFinding(
                 id = "att_attest_key_split",
                 domain = "attestation",
-                title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                title = "证明密钥双引擎一致性与跨级隔离",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -978,7 +978,7 @@ object KeyAttestationHoneyBadger {
                 hardIssues.isNotEmpty() -> HoneyBadgerFinding(
                     id = "att_attest_key_split",
                     domain = "attestation",
-                    title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                    title = "证明密钥双引擎一致性与跨级隔离",
                     tier = 1,
                     score = 65,
                     verdict = "DETECTED",
@@ -993,7 +993,7 @@ object KeyAttestationHoneyBadger {
                 !attestOk || !childOk -> HoneyBadgerFinding(
                     id = "att_attest_key_split",
                     domain = "attestation",
-                    title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                    title = "证明密钥双引擎一致性与跨级隔离",
                     tier = 2,
                     score = 0,
                     verdict = "UNAVAILABLE",
@@ -1008,7 +1008,7 @@ object KeyAttestationHoneyBadger {
                 else -> HoneyBadgerFinding(
                     id = "att_attest_key_split",
                     domain = "attestation",
-                    title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                    title = "证明密钥双引擎一致性与跨级隔离",
                     tier = 1,
                     score = 0,
                     verdict = "CLEAN",
@@ -1024,7 +1024,7 @@ object KeyAttestationHoneyBadger {
             return HoneyBadgerFinding(
                 id = "att_attest_key_split",
                 domain = "attestation",
-                title = "PURPOSE_ATTEST_KEY 双引擎分裂与跨级隔离探针",
+                title = "证明密钥双引擎一致性与跨级隔离",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -1063,7 +1063,7 @@ object KeyAttestationHoneyBadger {
             out += HoneyBadgerFinding(
                 id = "att_der_structure",
                 domain = "attestation",
-                title = "KeyDescription 严格 DER 规范与 Tag 709/724 审计",
+                title = "硬件证明 DER 结构与扩展字段校验",
                 tier = 1,
                 score = 55,
                 verdict = "DETECTED",
@@ -1207,7 +1207,7 @@ object KeyAttestationHoneyBadger {
                 hardIssues.isNotEmpty() -> HoneyBadgerFinding(
                     id = "att_der_structure",
                     domain = "attestation",
-                    title = "KeyDescription 严格 DER 规范与 Tag 709/724 审计",
+                    title = "硬件证明 DER 结构与扩展字段校验",
                     tier = 1,
                     score = 65,
                     verdict = "DETECTED",
@@ -1222,7 +1222,7 @@ object KeyAttestationHoneyBadger {
                 softIssues.isNotEmpty() -> HoneyBadgerFinding(
                     id = "att_der_structure",
                     domain = "attestation",
-                    title = "KeyDescription 严格 DER 规范与 Tag 709/724 审计",
+                    title = "硬件证明 DER 结构与扩展字段校验",
                     tier = 2,
                     score = 20,
                     verdict = "SUSPICIOUS",
@@ -1237,7 +1237,7 @@ object KeyAttestationHoneyBadger {
                 else -> HoneyBadgerFinding(
                     id = "att_der_structure",
                     domain = "attestation",
-                    title = "KeyDescription 严格 DER 规范与 Tag 709/724 审计",
+                    title = "硬件证明 DER 结构与扩展字段校验",
                     tier = 1,
                     score = 0,
                     verdict = "CLEAN",
@@ -1358,7 +1358,7 @@ object KeyAttestationHoneyBadger {
                 hardDp.isNotEmpty() -> HoneyBadgerFinding(
                     id = "att_device_props_gpu",
                     domain = "attestation",
-                    title = "设备属性证明 (Tag 710–717) 与 Vulkan 物理 GPU 交叉核验",
+                    title = "设备属性证明与物理 GPU 一致性",
                     tier = 1,
                     score = 65,
                     verdict = "DETECTED",
@@ -1373,7 +1373,7 @@ object KeyAttestationHoneyBadger {
                 dpUnsupported -> HoneyBadgerFinding(
                     id = "att_device_props_gpu",
                     domain = "attestation",
-                    title = "设备属性证明 (Tag 710–717) 与 Vulkan 物理 GPU 交叉核验",
+                    title = "设备属性证明与物理 GPU 一致性",
                     tier = 2,
                     score = 0,
                     verdict = "UNAVAILABLE",
@@ -1388,7 +1388,7 @@ object KeyAttestationHoneyBadger {
                 else -> HoneyBadgerFinding(
                     id = "att_device_props_gpu",
                     domain = "attestation",
-                    title = "设备属性证明 (Tag 710–717) 与 Vulkan 物理 GPU 交叉核验",
+                    title = "设备属性证明与物理 GPU 一致性",
                     tier = 1,
                     score = 0,
                     verdict = "CLEAN",
@@ -1419,7 +1419,7 @@ object KeyAttestationHoneyBadger {
             return HoneyBadgerFinding(
                 id = "att_binder_aidl",
                 domain = "attestation",
-                title = "Native libbinder_ndk Keystore2 AIDL 元数据与句柄单例审计",
+                title = "原生密钥库 AIDL 元数据与句柄单例",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -1480,7 +1480,7 @@ object KeyAttestationHoneyBadger {
             HoneyBadgerFinding(
                 id = "att_binder_aidl",
                 domain = "attestation",
-                title = "Native libbinder_ndk Keystore2 AIDL 元数据与句柄单例审计",
+                title = "原生密钥库 AIDL 元数据与句柄单例",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -1495,7 +1495,7 @@ object KeyAttestationHoneyBadger {
             HoneyBadgerFinding(
                 id = "att_binder_aidl",
                 domain = "attestation",
-                title = "Native libbinder_ndk Keystore2 AIDL 元数据与句柄单例审计",
+                title = "原生密钥库 AIDL 元数据与句柄单例",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -1730,7 +1730,7 @@ object KeyAttestationHoneyBadger {
             hardIssues.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_rot_vbmeta",
                 domain = "attestation",
-                title = "RootOfTrust ↔ GBL/vbmeta 摘要与同源安全补丁核验",
+                title = "信任根摘要与同源安全补丁一致性",
                 tier = 1,
                 score = 70,
                 verdict = "DETECTED",
@@ -1745,7 +1745,7 @@ object KeyAttestationHoneyBadger {
             softIssues.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_rot_vbmeta",
                 domain = "attestation",
-                title = "RootOfTrust ↔ GBL/vbmeta 摘要与同源安全补丁核验",
+                title = "信任根摘要与同源安全补丁一致性",
                 tier = 2,
                 score = 30,
                 verdict = "SUSPICIOUS",
@@ -1760,7 +1760,7 @@ object KeyAttestationHoneyBadger {
             else -> HoneyBadgerFinding(
                 id = "att_rot_vbmeta",
                 domain = "attestation",
-                title = "RootOfTrust ↔ GBL/vbmeta 摘要与同源安全补丁核验",
+                title = "信任根摘要与同源安全补丁一致性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -1781,7 +1781,7 @@ object KeyAttestationHoneyBadger {
             ?: return HoneyBadgerFinding(
                 id = "att_sentinel_immutability",
                 domain = "attestation",
-                title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                title = "持久化哨兵密钥链不可变性监测",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -1813,7 +1813,7 @@ object KeyAttestationHoneyBadger {
                 return HoneyBadgerFinding(
                     id = "att_sentinel_immutability",
                     domain = "attestation",
-                    title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                    title = "持久化哨兵密钥链不可变性监测",
                     tier = 1,
                     score = 0,
                     verdict = "UNAVAILABLE",
@@ -1860,7 +1860,7 @@ object KeyAttestationHoneyBadger {
                     return HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
-                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        title = "持久化哨兵密钥链不可变性监测",
                         tier = 1,
                         score = 70,
                         verdict = "DETECTED",
@@ -1875,7 +1875,7 @@ object KeyAttestationHoneyBadger {
                 HoneyBadgerFinding(
                     id = "att_sentinel_immutability",
                     domain = "attestation",
-                    title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                    title = "持久化哨兵密钥链不可变性监测",
                     tier = 1,
                     score = 0,
                     verdict = "CLEAN",
@@ -1907,7 +1907,7 @@ object KeyAttestationHoneyBadger {
                     certMutated || !sentinelSignOk -> HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
-                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        title = "持久化哨兵密钥链不可变性监测",
                         tier = 1,
                         score = 70,
                         verdict = "DETECTED",
@@ -1926,7 +1926,7 @@ object KeyAttestationHoneyBadger {
                     keyReplaced -> HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
-                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        title = "持久化哨兵密钥链不可变性监测",
                         tier = 1,
                         score = 65,
                         verdict = "DETECTED",
@@ -1941,7 +1941,7 @@ object KeyAttestationHoneyBadger {
                     else -> HoneyBadgerFinding(
                         id = "att_sentinel_immutability",
                         domain = "attestation",
-                        title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                        title = "持久化哨兵密钥链不可变性监测",
                         tier = 1,
                         score = 0,
                         verdict = "CLEAN",
@@ -1958,7 +1958,7 @@ object KeyAttestationHoneyBadger {
             HoneyBadgerFinding(
                 id = "att_sentinel_immutability",
                 domain = "attestation",
-                title = "持久化哨兵密钥不可变性监测 (ReAttest 篡改监测)",
+                title = "持久化哨兵密钥链不可变性监测",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -1980,7 +1980,7 @@ object KeyAttestationHoneyBadger {
             ?: return HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
-                title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
+                title = "密钥证明协议边界与单次使用约束",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -2164,7 +2164,7 @@ object KeyAttestationHoneyBadger {
             hard.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
-                title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
+                title = "密钥证明协议边界与单次使用约束",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -2179,7 +2179,7 @@ object KeyAttestationHoneyBadger {
             !ch0Ok && !ch128Ok -> HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
-                title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
+                title = "密钥证明协议边界与单次使用约束",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -2194,7 +2194,7 @@ object KeyAttestationHoneyBadger {
             else -> HoneyBadgerFinding(
                 id = "att_keymint_bounds",
                 domain = "attestation",
-                title = "KeyMint 协议边界 (128B/129B · 单次密钥 · X25519/Ed25519)",
+                title = "密钥证明协议边界与单次使用约束",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -2217,7 +2217,7 @@ object KeyAttestationHoneyBadger {
             return HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
-                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                title = "强安全芯片算法禁区与硬件约束",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -2233,7 +2233,7 @@ object KeyAttestationHoneyBadger {
             ?: return HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
-                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                title = "强安全芯片算法禁区与硬件约束",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -2322,7 +2322,7 @@ object KeyAttestationHoneyBadger {
             hard.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
-                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                title = "强安全芯片算法禁区与硬件约束",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -2337,7 +2337,7 @@ object KeyAttestationHoneyBadger {
             soft.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
-                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                title = "强安全芯片算法禁区与硬件约束",
                 tier = 2,
                 score = 25,
                 verdict = "SUSPICIOUS",
@@ -2352,7 +2352,7 @@ object KeyAttestationHoneyBadger {
             else -> HoneyBadgerFinding(
                 id = "att_strongbox_limits",
                 domain = "attestation",
-                title = "StrongBox 硬件禁区算法与并发槽位/LRU 驱逐探测",
+                title = "强安全芯片算法禁区与硬件约束",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -3029,11 +3029,11 @@ object KeyAttestationHoneyBadger {
             return HoneyBadgerFinding(
                 id = "att_omk_binder_oracle",
                 domain = "attestation",
-                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                title = "密钥库操作句柄生命周期与异常链一致性",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
-                summary = "libbinder_ndk Keystore2 TEE 通道不可达，跳过 OMK 蜜罐探针",
+                summary = "libbinder_ndk Keystore2 TEE 通道不可达，跳过操作句柄与异常链校验",
                 evidence = raw.take(260),
                 code = "A9",
                 phase = 4,
@@ -3114,7 +3114,7 @@ object KeyAttestationHoneyBadger {
             hard.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_omk_binder_oracle",
                 domain = "attestation",
-                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                title = "密钥库操作句柄生命周期与异常链一致性",
                 tier = 1,
                 score = 80,
                 verdict = "DETECTED",
@@ -3129,7 +3129,7 @@ object KeyAttestationHoneyBadger {
             soft.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_omk_binder_oracle",
                 domain = "attestation",
-                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                title = "密钥库操作句柄生命周期与异常链一致性",
                 tier = 2,
                 score = 35,
                 verdict = "SUSPICIOUS",
@@ -3144,7 +3144,7 @@ object KeyAttestationHoneyBadger {
             else -> HoneyBadgerFinding(
                 id = "att_omk_binder_oracle",
                 domain = "attestation",
-                title = "Keystore2 合成句柄与异常链蜜罐预言机 (OhMyKeymint)",
+                title = "密钥库操作句柄生命周期与异常链一致性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -3459,7 +3459,7 @@ object KeyAttestationHoneyBadger {
             hardIssues.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_rkp_crl_egreen",
                 domain = "attestation",
-                title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                title = "远程配置、证书吊销与启动态判别",
                 tier = 1,
                 score = 70,
                 verdict = "DETECTED",
@@ -3474,7 +3474,7 @@ object KeyAttestationHoneyBadger {
             softIssues.isNotEmpty() -> HoneyBadgerFinding(
                 id = "att_rkp_crl_egreen",
                 domain = "attestation",
-                title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                title = "远程配置、证书吊销与启动态判别",
                 tier = 2,
                 score = 30,
                 verdict = "SUSPICIOUS",
@@ -3489,7 +3489,7 @@ object KeyAttestationHoneyBadger {
             priorAttHardBreak -> HoneyBadgerFinding(
                 id = "att_rkp_crl_egreen",
                 domain = "attestation",
-                title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                title = "远程配置、证书吊销与启动态判别",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -3504,7 +3504,7 @@ object KeyAttestationHoneyBadger {
             else -> HoneyBadgerFinding(
                 id = "att_rkp_crl_egreen",
                 domain = "attestation",
-                title = "RKP ProvisioningInfo / Google CRL / eGreen↔fOrange 判别与 API 36 MODULE_HASH",
+                title = "远程配置、证书吊销与启动态判别",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",

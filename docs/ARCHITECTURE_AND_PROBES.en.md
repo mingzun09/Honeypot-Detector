@@ -1,4 +1,4 @@
-# Honeypot Detector v2.3 Architecture, Honeypot Probe Principles & Compatibility Guide
+# Honeypot Detector v2.4 Architecture, Honeypot Probe Principles & Compatibility Guide
 
 [简体中文](ARCHITECTURE_AND_PROBES.md) · **English** · [繁體中文](ARCHITECTURE_AND_PROBES.zh-TW.md) · [日本語](ARCHITECTURE_AND_PROBES.ja.md)
 
@@ -14,7 +14,7 @@ Inside a non-root `untrusted_app` sandbox, running probes in arbitrary order ind
 3. Calling `setpriority(PRIO_USER, my_uid, +10)` on one's own UID permanently lowers scheduling priority without requiring privileges (passing `-20` instead fails with `-EACCES` *after* `find_user()`, giving an equivalent zero-side-effect oracle);
 4. Running concurrent `Signature.initSign()` hardware-slot stress tests before standard KeyMint attestation can trigger secure-element LRU eviction and disturb normal key operations.
 
-Accordingly, `v2.3.1` enforces the following strict topological order across [hb_engine.c](../native-core/src/hb_engine.c), [hb_snapshot.c](../native-core/src/hb_snapshot.c), and [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) (freezing Phase 0–1 native snapshots first, then fanning out 5 independent Binder/isolated-process engines concurrently for 50%–70% speedup with zero self-pollution):
+Accordingly, `v2.4.0` enforces the following strict topological order across [hb_engine.c](../native-core/src/hb_engine.c), [hb_snapshot.c](../native-core/src/hb_snapshot.c), and [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) (freezing Phase 0–1 native snapshots first, then fanning out 6 independent Binder/isolated-process engines concurrently for 50%–70% speedup with zero self-pollution):
 
 | Phase | Mode | Execution & Isolation Mechanism | Consumer Probes |
 | :--- | :--- | :--- | :--- |
@@ -24,7 +24,7 @@ Accordingly, `v2.3.1` enforces the following strict topological order across [hb
 | **Phase 2** | Consolidated | Generates the standard KeyMint matrix once (process-cached CRL/VINTF, dead keygens removed) and performs read-only ART / PMS / Settings audits | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
 | **Phase 3** | Segmented | Low/medium side-effect targeted provocations: `A4` (Native `libbinder_ndk`), `B11` (`@lsp_dex2oat` socket), `C2` (zero-`malloc` `fork()` `mmap` + `W_OK`), `C4` (`renameat2`), `C9` (`inotify` `fdinfo` `sdev`/`ino`/`fhandle`), `B6` (`setpriority(-20)` + anchor UIDs), `D2S` (SELinux enforcing check) | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
 | **Phase 4** | Segmented | High side-effect strong isolation: strict serial KeyMint order `A6 → A5 → A9+` (`finally` drains handles and deletes temporary aliases); `D4` (`MIDR_EL1` core-pinned), `D1A` (`PROT_NONE` guard page + `SIGSYS`), `D5` (zero-`malloc` 32MB cold pages + `__NR_truncate`), and `B14` (zero-`malloc` CPU-0-pinned 4-pair ABBA Tosya step oracle) each run in an independent disposable `fork()` child | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | Segmented | Cross-process isolation (off-main-thread Binder IPC): `B2` runs in a short-lived UI-less `:probe_b2` process; `B9`/`B13`/`D1`/`D2+` run in sanctioned `AppZygote` (`u:r:app_zygote:s0`) and `IsolatedProcess` (`u:r:isolated_app:s0`) | `B2`, `B9`, `B13`, `D1`, `D2+` |
+| **Phase 5** | Segmented | Cross-process isolation (off-main-thread Binder IPC): `B2` runs in `:probe_b2`; `B15` runs in matched-46B cold-start `IoN`/`IoI` processes; `B9`/`B13`/`D1`/`D2+` run in sanctioned `AppZygote` (`u:r:app_zygote:s0`) and `IsolatedProcess` (`u:r:isolated_app:s0`) | `B2`, `B9`, `B13`, `B15`, `D1`, `D2+` |
 
 ---
 
@@ -64,7 +64,7 @@ Accordingly, `v2.3.1` enforces the following strict topological order across [hb
   - **`A9+` `TAG_EARLY_BOOT_ONLY` (Tier 1)**: Generates a key tagged `0x70000131` and invokes `createOperation()`, verifying real hardware rejects post-boot use with `EX_SERVICE_SPECIFIC(-73 EARLY_BOOT_ENDED)`;
   - **`OMK-4` / `OMK-5` (Tier 2)**: Normalizes 15×16B `AES-GCM update()` latency against a 5-call `getInterfaceVersion()` null-TA Binder RTT baseline, plus QTI SoC-gated 17/35-slot & `TAG_MIN_SECONDS_BETWEEN_OPS` differentials.
 
-### Domain B: Zygisk Next / LSPosed / Bionic Linker / ART / Remote `system_server` / Tosya (`B1–B14`)
+### Domain B: Runtime, Process Memory & System Services (`B1–B15`)
 
 - **`B1` (Core ELF `smaps` 3D Physical Invariants)**:
   - Audits the 6 Zygote-preloaded core ELFs (`app_process64`, `libc.so`, `libandroid_runtime.so`, `libart.so`, `libbinder.so`, `linker64`), verifying zero dirty/anonymous pages in `r-xp`, zero `Private_Dirty` in exact `PT_GNU_RELRO` ranges, ARMv9 BTI `PT_NOTE` ↔ `VmFlags: bt` alignment, and **ZN-4 full-ELF `PT_GNU_RELRO` anonymization + orphan `---p` same-inode shadow backup VMA symmetry**.
@@ -77,7 +77,7 @@ Accordingly, `v2.3.1` enforces the following strict topological order across [hb
   - `B5` audits `R_AARCH64_JUMP_SLOT` GOT entries across up to 256 loaded ELFs, Phase 0b disk-vs-memory `.text` bytes, read-only sealed non-JIT `memfd`s, and non-`/dev/socket/` `SO_PEERCRED uid==0` sockets.
 - **`B6` / `B7` / `B8` (Remote `system_server`, Cross-Service Consistency & `find_user`)**:
   - `B6` combines non-degrading `setpriority(PRIO_USER, u, -20)` profile-aware scanning with zero-permission live `MediaProvider`/Launcher anchor UIDs;
-  - `B7` cross-checks `Settings.Global.ADB_ENABLED` (`call` vs `query`), Bionic `init.svc.adbd`, sticky `USB_STATE` (`RECEIVER_NOT_EXPORTED` safe), and read-only system `InstallSourceInfo` signatures;
+  - `B7` cross-checks `Settings.Global.ADB_ENABLED` (`call` vs `query`, automatically aware of Android 17 / API 37+ native redaction to `0`), Bionic `init.svc.adbd`, sticky `USB_STATE` (`RECEIVER_NOT_EXPORTED` safe), and read-only system `InstallSourceInfo` signatures;
   - `B8` checks `PackageManager` equivalence classes, `IWebViewUpdateService`, ART pure-Java `Modifier.isNative`, **LSP-A1 `Resources()`/`TypedArray(Resources)` constructor `PROTECTED` mutation**, and `ApplicationPackageManager.mPM` proxy class.
 - **`B9` (`AppZygote` Dynamic SEPolicy & AOSP CTS `neverallow` Oracle — `ZN-1` + `LSP-B2`)**:
   - Dynamically parses `/sys/fs/selinux/class/*/index` and `perms/*` inside `u:r:app_zygote:s0` (zero hardcoded indices across Android 13–18), probing `unshare_lock_file`, `lsposed_file`, and CTS `neverallow` edges (`system_server:self execmem`, `zygote:self sys_chroot + nsfs:{open,read}`, `system_server -> apk_data_file:file execute`; excludes legitimate AOSP `zygote:self execmem` for ART JIT).
@@ -91,8 +91,10 @@ Accordingly, `v2.3.1` enforces the following strict topological order across [hb
   - Executes in Phase 5 (`AppZygote` + `IsolatedProcess`) with zero uninstall/stale-dir FPs and strict separation from `fgetpriority`:
   - **`TSY-T2` (`AppZygote` `cgroup.events` `populated 1` ↔ `getpriority` Selective Split)**: Completely drops `lstat`/`st_nlink >= 3` (which false-positives on stale empty `pid_*` dirs surviving app exit/uninstall) and instead requires reading `"populated 1"` from `uid_<U>/cgroup.events` (verified against self-anchor `uid_<my_uid>/cgroup.events`, degrading cleanly to `UNAVAILABLE` with `errno=13` on stock AOSP / Android 18 without `cgroup_v2:file read`). Requires 5ms 2-pass anti-race confirmation AND `prioVisibleOther > 0` so blanket `fgetpriority` (`prioVisibleOther == 0`, handled by `B6`) is never attributed to Tosya;
   - **`TSY-T1` (`IsolatedProcess` ART Profile Split)**: Guarded by a `mountinfo` `curTmpfs` check (auto-skips under Zygote `appDataIsolation` `tmpfs` mounts), cross-checks `/data/misc/profiles/cur/0/<pkg>` & `/data/misc/profiles/ref/<pkg>` vs `/data/user{,_de}`.
-- **`B14` (Tosya `find_user` `<10000` Threshold Step-Cliff Oracle — `TSY-H1`, Tier 2)**:
-  - Targets `Tosya/src/hooks_asm.S` `cmp w0, #10000; b.lo .Lfu_orig` vs `tosya_find_user_ruled()` (RCU + constant-shape hash table scan + `orig_find_user`) inside a Phase 4 disposable zero-`malloc` `fork()` child pinned to `CPU 0`: enforces an `otherAppVisible >= 2` anti-`fgetpriority` gate, picks 5 verified absent (`-ESRCH`) UIDs, and runs 3 consecutive rounds of 4-pair symmetric ABBA batches (`ctrl_lo 8998→9998`, `ctrl_hi 19997→19998` flat `< max(8ns, 3%)`; `X1 9998→19998` & `X2 9997→19997` positive `>= +8ns & >= +5%`, SNR `>= 3.5×`, X1/X2 ratio `<= 2.5×`, 3/3 rounds). Verified on OnePlus 15 (`Seccomp=2`): `+13.1%–14.1%` / SNR `15×–27×` on ruled Tosya vs `+0.8%–1.7%` unruled.
+- **`B14` (User Priority Threshold Boundary Step Anomaly — Tier 2)**:
+  - Runs inside a Phase 4 disposable zero-`malloc` `fork()` child pinned to `CPU 0`: enforces an `otherAppVisible >= 2` anti-blanket gate, picks 5 verified absent (`-ESRCH`) UIDs, and runs 3 consecutive rounds of 4-pair symmetric ABBA batches (`ctrl_lo 8998→9998`, `ctrl_hi 19997→19998` flat `< max(8ns, 3%)`; `X1 9998→19998` & `X2 9997→19997` positive `>= +8ns & >= +5%`, SNR `>= 3.5×`, X1/X2 ratio `<= 2.5×`, 3/3 rounds).
+- **`B15` (Early Process I/O Accounting & Channel Audit — `early_io_accounting`, Tier 2)**:
+  - Builds a 3-layer OEM-FP-resistant engine on Linux `task_io_accounting` ([hb_io_early.c](../app/src/main/cpp/hb_io_early.c) + [EarlyIoProbes.kt](../app/src/main/java/com/scdetector/app/EarlyIoProbes.kt)), temporarily toggling `prctl(PR_SET_DUMPABLE, 1)` during sampling and immediately restoring `0` on Release APKs: ① in-process pure-`ioctl` Binder zero-delta self-check (0% OEM startup coupling); ② exact kernel `signal->ioac` dead-thread conservation law (`whole - Σother_live - (self_before + {1, N})`); ③ earliest `HbAppComponentFactory.instantiateClassLoader()` main-thread `/proc/self/task/<pid>/io` differential across equal-length `46/46`-byte normal (`IoN`) vs Main-Zygote isolated (`IoI`) processes requiring `dSyscr >= 5 && dSyscw >= 4 && dWriteBytes == 0 && dIpcWchar ∈ [-128, dSyscw * 28]` (separating `3–28 B/write` binary socket handshakes from `40–150+ B/write` OEM `logd` text logs) confirmed across `2/2` fresh-PID cold starts (verified on OnePlus 15 A/B: `0/100 CLEAN` with modules disabled vs `dW=+5, dIpcW=+18 B, avgW=3.6 B/w` when Zygisk+LSPosed active un-scoped; clean stock `PLC110`: `dR=+2, dW=-1, dIpcW=-52 B` `CLEAN`).
 - **`B5+` & `B8+`/`B8A` Upgrades**:
   - `B5+` lifts `.text` verification to **32MB** (full `libart.so`), adds `DT_RELA R_AARCH64_GLOB_DAT` (`STT_FUNC`) auditing for `-fno-plt` binaries, and enforces `dladdr` function-entry alignment on critical syscall wrappers;
   - `B8+` / `B8A` add WebView/Launcher/MediaProvider/IME/A11y cross-service visibility, full OEM `PackageManager` superclass traversal, and `ActivityThread.sPackageManager` proxy checks.
@@ -111,8 +113,8 @@ Accordingly, `v2.3.1` enforces the following strict topological order across [hb
   - Reuses Phase 1 `O_PATH` FDs to read `/proc/self/fdinfo/<pfd>` (`fs/proc/fd.c`) and `statfs("/proc/self/fd/<pfd>")` (`f_type`/`f_fsid`), cross-checking against `statx` and `mountinfo` across both EROFS and EXT4 partitions.
 - **`C8` (Kasumi Directory `lseek` & Linear `d_off` `SPOOF`-Piercing Oracle — `KSM-T1`)**:
   - Exploits `Rouyashiki/Kasumi` (API 19) unconditionally overriding `llseek`/`iterate_shared` on overlaid directories even for `KASUMI_POLICY_SCOPE_SPOOF` callers: audits 20+ RO system dirs for ① non-idempotent `lseek(0, SEEK_END)` × 3 returning `1, 2, 3`, ② fresh `dirfd` `lseek(12, SEEK_SET) == -EINVAL`, and ③ unphysical linear `+1` `d_off` (`1, 2, 3, 4`) on pure EROFS/EXT4 directories (verified 0/21 FP on OnePlus 15).
-- **`C9` (`inotify` `fdinfo` Kernel Backing `sdev`/`ino`/`fhandle` Oracle — `KSM-T4`)**:
-  - Reads Linux `fs/notify/fdinfo.c` kernel-side `sdev` (`(major << 20) | minor`), `ino`, and per-superblock `fhandle-bytes:` across watched RO dirs & hotspot files, catching `sdev`/`ino` mismatches, `[0xC0000000, 0xFFFFFF00)` synthetic inodes, missing `fhandle-bytes:` relative to superblock baseline, and `-EOPNOTSUPP`.
+- **`C9` (Inotify Backing Device/Inode & File-Handle Audit — `vfs_inotify_fdinfo`)**:
+  - Reads Linux `fs/notify/fdinfo.c` kernel-side `sdev` (`(major << 20) | minor`), `ino`, and per-superblock `fhandle-bytes:` across non-symlink RO targets (skipping `S_ISLNK`, passing `IN_ATTRIB | IN_DONT_FOLLOW`, and checking canonical `O_PATH` `readlink` against OEM overlays), catching `sdev`/`ino` mismatches, `[0xC0000000, 0xFFFFFF00)` synthetic inodes, missing `fhandle-bytes:`, and `-EOPNOTSUPP`.
 
 ### Domain D: Kernel Base, SELinux & ABI Foundation (`D1–D6`)
 

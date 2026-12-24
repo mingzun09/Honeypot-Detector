@@ -109,7 +109,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_prio_anchors",
                 domain = "ksu_abi",
-                title = "存活系统锚点 UID (MediaProvider/Launcher) 反制 fgetpriority",
+                title = "核心存活系统锚点 UID 优先级查询",
                 tier = 1,
                 score = 60,
                 verdict = "DETECTED",
@@ -124,7 +124,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_prio_anchors",
                 domain = "ksu_abi",
-                title = "存活系统锚点 UID (MediaProvider/Launcher) 反制 fgetpriority",
+                title = "核心存活系统锚点 UID 优先级查询",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -168,14 +168,18 @@ object HmaRemoteHoneyBadger {
         }.getOrNull()
         val usbAdb = usbSticky?.getBooleanExtra("adb", false) == true
 
-        if (adbEnabled == 0 && adbWifi == 0 && (initSvcAdbd == "running" || usbAdb)) {
+        // On Android 17 (API 37 / A17 QPR3+), SettingsProvider intentionally redacts ADB_ENABLED /
+        // adb_wifi_enabled to 0 for non-privileged apps even when USB debugging is legitimately active!
+        // Skip the cross-channel ADB_ENABLED==0 check on API >= 37 (still keep call() vs query() & InstallSource).
+        val adbRedactedApi37 = Build.VERSION.SDK_INT >= 37
+        if (!adbRedactedApi37 && adbEnabled == 0 && adbWifi == 0 && (initSvcAdbd == "running" || usbAdb)) {
             // Re-verify once after 80ms to eliminate transient USB-toggle teardown race on clean devices
             runCatching { Thread.sleep(80) }
             adbEnabled = runCatching { Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, -1) }.getOrDefault(-1)
             adbWifi = runCatching { Settings.Global.getInt(cr, "adb_wifi_enabled", 0) }.getOrDefault(0)
             initSvcAdbd = readSysProp("init.svc.adbd")
             if (adbEnabled == 0 && adbWifi == 0 && (initSvcAdbd == "running" || usbAdb)) {
-                hard += "SettingsProvider split-brain: ADB_ENABLED=0 yet init.svc.adbd='$initSvcAdbd' usbAdb=$usbAdb (HMA Settings hook!)"
+                hard += "SettingsProvider split-brain: ADB_ENABLED=0 yet init.svc.adbd='$initSvcAdbd' usbAdb=$usbAdb"
             }
         }
 
@@ -259,6 +263,7 @@ object HmaRemoteHoneyBadger {
         val raw = JSONObject().apply {
             put("adbEnabled", adbEnabled)
             put("adbWifi", adbWifi)
+            put("adbRedactedApi37", adbRedactedApi37)
             put("initSvcAdbd", initSvcAdbd)
             put("usbAdb", usbAdb)
             put("callAdb", callAdb ?: "")
@@ -271,7 +276,8 @@ object HmaRemoteHoneyBadger {
             put("ownSigMismatch", ownSigMismatch)
         }.toString()
 
-        val ev = "adb(settings=$adbEnabled,wifi=$adbWifi,adbd=$initSvcAdbd,usb=$usbAdb,q=$queryAdb) " +
+        val ev = "adb(settings=$adbEnabled,wifi=$adbWifi,adbd=$initSvcAdbd,usb=$usbAdb,q=$queryAdb" +
+            (if (adbRedactedApi37) ",api37Redact=true" else "") + ") " +
             "installSrc(sysChecked=$sysPkgsChecked,spoofed=$sysPkgSpoofed,own=$ownInstallerNew)" +
             if (hard.isNotEmpty()) " | ERR=${hard.joinToString("; ")}" else ""
 
@@ -280,7 +286,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_settings_install_src",
                 domain = "zygisk_art",
-                title = "SettingsProvider↔adbd 裂脑与 InstallSource 签名闭环 (HMA-OSS)",
+                title = "系统调试设置一致性与安装来源签名闭环",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -295,7 +301,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_settings_install_src",
                 domain = "zygisk_art",
-                title = "SettingsProvider↔adbd 裂脑与 InstallSource 签名闭环 (HMA-OSS)",
+                title = "系统调试设置一致性与安装来源签名闭环",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -367,7 +373,7 @@ object HmaRemoteHoneyBadger {
         if (!webViewPkg.isNullOrEmpty()) {
             webViewInPms = verifyInPms(webViewPkg)
             if (!webViewInPms) {
-                hard += "IWebViewUpdateService reported '$webViewPkg' yet PMS threw NameNotFoundException (HMA split!)"
+                hard += "IWebViewUpdateService reported '$webViewPkg' yet PMS threw NameNotFoundException (visibility split)"
             }
         }
 
@@ -454,7 +460,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_multiservice_matrix",
                 domain = "zygisk_art",
-                title = "多系统服务包可见性交叉与 PMS 单调性审计 (HMA-OSS)",
+                title = "多系统服务包可见性与列表单调性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -469,7 +475,7 @@ object HmaRemoteHoneyBadger {
             HoneyBadgerFinding(
                 id = "hma_multiservice_matrix",
                 domain = "zygisk_art",
-                title = "多系统服务包可见性交叉与 PMS 单调性审计 (HMA-OSS)",
+                title = "多系统服务包可见性与列表单调性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",

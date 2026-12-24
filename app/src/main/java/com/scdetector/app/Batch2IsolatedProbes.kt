@@ -210,7 +210,7 @@ object Batch2IsolatedRunner {
             return HoneyBadgerFinding(
                 id = "zygisk_linker_lifo",
                 domain = "zygisk_mem",
-                title = "无 UI 隔离进程 LinkerBlockAllocator LIFO 空洞挑衅",
+                title = "隔离进程链接器槽位分配与匿名页校验",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -228,7 +228,7 @@ object Batch2IsolatedRunner {
             return HoneyBadgerFinding(
                 id = "zygisk_linker_lifo",
                 domain = "zygisk_mem",
-                title = "无 UI 隔离进程 LinkerBlockAllocator LIFO 空洞挑衅",
+                title = "隔离进程链接器槽位分配与匿名页校验",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -263,7 +263,7 @@ object Batch2IsolatedRunner {
             lifoHit > 0 || counterMis > 0 || pureElf > 0 || pureExec > 0 -> HoneyBadgerFinding(
                 id = "zygisk_linker_lifo",
                 domain = "zygisk_mem",
-                title = "无 UI 隔离进程 LinkerBlockAllocator LIFO 空洞挑衅",
+                title = "隔离进程链接器槽位分配与匿名页校验",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -279,7 +279,7 @@ object Batch2IsolatedRunner {
             else -> HoneyBadgerFinding(
                 id = "zygisk_linker_lifo",
                 domain = "zygisk_mem",
-                title = "无 UI 隔离进程 LinkerBlockAllocator LIFO 空洞挑衅",
+                title = "隔离进程链接器槽位分配与匿名页校验",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -298,7 +298,7 @@ object Batch2IsolatedRunner {
         HoneyBadgerFinding(
             id = "zn_lsp_sepolicy_oracle",
             domain = "zygisk_mem",
-            title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+            title = "全局 SELinux 策略类型与越权规则审计",
             tier = 1,
             score = 0,
             verdict = "UNAVAILABLE",
@@ -312,7 +312,7 @@ object Batch2IsolatedRunner {
         HoneyBadgerFinding(
             id = "ksu_appzygote_selinux",
             domain = "ksu_abi",
-            title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+            title = "隔离孵化器安全策略与状态页一致性",
             tier = 1,
             score = 0,
             verdict = "UNAVAILABLE",
@@ -326,7 +326,7 @@ object Batch2IsolatedRunner {
         HoneyBadgerFinding(
             id = "ksu_cross_process_diff",
             domain = "ksu_vfs",
-            title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+            title = "多进程只读挂载与目录视野差分异常",
             tier = 1,
             score = 0,
             verdict = "UNAVAILABLE",
@@ -340,7 +340,7 @@ object Batch2IsolatedRunner {
         HoneyBadgerFinding(
             id = "tosya_kernel_hiding",
             domain = "ksu_abi",
-            title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+            title = "隔离视角配置镜像与活体进程一致性",
             tier = 1,
             score = 0,
             verdict = "UNAVAILABLE",
@@ -488,7 +488,7 @@ object Batch2IsolatedRunner {
             d1Hits += "u:r:su:s0 granted privileged/permissive policy (allow=0x${suAllow.toString(16)} flags=$suFlags vs base=0x${baseAllow.toString(16)})"
         }
         if (ksuRc > 0 || (ksuFlags and 1) != 0 || ksuAllow > 0L || (ctxCtrlOk && (ctxKsuRc > 0 || ctxKsuFileRc > 0))) {
-            d1Hits += "injected KSU sepolicy type active (accRc=$ksuRc ctxKsu=$ctxKsuRc ctxKsuFile=$ctxKsuFileRc)"
+            d1Hits += "non-stock privileged SELinux type active (accRc=$ksuRc ctxKsu=$ctxKsuRc ctxKsuFile=$ctxKsuFileRc)"
         }
         if (magRc > 0 || (magFlags and 1) != 0 || magAllow > 0L || (ctxCtrlOk && (ctxMagRc > 0 || ctxMagFileRc > 0))) {
             d1Hits += "injected Magisk sepolicy type active (accRc=$magRc ctxMag=$ctxMagRc ctxMagFile=$ctxMagFileRc)"
@@ -525,7 +525,7 @@ object Batch2IsolatedRunner {
                 d1Hits += "J2 avd.seqno($avdSeqno) != mmap.policyload($mmPl) (selinux_hide fake_status split!)"
             }
             if (avdSeqno >= 4L && ((rdOk == 1 && rdPl == 0L) || (mmOk == 1 && mmPl == 0L))) {
-                d1Hits += "J2 silent kernel policydb reload desync: avd.seqno=$avdSeqno while status.policyload(rd=$rdPl,mm=$mmPl)==0 (KSU late-load/selinux_hide!)"
+                d1Hits += "silent kernel policydb reload desync: avd.seqno=$avdSeqno while status.policyload(rd=$rdPl,mm=$mmPl)==0"
             }
             if (mmOk == 1 && mmOffErr != 5) {
                 d1Hits += "status mmap(offset=pg) err=$mmOffErr != native EIO(5) (fake_status!)"
@@ -555,7 +555,7 @@ object Batch2IsolatedRunner {
             d1Hits.isNotEmpty() -> HoneyBadgerFinding(
                 id = "ksu_appzygote_selinux",
                 domain = "ksu_abi",
-                title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+                title = "隔离孵化器安全策略与状态页一致性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -571,7 +571,7 @@ object Batch2IsolatedRunner {
             azPlSusp -> HoneyBadgerFinding(
                 id = "ksu_appzygote_selinux",
                 domain = "ksu_abi",
-                title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+                title = "隔离孵化器安全策略与状态页一致性",
                 tier = 2,
                 score = 35,
                 verdict = "SUSPICIOUS",
@@ -587,7 +587,7 @@ object Batch2IsolatedRunner {
             az.has("error") || (!ctxCtrlOk && stOpenErr != 0 && (accBase?.optInt("rc", -1) ?: -1) <= 0) -> HoneyBadgerFinding(
                 id = "ksu_appzygote_selinux",
                 domain = "ksu_abi",
-                title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+                title = "隔离孵化器安全策略与状态页一致性",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -603,7 +603,7 @@ object Batch2IsolatedRunner {
             else -> HoneyBadgerFinding(
                 id = "ksu_appzygote_selinux",
                 domain = "ksu_abi",
-                title = "AppZygote (u:r:app_zygote) SELinux 策略与 fake_status 预言机",
+                title = "隔离孵化器安全策略与状态页一致性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -631,7 +631,7 @@ object Batch2IsolatedRunner {
             b9Hits += "ZN-1 exclusive SELinux type u:object_r:unshare_lock_file:s0 present in policydb!"
         }
         if (ctxCtrlOk && ctxLsposedFileRc > 0) {
-            b9Hits += "LSP-B2 exclusive SELinux type u:object_r:lsposed_file:s0 present in policydb!"
+            b9Hits += "non-stock SELinux file type u:object_r:lsposed_file:s0 present in policydb!"
         }
         if (ssApkExec == 1) {
             b9Hits += "LSP-B2 CTS neverallow violation: system_server -> apk_data_file:file execute allowed!"
@@ -667,7 +667,7 @@ object Batch2IsolatedRunner {
             b9Hits.isNotEmpty() -> HoneyBadgerFinding(
                 id = "zn_lsp_sepolicy_oracle",
                 domain = "zygisk_mem",
-                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                title = "全局 SELinux 策略类型与越权规则审计",
                 tier = 1,
                 score = 70,
                 verdict = "DETECTED",
@@ -683,7 +683,7 @@ object Batch2IsolatedRunner {
             az.has("error") || (!ctxCtrlOk && (accBase?.optInt("rc", -1) ?: -1) <= 0) -> HoneyBadgerFinding(
                 id = "zn_lsp_sepolicy_oracle",
                 domain = "zygisk_mem",
-                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                title = "全局 SELinux 策略类型与越权规则审计",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -699,7 +699,7 @@ object Batch2IsolatedRunner {
             else -> HoneyBadgerFinding(
                 id = "zn_lsp_sepolicy_oracle",
                 domain = "zygisk_mem",
-                title = "Zygisk Next / LSPosed 全局 SEPolicy 与 CTS neverallow 预言机",
+                title = "全局 SELinux 策略类型与越权规则审计",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -736,11 +736,11 @@ object Batch2IsolatedRunner {
 
         val b13Anoms = mutableListOf<String>()
         if (isoProfHits > 0) {
-            b13Anoms += "TSY-T1 Tosya Profile↔Data split: $isoProfHits pkg(s) exist in profiles/{cur,ref} yet -ENOENT in /data/user{,_de} ($isoProfList)"
+            b13Anoms += "Profile↔Data mirror split: $isoProfHits pkg(s) exist in profiles/{cur,ref} yet -ENOENT in /data/user{,_de} ($isoProfList)"
         }
-        // Strictly distinguish selective per-UID Tosya hiding (prioVisibleOther > 0) from blanket fgetpriority (prioVisibleOther == 0, handled by B6)!
+        // Strictly distinguish selective per-UID hiding (prioVisibleOther > 0) from blanket hiding (prioVisibleOther == 0, handled by B6)!
         if (azCgSelective) {
-            b13Anoms += "TSY-T2 Tosya selective cgroup.events(populated=1)/getpriority split: $azCgSplitHits/$azCgActiveOther live UID(s) [$azCgSplitList] hidden while $azCgPrioVisOther sibling UID(s) remain visible"
+            b13Anoms += "Selective cgroup.events(populated=1)/getpriority split: $azCgSplitHits/$azCgActiveOther live UID(s) [$azCgSplitList] hidden while $azCgPrioVisOther sibling UID(s) remain visible"
         }
 
         val b13Raw = JSONObject().apply {
@@ -757,7 +757,7 @@ object Batch2IsolatedRunner {
             b13Anoms.isNotEmpty() -> HoneyBadgerFinding(
                 id = "tosya_kernel_hiding",
                 domain = "ksu_abi",
-                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                title = "隔离视角配置镜像与活体进程一致性",
                 tier = 1,
                 score = 65,
                 verdict = "DETECTED",
@@ -773,11 +773,11 @@ object Batch2IsolatedRunner {
             !isoProfAvail && !azCgAvail -> HoneyBadgerFinding(
                 id = "tosya_kernel_hiding",
                 domain = "ksu_abi",
-                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                title = "隔离视角配置镜像与活体进程一致性",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
-                summary = "隔离沙盒 Profile(tmpfs=$isoProfTmpfs) 与 AppZygote cgroup.events(errno=$azCgSelfErr) 均受限，跳过 Tosya 确定性双联预言机",
+                summary = "隔离沙盒 Profile(tmpfs=$isoProfTmpfs) 与 AppZygote cgroup.events(errno=$azCgSelfErr) 均受限，跳过隔离视角一致性校验",
                 evidence = b13Ev,
                 code = "B13",
                 phase = 5,
@@ -789,11 +789,11 @@ object Batch2IsolatedRunner {
             azCgGlobalBlanket -> HoneyBadgerFinding(
                 id = "tosya_kernel_hiding",
                 domain = "ksu_abi",
-                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                title = "隔离视角配置镜像与活体进程一致性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
-                summary = "未见 Tosya 选择性规则隐藏（检测到全局 sibling UID find_user 阻断 $azCgSplitHits/$azCgActiveOther，属 fgetpriority 类行为，由 B6 负责归因）",
+                summary = "未见选择性单应用隐藏（检测到全局同级 UID 优先级阻断 $azCgSplitHits/$azCgActiveOther，已由 B6 负责检出）",
                 evidence = b13Ev,
                 code = "B13",
                 phase = 5,
@@ -805,7 +805,7 @@ object Batch2IsolatedRunner {
             else -> HoneyBadgerFinding(
                 id = "tosya_kernel_hiding",
                 domain = "ksu_abi",
-                title = "Tosya 内核隐藏双联预言机 (Profile↔Data · Cgroup↔getpriority)",
+                title = "隔离视角配置镜像与活体进程一致性",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",
@@ -938,7 +938,7 @@ object Batch2IsolatedRunner {
             d2Anoms.isNotEmpty() -> HoneyBadgerFinding(
                 id = "ksu_cross_process_diff",
                 domain = "ksu_vfs",
-                title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+                title = "多进程只读挂载与目录视野差分异常",
                 tier = 1,
                 score = 60,
                 verdict = "DETECTED",
@@ -954,7 +954,7 @@ object Batch2IsolatedRunner {
             az.has("error") || iso.has("error") || (azRoHash.isEmpty() && isoRoHash.isEmpty()) -> HoneyBadgerFinding(
                 id = "ksu_cross_process_diff",
                 domain = "ksu_vfs",
-                title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+                title = "多进程只读挂载与目录视野差分异常",
                 tier = 1,
                 score = 0,
                 verdict = "UNAVAILABLE",
@@ -970,7 +970,7 @@ object Batch2IsolatedRunner {
             else -> HoneyBadgerFinding(
                 id = "ksu_cross_process_diff",
                 domain = "ksu_vfs",
-                title = "三进程视角差分 (主进程 10xxx ↔ AppZygote 90xxx ↔ Isolated 99xxx)",
+                title = "多进程只读挂载与目录视野差分异常",
                 tier = 1,
                 score = 0,
                 verdict = "CLEAN",

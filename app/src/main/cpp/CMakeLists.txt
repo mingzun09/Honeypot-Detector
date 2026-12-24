@@ -48,3 +48,16 @@ foreach(CANARY hb_dummy_a hb_dummy_b)
         -Wl,-z,max-page-size=16384
     )
 endforeach()
+
+# B15: Minimal 16KB-aligned early task_io_accounting + Binder ioctl zero-delta library
+add_library(hb_io_early SHARED hb_io_early.c)
+target_include_directories(hb_io_early PRIVATE
+    "${NATIVE_CORE_DIR}/src"
+)
+target_compile_options(hb_io_early PRIVATE
+    -O2 -Wall -Wextra -Wno-unused-parameter -fvisibility=hidden -fno-use-cxa-atexit
+)
+target_link_options(hb_io_early PRIVATE
+    -Wl,-z,max-page-size=16384
+)
+target_link_libraries(hb_io_early dl)
