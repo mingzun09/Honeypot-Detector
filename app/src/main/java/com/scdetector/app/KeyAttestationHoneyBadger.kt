@@ -8,7 +8,9 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
 import android.security.keystore.StrongBoxUnavailableException
+import android.security.keystore.WrappedKeyEntry
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyFactory
@@ -16,17 +18,22 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.MGF1ParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 import kotlin.math.ln
@@ -248,7 +255,7 @@ object KeyAttestationHoneyBadger {
             isOfficialGoogleHw -> "Google Official Hardware Root"
             isHuaweiNonGms -> "OEM_NON_GMS_ROOT (Huawei CBG - Unpinned)"
             isSoftwareRoot -> "AOSP Software / Test Root"
-            else -> "Unknown / Custom Root (OMK/TS?)"
+            else -> "Unknown / Custom Root"
         }
 
         // =====================================================================
@@ -449,7 +456,7 @@ object KeyAttestationHoneyBadger {
             }
             if (!hasSbFeature && !vendorSbXml && !vintfInfo.hasStrongBox && sbAttempt.ok) {
                 hardBreak = true
-                anomalies += "device has NO StrongBox feature/VINTF yet StrongBox keygen succeeded (CustomMyKeymint fallback!)"
+                anomalies += "device has NO StrongBox feature/VINTF yet StrongBox keygen succeeded (synthetic StrongBox fallback)"
             }
 
             // TEE vs StrongBox Intermediate CA Collision & SecurityLevel check (allowing cross-gen KM versions e.g. 400 vs 300!)
@@ -463,7 +470,7 @@ object KeyAttestationHoneyBadger {
                 notes += "TEE_inter=${sha256Hex(teeInter.publicKey.encoded).take(12)} vs SB_inter=${sha256Hex(sbInter.publicKey.encoded).take(12)}"
                 if (sameInterPubKey || sameInterSerial) {
                     hardBreak = true
-                    anomalies += "TEE and StrongBox chains share IDENTICAL intermediate CA (single-keybox TS/Teesim/OMK!)"
+                    anomalies += "TEE and StrongBox chains share IDENTICAL intermediate CA (single-keybox reuse)"
                 }
                 val sbSec = sbAttempt.keyDesc?.attestationSecurityLevel
                 val sbKmSec = sbAttempt.keyDesc?.keymasterSecurityLevel
@@ -636,6 +643,14 @@ object KeyAttestationHoneyBadger {
         // =====================================================================
         if (want("A9")) {
             findings += runProbeA9OmkBinderOracle(binderJson, teeKmVer)
+        }
+
+        // =====================================================================
+        // [A10] Phase 4A KeyMint VTS Characteristics & Wrapped-Import / Usage Differential
+        //       (H1 cert==chars, H1b EC==AES chars, H3a importWrappedKey diff, H4a maxUsage=1 diff)
+        // =====================================================================
+        if (want("A10")) {
+            findings += runProbeA10CharAndWrapDiff(context, sharedKs)
         }
 
         // =====================================================================
@@ -1661,11 +1676,11 @@ object KeyAttestationHoneyBadger {
             softIssues += "vendorPatchLevel mismatch: cert=$certVendorPatch != prop=$devVendorPatch"
         }
 
-        // [OMK-3a] OMK service.sh resetprop whitespace-only signature: sys.usb.adb.disabled == " " (0x20)
+        // Whitespace-only property tamper signature: sys.usb.adb.disabled == " " (0x20)
         val rawAdbDisabled = readSysPropRaw("sys.usb.adb.disabled")
         val rawAdbDisabledHex = rawAdbDisabled.toByteArray(Charsets.UTF_8).toHex()
         if (rawAdbDisabled.isNotEmpty() && rawAdbDisabled.all { it == ' ' }) {
-            hardIssues += "OMK service.sh resetprop signature: sys.usb.adb.disabled is whitespace-only (len=${rawAdbDisabled.length}, hex=0x$rawAdbDisabledHex)"
+            hardIssues += "System property tamper signature: sys.usb.adb.disabled is whitespace-only (len=${rawAdbDisabled.length}, hex=0x$rawAdbDisabledHex)"
         }
 
         // [OMK-3b] Temporal causality audit: cert security patch cannot lead newest partition build timestamp by > 90 days
@@ -1686,7 +1701,7 @@ object KeyAttestationHoneyBadger {
             0L
         }
         if (patchLeadDays > 90L) {
-            softIssues += "Temporal causality anomaly: cert SPL (os=$certOsPatch,vnd=$certVendorPatch) leads ROM build date by +${patchLeadDays}d (OMK/resetprop spoof?)"
+            softIssues += "Temporal causality anomaly: cert SPL (os=$certOsPatch,vnd=$certVendorPatch) leads ROM build date by +${patchLeadDays}d (patch-level/property spoof)"
         }
 
         val ev = "locked=${rot?.deviceLocked} state=$vbStateName(prop=$propVbState/$propFlashLocked/$propVbDevState) " +
@@ -3080,26 +3095,26 @@ object KeyAttestationHoneyBadger {
         val soft = mutableListOf<String>()
 
         if (hitFaaEmpty) {
-            hard += "OMK-1 synthetic IKeystoreOperation carrier: abort()->finish() returned empty EX_SERVICE_SPECIFIC(-28) msg (psz=${j.optInt("faaPsz")}B vs getMissing=${j.optInt("getMissRawLen")}B)"
+            hard += "Synthetic IKeystoreOperation carrier: abort()->finish() returned empty EX_SERVICE_SPECIFIC(-28) msg (psz=${j.optInt("faaPsz")}B vs getMissing=${j.optInt("getMissRawLen")}B)"
         }
         if (hitDbRs) {
-            hard += "OMK-2 non-AOSP Keystore2 source path leaked in Binder exception: system/security/keystore2/src/db.rs"
+            hard += "Non-AOSP Keystore2 source path leaked in Binder exception: system/security/keystore2/src/db.rs"
         }
         if (hitWrapRedacted) {
-            hard += "OMK-2 custom importWrappedKey() format leaked: 'alias_present=... blob_present=...' (AOSP prints KeyDescriptor)"
+            hard += "Non-AOSP importWrappedKey() exception format leaked: 'alias_present=... blob_present=...' (AOSP prints KeyDescriptor)"
         }
         if (hitEarlyBootAccepted) {
-            hard += "A9+ TAG_EARLY_BOOT_ONLY createOperation() unexpectedly succeeded after boot completed (synthetic KeyMint HAL!)"
+            hard += "TAG_EARLY_BOOT_ONLY createOperation() unexpectedly succeeded after boot completed (synthetic KeyMint HAL)"
         }
 
         if (hitAesDelayFloor) {
-            soft += "OMK-4 synthetic ta_operation_delay_ms floor on 15x16B AES-GCM update(): min=${aesMinUs}us p50=${aesP50Us}us (rtt=${binderRttP50Us}us) spread=${aesSpreadUs}us ($aesInBand/15 in 8-28ms)"
+            soft += "Synthetic operation delay floor on 15x16B AES-GCM update(): min=${aesMinUs}us p50=${aesP50Us}us (rtt=${binderRttP50Us}us) spread=${aesSpreadUs}us ($aesInBand/15 in 8-28ms)"
         }
         if (hitQtiKmrTaMismatch) {
-            soft += "OMK-5 QTI kmVer=100 hardware mismatch: 17th concurrent op did NOT prune op[0] (slot35=$slot35Opened,op1=$slot35Op0Exc) AND MIN_SECONDS_BETWEEN_OPS rejected (-38)"
+            soft += "Hardware op-slot/rate-limit mismatch (kmVer=100): 17th concurrent op did NOT prune op[0] (slot35=$slot35Opened,op1=$slot35Op0Exc) AND MIN_SECONDS_BETWEEN_OPS rejected (-38)"
         }
         if (hitCh256OmkFmt && hitRsbinderFmt && hard.isEmpty()) {
-            soft += "OMK-2e rsbinder Debug format + custom generateKey error string observed (ErrorCode/ResponseCode numeric fmt)"
+            soft += "Non-standard Binder Debug format + custom generateKey error string observed (ErrorCode/ResponseCode numeric fmt)"
         }
 
         val ev = "faaEmpty=$hitFaaEmpty(psz=${j.optInt("faaPsz")},len=${j.optInt("faaRawLen")}) " +
@@ -3151,6 +3166,532 @@ object KeyAttestationHoneyBadger {
                 summary = "Keystore2 操作句柄生命周期、异常链来源与 16B AES-GCM 延迟分布均符合原生硬件实现",
                 evidence = ev,
                 code = "A9",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+        }
+    }
+
+    // =========================================================================
+    // [A10] KeyMint VTS Characteristics Closure & Wrapped-Import / Usage Differential
+    //  - H1:  Attestation cert hardwareEnforced (705/706/718/719) == keystore2 getKeyEntry TEE chars
+    //  - H1b: EC key TEE chars (705/706/718/719) == AES key TEE chars (same boot & security level)
+    //  - H3a: importWrappedKey differential (normal RSA WRAP_KEY ctrl vs app-attest-key-attested exp)
+    //  - H4a: setMaxUsageCount(1) TEE placement differential (direct vs app-attest-key-attested)
+    // =========================================================================
+    private fun derLenBytes(n: Int): ByteArray {
+        if (n < 0x80) return byteArrayOf(n.toByte())
+        val tmp = ByteArrayOutputStream()
+        var v = n
+        while (v > 0) {
+            tmp.write(v and 0xff)
+            v = v ushr 8
+        }
+        val be = tmp.toByteArray().reversedArray()
+        return byteArrayOf((0x80 or be.size).toByte()) + be
+    }
+
+    private fun derTlv(tag: ByteArray, value: ByteArray): ByteArray =
+        tag + derLenBytes(value.size) + value
+
+    private fun derCtxTag(num: Int): ByteArray {
+        if (num < 0x1f) return byteArrayOf((0xa0 or num).toByte())
+        val digits = ArrayList<Int>()
+        var v = num
+        while (v > 0) {
+            digits.add(v and 0x7f)
+            v = v ushr 7
+        }
+        digits.reverse()
+        val out = ByteArray(1 + digits.size)
+        out[0] = 0xbf.toByte()
+        for (i in digits.indices) {
+            out[i + 1] = (if (i == digits.lastIndex) digits[i] else (digits[i] or 0x80)).toByte()
+        }
+        return out
+    }
+
+    private fun derUintBytes(value: Int): ByteArray {
+        if (value == 0) return byteArrayOf(0)
+        val tmp = ByteArrayOutputStream()
+        var v = value
+        while (v > 0) {
+            tmp.write(v and 0xff)
+            v = v ushr 8
+        }
+        val be = tmp.toByteArray().reversedArray()
+        return if ((be[0].toInt() and 0x80) != 0) byteArrayOf(0) + be else be
+    }
+
+    private fun derInt(value: Int): ByteArray = derTlv(byteArrayOf(0x02), derUintBytes(value))
+
+    private fun derOctets(bytes: ByteArray): ByteArray = derTlv(byteArrayOf(0x04), bytes)
+
+    private fun derExplicitInt(tagNum: Int, value: Int): ByteArray =
+        derTlv(derCtxTag(tagNum), derInt(value))
+
+    private fun derExplicitSetOfInt(tagNum: Int, vararg values: Int): ByteArray {
+        val body = ByteArrayOutputStream()
+        for (v in values.sorted()) body.write(derInt(v))
+        return derTlv(derCtxTag(tagNum), derTlv(byteArrayOf(0x31), body.toByteArray()))
+    }
+
+    private fun derExplicitNull(tagNum: Int): ByteArray =
+        derTlv(derCtxTag(tagNum), byteArrayOf(0x05, 0x00))
+
+    /**
+     * Builds an AOSP-compliant DER SecureKeyWrapper (exact CTS ImportWrappedKeyTest layout)
+     * wrapping a random 256-bit AES-GCM key under the given RSA-2048 OAEP-SHA256/MGF1-SHA1 wrapping key.
+     */
+    private fun buildAospWrappedAesKeyDer(wrappingPubKey: PublicKey, rng: SecureRandom): ByteArray {
+        val rawAesKey = ByteArray(32).also { rng.nextBytes(it) }
+        val transportKey = ByteArray(32).also { rng.nextBytes(it) }
+        val iv = ByteArray(12).also { rng.nextBytes(it) }
+
+        // KeyDescription ::= SEQUENCE { keyFormat INTEGER(3=RAW), keyParams AuthorizationList }
+        // AuthorizationList tags in strict ascending order: 1, 2, 3, 4, 6, 8, 503
+        val authBody = ByteArrayOutputStream().apply {
+            write(derExplicitSetOfInt(1, 0, 1))   // PURPOSE = { ENCRYPT(0), DECRYPT(1) }
+            write(derExplicitInt(2, 32))          // ALGORITHM = AES(32)
+            write(derExplicitInt(3, 256))         // KEY_SIZE = 256
+            write(derExplicitSetOfInt(4, 32))     // BLOCK_MODE = { GCM(32) }
+            write(derExplicitSetOfInt(6, 1))      // PADDING = { NONE(1) }
+            write(derExplicitInt(8, 128))         // MIN_MAC_LENGTH = 128
+            write(derExplicitNull(503))           // NO_AUTH_REQUIRED = NULL
+        }.toByteArray()
+        val authSeq = derTlv(byteArrayOf(0x30), authBody)
+        val keyDesc = derTlv(byteArrayOf(0x30), derInt(3 /* RAW */) + authSeq)
+
+        // Encrypt transportKey with RSA/ECB/OAEPWithSHA-256AndMGF1Padding (AOSP standard wrapping spec)
+        val oaepSpec = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
+        val rsa = Cipher.getInstance("RSA/ECB/OAEPPadding").apply {
+            init(Cipher.ENCRYPT_MODE, wrappingPubKey, oaepSpec)
+        }
+        val encTransportKey = rsa.doFinal(transportKey)
+
+        // Encrypt rawAesKey with AES-256-GCM using keyDesc as AAD
+        val gcm = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(transportKey, "AES"), GCMParameterSpec(128, iv))
+            updateAAD(keyDesc)
+        }
+        val ctWithTag = gcm.doFinal(rawAesKey)
+        val encKey = ctWithTag.copyOfRange(0, ctWithTag.size - 16)
+        val gcmTag = ctWithTag.copyOfRange(ctWithTag.size - 16, ctWithTag.size)
+
+        // SecureKeyWrapper ::= SEQUENCE { version(0), encTransportKey, iv, keyDesc, encKey, tag }
+        val wrapperBody = ByteArrayOutputStream().apply {
+            write(derInt(0))
+            write(derOctets(encTransportKey))
+            write(derOctets(iv))
+            write(keyDesc)
+            write(derOctets(encKey))
+            write(derOctets(gcmTag))
+        }.toByteArray()
+        return derTlv(byteArrayOf(0x30), wrapperBody)
+    }
+
+    private fun extractThrowableChainSummary(t: Throwable): String {
+        val sb = StringBuilder()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 5) {
+            if (depth > 0) sb.append(" <- ")
+            sb.append(cur.javaClass.simpleName)
+            val m = cur.message?.replace('\n', ' ')?.take(120)
+            if (!m.isNullOrBlank()) sb.append("(").append(m).append(")")
+            cur = cur.cause
+            depth++
+        }
+        return sb.toString()
+    }
+
+    private fun isInvalidKeyBlobError(errSummary: String): Boolean {
+        return errSummary.contains("INVALID_KEY_BLOB", ignoreCase = true) ||
+            errSummary.contains("-33") ||
+            errSummary.contains("Invalid key blob", ignoreCase = true)
+    }
+
+    private fun runProbeA10CharAndWrapDiff(context: Context, sharedKs: KeyStore?): HoneyBadgerFinding {
+        val t0 = System.nanoTime()
+        val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
+            ?: return HoneyBadgerFinding(
+                id = "att_vts_char_wrap_diff",
+                domain = "attestation",
+                title = "密钥特征闭环与包装导入差分",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "AndroidKeyStore 不可用",
+                evidence = "",
+                code = "A10",
+                phase = 4,
+                durationUs = (System.nanoTime() - t0) / 1000L,
+            )
+
+        val rng = SecureRandom()
+        val aliases = listOf(
+            "hb_a10_ec", "hb_a10_aes", "hb_a10_ak",
+            "hb_a10_wrap_ctrl", "hb_a10_wrap_exp", "hb_a10_imp_ctrl", "hb_a10_imp_exp",
+            "hb_a10_u1_direct", "hb_a10_u1_ak",
+        )
+        fun cleanup() {
+            aliases.forEach { a -> runCatching { if (ks.containsAlias(a)) ks.deleteEntry(a) } }
+        }
+        cleanup()
+
+        val hard = mutableListOf<String>()
+        val soft = mutableListOf<String>()
+
+        // H1 + H1b telemetry
+        var h1Avail = false
+        var h1bAvail = false
+        val h1Mismatches = mutableListOf<String>()
+        val h1bMismatches = mutableListOf<String>()
+        var ecCharsJson = JSONObject()
+        var aesCharsJson = JSONObject()
+        var ecCertLevels = JSONObject()
+
+        // H3a telemetry
+        val hasAppAttestKey = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_KEYSTORE_APP_ATTEST_KEY)
+        var akOk = false
+        var h3aAvail = false
+        var h3aCtrlOk = false
+        var h3aExpOk = false
+        var h3aCtrlErr = ""
+        var h3aExpErr = ""
+
+        // H4a telemetry
+        var h4aAvail = false
+        var h4aDirectTee = -1
+        var h4aDirectSw = -1
+        var h4aAkTee = -1
+        var h4aAkSw = -1
+
+        try {
+            // -----------------------------------------------------------------
+            // 1. [H1 + H1b] Attested EC cert hwEnforced vs Keystore2 getKeyEntry TEE chars,
+            //    and EC TEE chars vs AES TEE chars (same boot & security level)
+            // -----------------------------------------------------------------
+            runCatching {
+                val ch = ByteArray(24).also { rng.nextBytes(it) }
+                val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                kpg.initialize(
+                    KeyGenParameterSpec.Builder("hb_a10_ec", KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setAttestationChallenge(ch)
+                        .build(),
+                )
+                kpg.generateKeyPair()
+                val cert = ks.getCertificateChain("hb_a10_ec")?.firstOrNull() as? X509Certificate
+                val kd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                val hw = kd?.teeEnforced
+                if (hw != null) {
+                    ecCertLevels = JSONObject().apply {
+                        put("osVer", hw.osVersion ?: -1)
+                        put("osPl", hw.osPatchLevel ?: -1)
+                        put("vendorPl", hw.vendorPatchLevel ?: -1)
+                        put("bootPl", hw.bootPatchLevel ?: -1)
+                    }
+                }
+                val ecRaw = runCatching { ProbeBridge.nativeGetKeystoreKeyChars("hb_a10_ec") }.getOrDefault("{}")
+                ecCharsJson = runCatching { JSONObject(ecRaw) }.getOrElse { JSONObject() }
+
+                val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                kg.init(
+                    KeyGenParameterSpec.Builder(
+                        "hb_a10_aes",
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setKeySize(128)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build(),
+                )
+                kg.generateKey()
+                val aesRaw = runCatching { ProbeBridge.nativeGetKeystoreKeyChars("hb_a10_aes") }.getOrDefault("{}")
+                aesCharsJson = runCatching { JSONObject(aesRaw) }.getOrElse { JSONObject() }
+
+                val ecTee = ecCharsJson.optJSONObject("tee")
+                val aesTee = aesCharsJson.optJSONObject("tee")
+                val fields = listOf(
+                    Triple("osVer", 705, hw?.osVersion),
+                    Triple("osPl", 706, hw?.osPatchLevel),
+                    Triple("vendorPl", 718, hw?.vendorPatchLevel),
+                    Triple("bootPl", 719, hw?.bootPatchLevel),
+                )
+
+                if (hw != null && ecCharsJson.optBoolean("avail", false) && ecTee != null) {
+                    var compared = 0
+                    for ((k, tagNum, certVal) in fields) {
+                        val charVal = ecTee.optInt(k, -1)
+                        if (certVal != null && certVal > 0 && charVal > 0) {
+                            compared++
+                            if (certVal != charVal) {
+                                h1Mismatches += "tag$tagNum(cert=$certVal!=chars=$charVal)"
+                            }
+                        }
+                    }
+                    h1Avail = compared > 0
+                    if (h1Mismatches.isNotEmpty()) {
+                        hard += "证明证书与密钥特征不一致 [H1]: ${h1Mismatches.joinToString(", ")}"
+                    }
+                }
+
+                if (ecCharsJson.optBoolean("avail", false) && aesCharsJson.optBoolean("avail", false) &&
+                    ecTee != null && aesTee != null
+                ) {
+                    var compared = 0
+                    for ((k, tagNum, _) in fields) {
+                        val ecVal = ecTee.optInt(k, -1)
+                        val aesVal = aesTee.optInt(k, -1)
+                        if (ecVal > 0 && aesVal > 0) {
+                            compared++
+                            if (ecVal != aesVal) {
+                                h1bMismatches += "tag$tagNum(ec=$ecVal!=aes=$aesVal)"
+                            }
+                        }
+                    }
+                    h1bAvail = compared > 0
+                    if (h1bMismatches.isNotEmpty()) {
+                        hard += "同级非对称与对称密钥特征分裂 [H1b]: ${h1bMismatches.joinToString(", ")}"
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 2. [H3a + H4a] App-Attest-Key Differential (API 31+ & FEATURE_KEYSTORE_APP_ATTEST_KEY)
+            // -----------------------------------------------------------------
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasAppAttestKey) {
+                runCatching {
+                    val chAk = ByteArray(24).also { rng.nextBytes(it) }
+                    val kpgAk = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                    kpgAk.initialize(
+                        KeyGenParameterSpec.Builder("hb_a10_ak", KeyProperties.PURPOSE_ATTEST_KEY)
+                            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                            .setAttestationChallenge(chAk)
+                            .build(),
+                    )
+                    kpgAk.generateKeyPair()
+                    akOk = ks.containsAlias("hb_a10_ak")
+                }
+
+                if (akOk) {
+                    // [H3a] importWrappedKey differential: normal RSA WRAP_KEY vs attest-key-attested RSA WRAP_KEY
+                    runCatching {
+                        val kpgWrap = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+                        // Control: NO setAttestKeyAlias & NO attestation challenge -> stays on real HW in patch mode
+                        kpgWrap.initialize(
+                            KeyGenParameterSpec.Builder("hb_a10_wrap_ctrl", KeyProperties.PURPOSE_WRAP_KEY)
+                                .setKeySize(2048)
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                                .setBlockModes(KeyProperties.BLOCK_MODE_ECB)
+                                .build(),
+                        )
+                        val ctrlPub = kpgWrap.generateKeyPair().public
+
+                        // Experiment: attested by app-owned attest key -> routed through software TA if simulated
+                        val chExp = ByteArray(24).also { rng.nextBytes(it) }
+                        kpgWrap.initialize(
+                            KeyGenParameterSpec.Builder("hb_a10_wrap_exp", KeyProperties.PURPOSE_WRAP_KEY)
+                                .setKeySize(2048)
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                                .setBlockModes(KeyProperties.BLOCK_MODE_ECB)
+                                .setAttestKeyAlias("hb_a10_ak")
+                                .setAttestationChallenge(chExp)
+                                .build(),
+                        )
+                        val expPub = kpgWrap.generateKeyPair().public
+
+                        val wrapSpecCtrl = KeyGenParameterSpec.Builder("hb_a10_wrap_ctrl", KeyProperties.PURPOSE_WRAP_KEY)
+                            .setDigests(KeyProperties.DIGEST_SHA256)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                            .setBlockModes(KeyProperties.BLOCK_MODE_ECB)
+                            .build()
+                        val wrapSpecExp = KeyGenParameterSpec.Builder("hb_a10_wrap_exp", KeyProperties.PURPOSE_WRAP_KEY)
+                            .setDigests(KeyProperties.DIGEST_SHA256)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                            .setBlockModes(KeyProperties.BLOCK_MODE_ECB)
+                            .build()
+
+                        val derCtrl = buildAospWrappedAesKeyDer(ctrlPub, rng)
+                        try {
+                            ks.setEntry(
+                                "hb_a10_imp_ctrl",
+                                WrappedKeyEntry(derCtrl, "hb_a10_wrap_ctrl", "RSA/ECB/OAEPPadding", wrapSpecCtrl),
+                                null,
+                            )
+                            h3aCtrlOk = ks.containsAlias("hb_a10_imp_ctrl")
+                        } catch (t: Throwable) {
+                            h3aCtrlErr = extractThrowableChainSummary(t)
+                        }
+
+                        val derExp = buildAospWrappedAesKeyDer(expPub, rng)
+                        try {
+                            ks.setEntry(
+                                "hb_a10_imp_exp",
+                                WrappedKeyEntry(derExp, "hb_a10_wrap_exp", "RSA/ECB/OAEPPadding", wrapSpecExp),
+                                null,
+                            )
+                            h3aExpOk = ks.containsAlias("hb_a10_imp_exp")
+                        } catch (t: Throwable) {
+                            h3aExpErr = extractThrowableChainSummary(t)
+                        }
+
+                        when {
+                            h3aCtrlOk && h3aExpOk -> h3aAvail = true
+                            h3aCtrlOk && !h3aExpOk -> {
+                                h3aAvail = true
+                                hard += "包装密钥导入路径差分异常 [H3a]: 对照包装密钥导入成功，经自建证明密钥签发的包装密钥导入失败 ($h3aExpErr)"
+                            }
+                            !h3aCtrlOk && !h3aExpOk &&
+                                isInvalidKeyBlobError(h3aCtrlErr) && isInvalidKeyBlobError(h3aExpErr) -> {
+                                h3aAvail = true
+                                soft += "包装密钥导入双路径均返回 INVALID_KEY_BLOB (-33) [H3a]: 疑似包装密钥在软件层生成而导入转发硬件"
+                            }
+                            else -> h3aAvail = false // OEM unsupported / non-blob error -> graceful skip (0 FP)
+                        }
+                    }
+
+                    // [H4a] setMaxUsageCount(1) TEE enforcement differential: direct vs attest-key-attested
+                    runCatching {
+                        val kpgU1 = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        val ch1 = ByteArray(16).also { rng.nextBytes(it) }
+                        kpgU1.initialize(
+                            KeyGenParameterSpec.Builder("hb_a10_u1_direct", KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(ch1)
+                                .setMaxUsageCount(1)
+                                .build(),
+                        )
+                        kpgU1.generateKeyPair()
+                        val kd1 = (ks.getCertificateChain("hb_a10_u1_direct")?.firstOrNull() as? X509Certificate)
+                            ?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+
+                        val ch2 = ByteArray(16).also { rng.nextBytes(it) }
+                        kpgU1.initialize(
+                            KeyGenParameterSpec.Builder("hb_a10_u1_ak", KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(ch2)
+                                .setAttestKeyAlias("hb_a10_ak")
+                                .setMaxUsageCount(1)
+                                .build(),
+                        )
+                        kpgU1.generateKeyPair()
+                        val kd2 = (ks.getCertificateChain("hb_a10_u1_ak")?.firstOrNull() as? X509Certificate)
+                            ?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+
+                        if (kd1 != null && kd2 != null) {
+                            h4aAvail = true
+                            h4aDirectTee = kd1.teeEnforced.usageCountLimit ?: -1
+                            h4aDirectSw = kd1.swEnforced.usageCountLimit ?: -1
+                            h4aAkTee = kd2.teeEnforced.usageCountLimit ?: -1
+                            h4aAkSw = kd2.swEnforced.usageCountLimit ?: -1
+                            val directInTee = (h4aDirectTee == 1)
+                            val akInTee = (h4aAkTee == 1)
+                            if (directInTee != akInTee) {
+                                hard += "单次使用计数执行级别差分 [H4a]: direct(tee=$h4aDirectTee,sw=$h4aDirectSw) != attestKey(tee=$h4aAkTee,sw=$h4aAkSw)"
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            cleanup()
+        }
+
+        val dur = (System.nanoTime() - t0) / 1000L
+        val raw = JSONObject().apply {
+            put("h1Avail", h1Avail)
+            put("h1bAvail", h1bAvail)
+            put("h1Mismatches", h1Mismatches.joinToString("; "))
+            put("h1bMismatches", h1bMismatches.joinToString("; "))
+            put("ecCertLevels", ecCertLevels)
+            put("ecKeyChars", ecCharsJson)
+            put("aesKeyChars", aesCharsJson)
+            put("hasAppAttestKey", hasAppAttestKey)
+            put("akOk", akOk)
+            put("h3aAvail", h3aAvail)
+            put("h3aCtrlOk", h3aCtrlOk)
+            put("h3aExpOk", h3aExpOk)
+            put("h3aCtrlErr", h3aCtrlErr)
+            put("h3aExpErr", h3aExpErr)
+            put("h4aAvail", h4aAvail)
+            put("h4aDirectTee", h4aDirectTee)
+            put("h4aDirectSw", h4aDirectSw)
+            put("h4aAkTee", h4aAkTee)
+            put("h4aAkSw", h4aAkSw)
+        }.toString()
+
+        val ecTee = ecCharsJson.optJSONObject("tee")
+        val aesTee = aesCharsJson.optJSONObject("tee")
+        val ev = "H1(avail=$h1Avail,mis=${h1Mismatches.size},cert=${ecCertLevels.optInt("vendorPl",-1)}/${ecCertLevels.optInt("bootPl",-1)},chr=${ecTee?.optInt("vendorPl",-1)}/${ecTee?.optInt("bootPl",-1)}) | " +
+            "H1b(avail=$h1bAvail,mis=${h1bMismatches.size},aes=${aesTee?.optInt("vendorPl",-1)}/${aesTee?.optInt("bootPl",-1)}) | " +
+            "H3a(avail=$h3aAvail,ctrl=$h3aCtrlOk,exp=$h3aExpOk) | " +
+            "H4a(avail=$h4aAvail,dir=$h4aDirectTee/$h4aDirectSw,ak=$h4aAkTee/$h4aAkSw)"
+
+        return when {
+            hard.isNotEmpty() -> HoneyBadgerFinding(
+                id = "att_vts_char_wrap_diff",
+                domain = "attestation",
+                title = "密钥特征闭环与包装导入差分",
+                tier = 1,
+                score = 70,
+                verdict = "DETECTED",
+                summary = hard.joinToString(" | "),
+                evidence = ev,
+                code = "A10",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            soft.isNotEmpty() -> HoneyBadgerFinding(
+                id = "att_vts_char_wrap_diff",
+                domain = "attestation",
+                title = "密钥特征闭环与包装导入差分",
+                tier = 2,
+                score = 35,
+                verdict = "SUSPICIOUS",
+                summary = soft.joinToString(" | "),
+                evidence = ev,
+                code = "A10",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            !h1Avail && !h1bAvail && !h3aAvail && !h4aAvail -> HoneyBadgerFinding(
+                id = "att_vts_char_wrap_diff",
+                domain = "attestation",
+                title = "密钥特征闭环与包装导入差分",
+                tier = 1,
+                score = 0,
+                verdict = "UNAVAILABLE",
+                summary = "当前设备密钥库接口或特性受限，跳过特征闭环与包装导入差分校验",
+                evidence = ev,
+                code = "A10",
+                phase = 4,
+                durationUs = dur,
+                rawEvidence = raw,
+            )
+
+            else -> HoneyBadgerFinding(
+                id = "att_vts_char_wrap_diff",
+                domain = "attestation",
+                title = "密钥特征闭环与包装导入差分",
+                tier = 1,
+                score = 0,
+                verdict = "CLEAN",
+                summary = "证明证书与密钥特征、跨算法级别、包装密钥导入及单次计数路径均一致",
+                evidence = ev,
+                code = "A10",
                 phase = 4,
                 durationUs = dur,
                 rawEvidence = raw,

@@ -243,13 +243,15 @@ typedef struct {
     char c1_first_ev[340];
     char c1_sample_path[256];
 
-    /* C3: EROFS getdents64 physical invariants + O_PATH d_path */
+    /* C3: EROFS getdents64 physical invariants (incl. V1 byte accounting) + O_PATH d_path */
     int c3_doff_oob_hits;
     int c3_cursor_sig_hits;   /* 0x686D ("hm") or 0x6E6D ("nm") */
     int c3_lex_order_hits;
     int c3_nlink_mismatch_hits;
     int c3_dino_mismatch_hits;
     int c3_dpath_leak_hits;
+    int c3_erofs_acct_hits;   /* V1: I1 final d_off!=st_size, I2 +12 step/blk-head, I3 tail byte closure */
+    int c3_dirent_enoent_hits;/* RO EROFS getdents64 entry returned -ENOENT on immediate statx(NOFOLLOW) */
     char c3_first_ev[340];
 
     /* C5: Hidden mount / statx mnt_id / starburst / MOUNT_ROOT */

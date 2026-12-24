@@ -2,8 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Used strictly for manual update.json check in Settings; all 50 detection probes remain 100% offline -->
+    <!-- Used strictly for manual update.json check in Settings; all detection probes remain 100% offline -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Android 11+ package visibility strictly for binding the exported biometric hardware key service (A11) -->
+    <queries>
+        <package android:name="com.tencent.soter.soterserver" />
+        <intent>
+            <action android:name="com.tencent.soter.soterserver.ISoterService" />
+        </intent>
+    </queries>
 
     <!-- Zero special/root permissions: runs strictly in standard untrusted_app sandbox -->
     <application

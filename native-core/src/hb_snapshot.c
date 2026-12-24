@@ -1032,6 +1032,17 @@ static void hb_walk_ro_dir(
     int dirent_eof_clean = 0;
     char prev_name[256] = "";
 
+    /* V1: EROFS dirent byte accounting across complete getdents64 stream (O(1) memory) */
+    uint64_t erofs_bsz = (dsfs.f_bsize > 0) ? (uint64_t)dsfs.f_bsize : 4096ULL;
+    uint64_t erofs_prev_pos = 0;
+    uint64_t erofs_prev_doff = 0;
+    uint64_t erofs_active_blk = 0;
+    uint64_t erofs_last_blk_bytes = 0;
+    int erofs_i2_gaps = 0;
+    int erofs_i2_bhead = 0;
+    int erofs_special_eof = 0;
+    char erofs_gap_ev[160] = "";
+
     /* Track distinct mnt_ids inside this directory for Magic Mount starburst detection */
     uint32_t seen_mnts[8];
     int seen_mnt_cnt = 0;
@@ -1053,7 +1064,46 @@ static void hb_walk_ro_dir(
             const hb_dirent64_t *de = (const hb_dirent64_t *)(dbuf + pos);
             if (de->d_reclen == 0 || pos + de->d_reclen > nread) break;
             pos += de->d_reclen;
-            total_entries++;
+            int ent_idx = total_entries++;
+
+            if (dir_is_erofs) {
+                uint64_t cur_pos = (ent_idx == 0) ? 0ULL : erofs_prev_doff;
+                uint64_t cur_doff = (uint64_t)de->d_off;
+                if (cur_doff == 0x7fffffffffffffffULL || cur_doff == 0xffffffffffffffffULL) {
+                    erofs_special_eof = 1;
+                }
+                if (ent_idx > 0 && !erofs_special_eof) {
+                    uint64_t pb = erofs_prev_pos / erofs_bsz;
+                    uint64_t cb = cur_pos / erofs_bsz;
+                    if (cur_pos < erofs_prev_pos) {
+                        erofs_i2_gaps++;
+                    } else if (cb == pb) {
+                        if (cur_pos - erofs_prev_pos != 12ULL) {
+                            erofs_i2_gaps++;
+                            if (erofs_gap_ev[0] == '\0') {
+                                snprintf(erofs_gap_ev, sizeof(erofs_gap_ev),
+                                         "step=%llu before '%s'",
+                                         (unsigned long long)(cur_pos - erofs_prev_pos), de->d_name);
+                            }
+                        }
+                    } else if ((cur_pos % erofs_bsz) != 0ULL) {
+                        erofs_i2_bhead++;
+                        if (erofs_gap_ev[0] == '\0') {
+                            snprintf(erofs_gap_ev, sizeof(erofs_gap_ev),
+                                     "blk_head_off=%llu before '%s'",
+                                     (unsigned long long)(cur_pos % erofs_bsz), de->d_name);
+                        }
+                    }
+                }
+                uint64_t cur_blk = cur_pos / erofs_bsz;
+                if (ent_idx == 0 || cur_blk != erofs_active_blk) {
+                    erofs_active_blk = cur_blk;
+                    erofs_last_blk_bytes = 0;
+                }
+                erofs_last_blk_bytes += 12ULL + (uint64_t)strlen(de->d_name);
+                erofs_prev_pos = cur_pos;
+                erofs_prev_doff = cur_doff;
+            }
 
             int is_dot = (de->d_name[0] == '.' &&
                           (de->d_name[1] == '\0' || (de->d_name[1] == '.' && de->d_name[2] == '\0')));
@@ -1118,8 +1168,19 @@ static void hb_walk_ro_dir(
             if (*part_scanned >= part_limit) continue;
 
             hb_statx_t fstx;
-            if (hb_raw_statx((int)dirfd, de->d_name, AT_SYMLINK_NOFOLLOW,
-                             HB_STATX_BASIC_STATS | HB_STATX_BTIME | HB_STATX_MNT_ID, &fstx) != 0) {
+            long stx_rc = hb_raw_statx((int)dirfd, de->d_name, AT_SYMLINK_NOFOLLOW,
+                                       HB_STATX_BASIC_STATS | HB_STATX_BTIME | HB_STATX_MNT_ID, &fstx);
+            if (stx_rc != 0) {
+                /* On an immutable RO EROFS dir, a dirent just listed by getdents64 cannot vanish;
+                 * SELinux denials return -EACCES, whereas -ENOENT proves VFS lookup/statx path hiding. */
+                if (dir_is_erofs && stx_rc == -ENOENT) {
+                    w->c3_dirent_enoent_hits++;
+                    if (w->c3_first_ev[0] == '\0') {
+                        snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                                 "%s: getdents64 listed entry yet statx(NOFOLLOW) returned -ENOENT on RO EROFS",
+                                 full);
+                    }
+                }
                 continue;
             }
 
@@ -1447,7 +1508,7 @@ static void hb_walk_ro_dir(
         }
     }
 
-    /* C3: EROFS directory st_nlink == 2 + visible_DT_DIR (only when clean EOF & non-overlay!) */
+    /* C3: EROFS directory st_nlink == 2 + visible_DT_DIR & V1 dirent byte accounting (I1/I2/I3) */
     if (dir_is_erofs && dirent_eof_clean) {
         uint32_t expected_nlink = (uint32_t)(2 + visible_dt_dirs);
         if (dstx.stx_nlink != expected_nlink) {
@@ -1456,6 +1517,40 @@ static void hb_walk_ro_dir(
                 snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
                          "dir %s: EROFS st_nlink=%u != 2+subdirs(%u)",
                          dir_path, dstx.stx_nlink, expected_nlink);
+            }
+        }
+        /* V1 EROFS dirent byte accounting (resists sus_kstat size/nlink spoofing):
+         * I1: final d_off == stx_size
+         * I2: +12 intra-block step & block head at offset 0
+         * I3: non-block-aligned tail byte closure 12*n + sum(namelen) == final_off - last_blk_start */
+        if (total_entries > 0 && !erofs_special_eof && dstx.stx_size > 0) {
+            uint64_t final_off = erofs_prev_doff;
+            int i1_bad = (final_off != dstx.stx_size);
+            int i2_bad = (erofs_i2_gaps > 0 || erofs_i2_bhead > 0);
+            int i3_bad = 0;
+            int64_t hidden_bytes = 0;
+            if (!i1_bad && (final_off % erofs_bsz) != 0ULL) {
+                uint64_t lb = ((final_off - 1ULL) / erofs_bsz) * erofs_bsz;
+                uint64_t tail_len = final_off - lb;
+                if (erofs_active_blk * erofs_bsz != lb) {
+                    i3_bad = 1;
+                    hidden_bytes = (int64_t)tail_len;
+                } else if (erofs_last_blk_bytes != tail_len) {
+                    i3_bad = 1;
+                    hidden_bytes = (int64_t)tail_len - (int64_t)erofs_last_blk_bytes;
+                }
+            }
+            if (i1_bad || i2_bad || i3_bad) {
+                w->c3_erofs_acct_hits++;
+                if (w->c3_first_ev[0] == '\0') {
+                    long est_namelen = (hidden_bytes > 12) ? (long)(hidden_bytes - 12) : -1;
+                    snprintf(w->c3_first_ev, sizeof(w->c3_first_ev),
+                             "dir %s: EROFS V1 acct I1=%d(fin=%llu,sz=%llu) I2=%d(g=%d,bh=%d%s%s) I3=%d(hidB=%lld,estName=%ld)",
+                             dir_path, !i1_bad, (unsigned long long)final_off, (unsigned long long)dstx.stx_size,
+                             !i2_bad, erofs_i2_gaps, erofs_i2_bhead,
+                             erofs_gap_ev[0] ? ":" : "", erofs_gap_ev,
+                             !i3_bad, (long long)hidden_bytes, est_namelen);
+                }
             }
         }
     }
@@ -1575,6 +1670,22 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
         }
     }
 
+    /* Explicit high-value system app dirs immune to subdirs[32] alphabetical truncation */
+    static const char *const k_hotspot_dirs[] = {
+        "/system_ext/app/SoterService",
+        "/system/app/SoterService",
+        "/product/app/SoterService",
+        "/vendor/app/SoterService"
+    };
+    for (size_t d = 0; d < sizeof(k_hotspot_dirs) / sizeof(k_hotspot_dirs[0]); d++) {
+        const hb_mnt_t *cov = hb_find_covering_mount(ctx->snap.mnts, ctx->snap.mnt_count, k_hotspot_dirs[d]);
+        if (!cov || !cov->is_ro || cov->is_oem_legit_ovl) continue;
+        if (strcmp(cov->fs_type, "erofs") != 0 && strcmp(cov->fs_type, "ext4") != 0) continue;
+        if (!hb_is_ro_system_partition(cov->mp)) continue;
+        int hs_scanned = 0;
+        hb_walk_ro_dir(ctx, cov, k_hotspot_dirs[d], 1, 2, &hs_scanned, 16);
+    }
+
     hb_walk_ro_hotspots(ctx);
 
     if (ctx->rep) {
@@ -1590,7 +1701,8 @@ void hb_vfs_walk_init(hb_ctx_t *ctx) {
         ctx->rep->dpath_leak_hits     = ctx->vfs.c3_dpath_leak_hits;
         ctx->rep->dirent_anomaly_hits = ctx->vfs.c3_doff_oob_hits + ctx->vfs.c3_cursor_sig_hits +
                                         ctx->vfs.c3_lex_order_hits + ctx->vfs.c3_nlink_mismatch_hits +
-                                        ctx->vfs.c3_dino_mismatch_hits;
+                                        ctx->vfs.c3_dino_mismatch_hits + ctx->vfs.c3_erofs_acct_hits +
+                                        ctx->vfs.c3_dirent_enoent_hits;
     }
 
     ctx->vfs.initialized = 1;

@@ -131,6 +131,19 @@ Java_com_scdetector_app_ProbeBridge_nativeRunOmkBinderOracle(JNIEnv *env, jobjec
     return res;
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_scdetector_app_ProbeBridge_nativeGetKeystoreKeyChars(JNIEnv *env, jobject thiz, jstring jAlias) {
+    (void)thiz;
+    if (!jAlias) return (*env)->NewStringUTF(env, "{\"avail\":false}");
+    const char *alias = (*env)->GetStringUTFChars(env, jAlias, NULL);
+    if (!alias) return (*env)->NewStringUTF(env, "{\"avail\":false}");
+    char *json = hb_run_keystore_key_chars_json_alloc(alias);
+    (*env)->ReleaseStringUTFChars(env, jAlias, alias);
+    jstring res = (*env)->NewStringUTF(env, json ? json : "{\"avail\":false}");
+    free(json);
+    return res;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_scdetector_app_ProbeBridge_nativeGetPriorityUser(JNIEnv *env, jobject thiz, jint uid) {
     (void)env; (void)thiz;

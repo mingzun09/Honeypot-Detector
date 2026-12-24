@@ -23,7 +23,8 @@
      - `private/app_zygote.te` (`u:r:app_zygote:s0` `selinuxfs` `check_context`/`compute_av` permissions) and Stable AIDL meta-transaction codes (`0x00ffffff` / `0x00fffffe`).
 3. **Linux Kernel 5.10–6.18+ (incl. Android GKI) Subsystem Sources**
    - Referenced elements:
-     - `fs/erofs/inode.c` & `fs/erofs/dir.c` (Linux 5.3+ `STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED = 0x14`, absence of `STATX_BTIME`, ASCII lexicographical directory order & `d_off` layout, and `ztailpacking` effect on `st_blocks`);
+     - `fs/erofs/inode.c` & `fs/erofs/dir.c` (Linux 5.3+ `STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED = 0x14`, absence of `STATX_BTIME`, ASCII lexicographical directory order, `sizeof(struct erofs_dirent) == 12` intra-block step & non-aligned tail byte closure, and `ztailpacking` effect on `st_blocks`);
+     - `kernel/seccomp.c` (`SECCOMP_RET_USER_NOTIF` unconditionally blocking in `wait_for_completion_interruptible()`, incrementing `current->nvcsw` 1:1 per trapped call in contrast to non-sleeping native `sys_getpriority`/`sys_setpriority`);
      - `fs/stat.c` (Linux 5.8+ `vfs_statx_path` adding `STATX_ATTR_MOUNT_ROOT = 0x2000` yielding `0x2014` on EROFS; Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`);
      - `fs/f2fs/file.c` (`stx_attributes_mask = 0x100874`, `STATX_ATTR_ENCRYPTED`, and `crtime`);
      - `fs/namei.c` (`do_renameat2` evaluating `old_path.mnt != new_path.mnt -> -EXDEV` before `mnt_want_write -> -EROFS`);
@@ -58,7 +59,8 @@ To understand modern Android VFS, Bionic Linker, Keystore2, and kernel interacti
 | Domain | Open-Source Project | Technical Focus |
 | :--- | :--- | :--- |
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` hooking, dual-mode `kmr-ta` (Patch / Generation), `PURPOSE_ATTEST_KEY`, RKP / StrongBox, and `ReAttest` |
-| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint) (and upstream `qwq233/OhMyKeymint`) | `/dev/binder` `injector` synthetic carriers, standalone `keymint` daemon, StrongBox masking, `ta_operation_delay_ms`, and `local_rkp` |
+| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint) (and upstream `qwq233/OhMyKeymint`) | `/dev/binder` `injector` synthetic carriers, standalone `keymint` daemon, StrongBox masking, Soter spoofing, `ta_operation_delay_ms`, and `local_rkp` |
+| **Biometric Hardware Key Protocol** | [Tencent/soter](https://github.com/Tencent/soter) | `ISoterService` AIDL wire protocol, RSASSA-PSS ASK/AuthKey/signature export formats, and biometric gating |
 | **Remote `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS) (and companion `aerath-stuff/fgetpriority`) | `system_server` filtering boundaries, `SettingsProvider` / `InstallSourceInfo`, AppData Isolation, and `find_user()` priority hooks |
 | **Kernel UID / Path Hiding** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | Kernel-mode `getpriority` / `find_user`, `stat` / `openat` / `getdents64` hiding, and `cgroupfs` / ART Profile cross-plane boundaries |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`, custom linker, anonymous mappings, `Atexit::scrubFingerprint()`, neutral `memfd` labels, and `CleanNs` |

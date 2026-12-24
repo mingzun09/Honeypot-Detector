@@ -23,7 +23,8 @@
      - `private/app_zygote.te`（`u:r:app_zygote:s0` 对 `selinuxfs` `check_context`/`compute_av` 的策略定义）与 Stable AIDL 元事务编码（`0x00ffffff` / `0x00fffffe`）。
 3. **Linux Kernel 5.10–6.18+（含 Android GKI）子系统源码**
    - 借鉴内容：
-     - `fs/erofs/inode.c` & `fs/erofs/dir.c`（Linux 5.3+ `STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED = 0x14`、无 `STATX_BTIME`、目录块 ASCII 字典序与 `d_off` 布局、`ztailpacking` 对 `st_blocks` 的影响）；
+     - `fs/erofs/inode.c` & `fs/erofs/dir.c`（Linux 5.3+ `STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED = 0x14`、无 `STATX_BTIME`、目录块 ASCII 字典序、`sizeof(struct erofs_dirent) == 12` 物理步进与非对齐尾块字节闭合不变量、`ztailpacking` 对 `st_blocks` 的影响）；
+     - `kernel/seccomp.c`（`SECCOMP_RET_USER_NOTIF` 经 `wait_for_completion_interruptible()` 调度休眠必增 `current->nvcsw` 主动上下文切换计数，与原生非阻塞 `sys_getpriority`/`sys_setpriority` 形成 1:1 锁步对比）；
      - `fs/stat.c`（Linux 5.8+ `vfs_statx_path` 自动叠加 `STATX_ATTR_MOUNT_ROOT = 0x2000` 使 EROFS 实际 `stx_attributes_mask == 0x2014`；Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`）；
      - `fs/f2fs/file.c`（`stx_attributes_mask = 0x100874`、`STATX_ATTR_ENCRYPTED` 与 `crtime`）；
      - `fs/namei.c`（`do_renameat2` 中 `old_path.mnt != new_path.mnt -> -EXDEV` 早于 `mnt_want_write -> -EROFS` 的源码执行序）；
@@ -58,7 +59,8 @@
 | 技术域 | 参考研究项目 | 研究聚焦点 |
 | :--- | :--- | :--- |
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 双模式（Patch / Generation）、`PURPOSE_ATTEST_KEY`、RKP / StrongBox 行为与 `ReAttest` |
-| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` 代理转发架构、独立 `keymint` 进程、StrongBox 掩码与 PIF/本地 RKP 机制 |
+| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` 代理转发架构、独立 `keymint` 进程、StrongBox 掩码、Soter 服务伪造与 PIF/本地 RKP 机制 |
+| **生物认证硬件密钥协议** | [Tencent/soter](https://github.com/Tencent/soter) | `ISoterService` AIDL 事务协议、RSASSA-PSS ASK/AuthKey/签名导出格式与硬件认证门控规范 |
 | **远端 `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（及伴生 `aerath-stuff/fgetpriority`） | `system_server` 过滤边界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation 与 `find_user()` 优先级拦截 |
 | **内核 UID / 路径隐藏** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | 内核态 `getpriority` / `find_user`、`stat` / `openat` / `getdents64` 隐藏机制与 `cgroupfs` / ART Profile 跨平面边界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、自定义 Linker、匿名内存映射、`Atexit::scrubFingerprint()`、中性 `memfd` 标签与 `CleanNs` |

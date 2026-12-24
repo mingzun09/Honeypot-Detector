@@ -30,6 +30,8 @@ object ProbeLocalizer {
         "att_strongbox_limits" to "StrongBox Forbidden Algorithms & Hardware Limits",
         "att_rkp_crl_egreen" to "RKP Provisioning, CRL & Boot-State Classification",
         "att_omk_binder_oracle" to "Keystore2 Operation Handle & Exception Chain Audit",
+        "att_vts_char_wrap_diff" to "Key Characteristics Closure & Wrapped-Import Differential",
+        "att_soter_protocol_audit" to "Biometric Key Service Protocol & Boundary Audit",
 
         // Domain B: Runtime, Process Memory & System Services
         "zygisk_smaps" to "Core ELF Dirty Pages, PT_GNU_RELRO & BTI Integrity",
@@ -90,6 +92,8 @@ object ProbeLocalizer {
         "att_strongbox_limits" to "StrongBox rejected all forbidden algorithms cleanly.",
         "att_rkp_crl_egreen" to "RKP ProvisioningInfo, Google CRL, API 36 MODULE_HASH/APEX closure, and boot-state classification verified.",
         "att_omk_binder_oracle" to "Keystore2 operation handle lifecycle, exception provenance, EARLY_BOOT_ONLY, and AES-GCM latency match hardware.",
+        "att_vts_char_wrap_diff" to "Attestation levels match Keystore2 TEE characteristics across algorithms; wrapped-key import and single-use differentials are consistent.",
+        "att_soter_protocol_audit" to "Biometric hardware key signature root, auth enforcement, parameter boundaries, and cross-UID device ID checks are consistent.",
         "zygisk_linker_lifo" to "UI-less isolated process LinkerBlockAllocator and anonymous executable mappings are clean.",
         "hma_settings_install_src" to "SettingsProvider, Bionic init.svc.adbd, and read-only system InstallSource signatures align.",
         "hma_multiservice_matrix" to "PMS equivalence classes, WebView/Home/MediaProvider, and core system UID anchors are consistent.",
@@ -142,6 +146,8 @@ object ProbeLocalizer {
 
     private val neutralDisplayIds: Map<String, String> = mapOf(
         "att_omk_binder_oracle" to "att_binder_lifecycle",
+        "att_vts_char_wrap_diff" to "att_char_wrap_diff",
+        "att_soter_protocol_audit" to "biometric_key_protocol",
         "hma_settings_install_src" to "debug_settings_install_src",
         "hma_multiservice_matrix" to "multiservice_pkg_matrix",
         "hma_prio_anchors" to "live_anchor_prio",

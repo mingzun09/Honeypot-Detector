@@ -229,6 +229,7 @@ char *hb_run_isolated_view_json_alloc(void);
 char *hb_run_main_ro_scope_fp_json_alloc(void);
 char *hb_run_keystore_binder_json_alloc(void);
 char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots);
+char *hb_run_keystore_key_chars_json_alloc(const char *alias);
 
 #ifdef __cplusplus
 }

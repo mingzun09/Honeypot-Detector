@@ -14,23 +14,23 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会无权限需求地永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用等效观测）；
 4. 并发 `Signature.initSign()` 硬件槽位压测若先于常规 KeyMint 认证运行，会触发安全芯片 LRU 驱逐干扰正常密钥操作。
 
-因此 `v2.4.0` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出 6 路独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
+因此 `v2.4.2` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（Phase 0–1 原生快照完成后，再由 `HoneypotViewModel` 并发扇出独立 Binder/隔离进程引擎，兼顾零自污染与 50%–70% 提速）：
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费探针 |
 | :--- | :--- | :--- | :--- |
 | **Phase 0a** | 归拢式 | 全部走 ARM64 raw `svc #0`（绕过用户态 `libc` Hook），最先冻结 `/proc/self/smaps`、`maps`、`auxv`、`mountinfo`/`mounts`/`mountstats`（记录精确 `errno`）、`/proc/self/fd`、`dl_iterate_phdr`、`/dev/__properties__/property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `B10`, `B12`, `C6+`, `D3+`, `D6` |
 | **Phase 0b** | 归拢式 | 在 Phase 0a 快照冻结后，再对核心系统 ELF 逐一 `mmap(PROT_READ)` 磁盘文件比对 `.text`（上限升至 32MB 覆盖完整 `libart.so`）并立即 `munmap` | `B5+(.text)` |
-| **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非限流 13 热点只读文件 + 目录 `lseek`），同时收集代表性只读样本供 Phase 3 复用 | `C1+`, `C3+`, `C5`, `C7`, `C8` |
+| **Phase 1** | 归拢式 | 复用 `mountinfo` 按只读分区配额单次有界遍历（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非限流 13 热点只读文件与热点目录 + 目录 `lseek`），同时收集代表性只读样本供 Phase 3 复用 | `C1+`, `C3+`, `C5`, `C7`, `C8` |
 | **Phase 2** | 归拢式 | 一次生成标准 KeyMint 密钥矩阵（TEE EC×2 / RSA-2048 / StrongBox EC / `AttestKey` / `DeviceProps` / `K_sentinel`）并执行只读 ART / PMS / Settings 审计（进程级缓存 CRL 与 VINTF，移除死密钥生成） | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
-| **Phase 3** | 分段式 | 低副作用单点挑衅：`A4`（Native `libbinder_ndk`）、`B11`（`@lsp_dex2oat` 抽象 Socket）、`C2`（一次性 `fork()` 子进程零 `malloc` `mmap` + `W_OK`）、`C4`（`renameat2`）、`C9`（`inotify` `fdinfo` 底层 `sdev`/`ino`/`fhandle`）、`B6`（`setpriority(-20)` + 锚点 UID 唤醒复核）、`D2S`（SELinux 强制态） | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
-| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5` 再 `A9+`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate` 零 `malloc`）、`B14`（Tosya `TSY-H1` 绑 `CPU 0` 4 对 ABBA 零 `malloc`）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `A9+`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | 分段式 | 跨进程隔离（非主线程后台 Binder IPC）：`B2` 在短命无 UI 进程 `:probe_b2` 中执行；`B15` 在等长 46B 极早无 UI 进程 `IoN` / `IoI` 中执行；`B9`/`B13`/`D1`/`D2+` 在系统合法的 `AppZygote`（`u:r:app_zygote:s0`）与 `IsolatedProcess`（`u:r:isolated_app:s0`）中执行 | `B2`, `B9`, `B13`, `B15`, `D1`, `D2+` |
+| **Phase 3** | 分段式 | 低副作用单点挑衅：`A4`（Native `libbinder_ndk`）、`B11`（`@lsp_dex2oat` 抽象 Socket）、`C2`（一次性 `fork()` 子进程零 `malloc` `mmap` + `W_OK`）、`C4`（`renameat2`）、`C9`（`inotify` `fdinfo` 底层 `sdev`/`ino`/`fhandle`）、`B6`（`setpriority(-20)` + `SECCOMP_RET_USER_NOTIF` 主动切换锁步 + 锚点 UID）、`D2S`（SELinux 强制态） | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
+| **Phase 4** | 分段式 | 高副作用强隔离：KeyMint 严格串行先 `A6` 后 `A5` 再 `A9+` 与 `A10`（`finally` 排空所有操作句柄并删除临时别名）；`D4`（`MIDR_EL1` 绑核）、`D1A`（`PROT_NONE` 哨兵页 + `SIGSYS`）、`D5`（32MB 冷页 + `__NR_truncate` 零 `malloc`）、`B14`（绑 `CPU 0` 4 对 ABBA 零 `malloc` + 64 次标定与 1.5s 硬超时封顶）各自运行于独立一次性 `fork()` 子进程 | `A6`, `A5`, `A9+`, `A10`, `D4`, `D1A`, `D5`, `B14` |
+| **Phase 5** | 分段式 | 跨进程隔离（非主线程后台 Binder IPC）：`A11` 生物认证硬件密钥协议与隔离跨 UID 核验；`B2` 在短命无 UI 进程 `:probe_b2` 中执行；`B15` 在等长 46B 极早无 UI 进程 `IoN` / `IoI` 中执行；`B9`/`B13`/`D1`/`D2+` 在系统合法的 `AppZygote`（`u:r:app_zygote:s0`）与 `IsolatedProcess`（`u:r:isolated_app:s0`）中执行 | `A11`, `B2`, `B9`, `B13`, `B15`, `D1`, `D2+` |
 
 ---
 
 ## 二、4 大技术域探针原理解析
 
-### 域 A：TEE / KeyMint / Keystore2 完整性（`A1–A9`）
+### 域 A：TEE / KeyMint / Keystore2 与生物认证硬件密钥协议（`A1–A11`）
 
 - **`A1`（`PURPOSE_ATTEST_KEY` 双引擎一致性与跨级隔离）**：
   - 现代软件 TEE 模拟框架常采用混合架构（默认透传真实硬件生成普通密钥再重签，但遇到 `PURPOSE_ATTEST_KEY` 时因无法导出硬件私钥，被迫切入内置软件 `kmr-ta` 生成父/子密钥）。
@@ -67,6 +67,13 @@
   - **`A9+` `TAG_EARLY_BOOT_ONLY`（Tier 1）**：按 AOSP KeyMint VTS 规范创建带 `0x70000131` 的密钥后主动调用 `createOperation()`，原生硬件（如实测高通 KeyMint 4.0）必返 `EX_SERVICE_SPECIFIC(-73 EARLY_BOOT_ENDED)`，若在启动完成后仍放行操作则实锤合成 KeyMint HAL；
   - **`OMK-4`（Tier 2）**：绕过 Java 缓冲直连 15 次 16B `AES-128-GCM update()`，引入 5 次 `getInterfaceVersion()` 无 TA Binder RTT 基线归一化，捕获 OMK 默认 `ta_operation_delay_ms = [9, 21]` 造成的人工延迟地板；
   - **`OMK-5`（Tier 2，高通 SoC 门控）**：仅在确认高通 `Vulkan GPU 0x5143` 且 `kmVer == 100` 时执行 17/35 阶梯并发槽位与 `TAG_MIN_SECONDS_BETWEEN_OPS` 校验，识别 `kmr-ta` 与真实高通 QTI 硬件的差分。
+- **`A10`（密钥特征闭环与包装导入差分 — `H1`/`H1b`/`H3a`/`H4a`, Tier 1）**：
+  - **`H1` / `H1b`**：经 `libbinder_ndk` 直调 `IKeystoreService.getKeyEntry()` 解析底层 KeyMint 返回的硬件特征数组，交叉比对证书 `hardwareEnforced` 扩展与 EC/AES 密钥硬件特征，捕获仅篡改证书链或软件生成层特征分裂；
+  - **`H3a`**：按 AOSP CTS `SecureKeyWrapper` 规范构造包装密钥执行 `importWrappedKey` 差分校验；
+  - **`H4a`**：对普通直签密钥与 `setAttestKeyAlias` 派生密钥分别核验 `setMaxUsageCount(1)` 硬件单次约束在双路径上的一致性。
+- **`A11`（生物认证硬件密钥协议与边界校验 — `S1–S7`, Tier 1）**：
+  - 仅在设备实际导出并成功绑定生物认证硬件密钥服务时生效（海外及未集成机型优雅降级 `UNAVAILABLE`，零误报）；
+  - **`S1`**（纯 `BigInteger` RSASSA-PSS 离线验签，绕过任何被挂钩的 JCA Provider，识别公开软件参考根公钥）、**`S2`**（不弹出生物认证即 `initSign → finishSign` 校验是否违规直接出签）、**`S3a`/`S3b`**（截断 Parcel 裸 `IllegalArgumentException(msg=null)` 与缺席别名+尾随真别名解析分叉）、**`S4`**（跨 `IsolatedProcess` 校验不同 UID 的 `getDeviceId()` 一致性）、**`S5`/`S6`**（调用者 UID 回显与 AuthKey←ASK 签名链校验），以及 **`S7`**（已绑定存活服务后交叉核验 `PackageManager.getApplicationInfo` 与 `Os.lstat(sourceDir/parentDir)` 是否异常返回 `NameNotFoundException` 或 `ENOENT`）。
 
 ### 域 B：运行时、进程空间与系统服务（`B1–B15`）
 
@@ -83,7 +90,7 @@
   - 未登记可执行 VMA 同步识别 ARM64 `\x7fELF`（校验 `EM_AARCH64`）及抹头匿名 ELF 三段聚类（`r-xp` + 紧邻 `r--p` 脏页 + `rw-p`）；当进程加载 GPU/WebView/Flutter/X5 时对无头无聚类纯匿名可执行页降级防误报；
   - `B5` 扩展至全量 `dl_iterate_phdr`（至多 256 库）的 `R_AARCH64_JUMP_SLOT` 审计，辅以 Phase 0b 核心库 `.text` 字节比对、`fcntl(F_GET_SEALS)` 只读密封非 JIT `memfd` 检查与非 `/dev/socket/` 的 `SO_PEERCRED uid==0` Socket 检查。
 - **`B6` / `B7` / `B8`（远端 `system_server`、跨服务一致与 `find_user` 审计）**：
-  - `B6` 采用无降权 `setpriority(PRIO_USER, u, -20)` 与 Profile 感知窗口（`myUserId = uid / 100000`），并辅以零权限 `MediaProvider`/默认桌面存活锚点 UID；
+  - `B6` 采用无降权 `setpriority(PRIO_USER, u, -20)` 与 Profile 感知窗口（`myUserId = uid / 100000`），并辅以零权限 `MediaProvider`/默认桌面存活锚点 UID；**`v2.4.2` 新增零噪声 `SECCOMP_RET_USER_NOTIF` 主动上下文切换锁步不变量**：原生 `getpriority`/`setpriority` 仅持非睡眠读锁，连续 32 次调用的 `/proc/thread-self/status` `voluntary_ctxt_switches` 增量为 `0`，而 `SECCOMP_RET_USER_NOTIF` 必经 `wait_for_completion_interruptible()` 调度睡眠，32 次调用精确产生 `>= 28`（实机 `32/32` vs `getpid` `0/0`），即使未来同步拦截 `setpriority` 或隐藏列表为空仍可 100% 检出；
   - `B7` 交叉校验 `Settings.Global.ADB_ENABLED`（`call` vs `query`，**Android 17 / API 37+ 自动跳过原生脱敏为 `0` 的跨通道比对**）、Bionic 共享内存 `init.svc.adbd` 与粘性 `USB_STATE` 广播（使用 `RECEIVER_NOT_EXPORTED` 兼容 Android 14+），以及只读系统包与自身 `InstallSourceInfo` 签名闭环（兼容 `adb install` `com.android.shell` 空签名信息）；
   - `B8` 核验 `PackageManager` 内部等价类、`IWebViewUpdateService` 反查、核心 UID 锚点，以及 ART 纯 Java 方法 `Modifier.isNative` 与沿父类链定位的 `ApplicationPackageManager.mPM`。
 
@@ -100,7 +107,7 @@
   - **`TSY-T2`（`AppZygote` `cgroup.events` `populated 1` ↔ `getpriority` 选择性裂脑）**：彻底弃用会在 App 卸载/退出残留空 `pid_*` 目录时误报的 `lstat`/`st_nlink >= 3`，改为 raw `openat(O_RDONLY)+read()` 读取 `uid_<U>/cgroup.events` 校验内核原子活体标识 `"populated 1"`（先验自身锚点 `uid_<my_uid>/cgroup.events` 必须可读且为 `populated 1`，若 SELinux 无 `cgroup_v2:file read` 或 Android 18 收紧返回 `EACCES (13)` 则安全降级 `UNAVAILABLE`）；命中需通过 **5ms 间隔双轮防竞态** 并满足 **`prioVisibleOther > 0`**（将选择性隐藏的 `Tosya` 与全局阻断 sibling UID 的 `fgetpriority` 彻底分离，`fgetpriority` 统一交由 `B6` 归因）；
   - **`TSY-T1`（`IsolatedProcess` ART Profile 双路径裂脑）**：在 `mountinfo` 确认 `/data/misc/profiles/cur` 未被 Zygote `appDataIsolation` `tmpfs` 遮蔽时，交叉比对 `/data/misc/profiles/cur/0/<pkg>` 与 `/data/misc/profiles/ref/<pkg>` 与 `/data/user{,_de}` 的存在性差异。
 - **`B14`（用户优先级查询跨阈值响应阶跃异常 — `TSY-H1`, Tier 2）**：
-  - 专攻内核 `find_user` `<10000` 快路径与规则查询慢路径之间的正向阶跃：在 Phase 4 一次性零 `malloc` `fork()` 子进程内绑 `CPU 0`，先校验 `otherAppVisible >= 2` 门控（彻底拦截全局 `find_user` 阻断，绝不误归因），随后对 5 个动态验证不存在（`-ESRCH`）UID 执行 3 轮 4 对对称 ABBA 交错批次采样（阴性双控制对 `8998→9998` / `19997→19998` 须平坦 `< max(8ns, 3%)`；双跨界对 `9998→19998` / `9997→19997` 须呈正向阶跃 `>= +8ns & >= +5%`、信噪比 `>= 3.5×`、对称比 `<= 2.5×` 且 3/3 轮稳定通过）。
+  - 专攻内核 `find_user` `<10000` 快路径与规则查询慢路径之间的正向阶跃：在 Phase 4 一次性零 `malloc` `fork()` 子进程内绑 `CPU 0`，先校验 `otherAppVisible >= 2` 门控并执行 **64 次延迟标定（单次 `> 8 µs` 立即退出，且整体 ABBA 采样设置 `1.5 s` 硬超时封顶，防止用户态 `SECCOMP_RET_USER_NOTIF` 拦截导致长时阻塞）**，随后对 5 个动态验证不存在（`-ESRCH`）UID 执行 3 轮 4 对对称 ABBA 交错批次采样（阴性双控制对 `8998→9998` / `19997→19998` 须平坦 `< max(8ns, 3%)`；双跨界对 `9998→19998` / `9997→19997` 须呈正向阶跃 `>= +8ns & >= +5%`、信噪比 `>= 3.5×`、对称比 `<= 2.5×` 且 3/3 轮稳定通过）。
 - **`B15`（进程早期读写记账与通道自检 — `early_io_accounting`, Tier 2）**：
   - 针对 Linux 内核 `task_io_accounting`（`copy_process()` 清零、只增不减、用户态不可抹除）构造三层抗 OEM 误报增强体系（[hb_io_early.c](../app/src/main/cpp/hb_io_early.c) + [EarlyIoProbes.kt](../app/src/main/java/com/scdetector/app/EarlyIoProbes.kt)）：
   - **Release 包零副作用解锁**：针对 Release APK `PR_SET_DUMPABLE=0` 导致内核 `task_dump_owner()` 将 `/proc/self/task/*/io` 置为 `root:root (0400)` 的问题，采样瞬间临时切换 `prctl(PR_SET_DUMPABLE, 1)` 并立即还原 `0`（零 `syscr`/`syscw` 扰动）；
@@ -119,7 +126,7 @@
   - EROFS 属性掩码审计仅对 `statfs().f_type == EROFS_SUPER_MAGIC_V1` 分区启用（去除 VFS 通用位 `STATX_ATTR_MOUNT_ROOT 0x2000` 后核验 `(stx_attributes_mask & 0x100874) == 0x14`、`STATX_ATTR_IMMUTABLE`、`!STATX_BTIME` 与不可被 `utimensat`/`touch` 伪造的 `st_ctim`）；
   - **`KSM-T2` / `KSM-T3`（EROFS + EXT4 全覆盖）**：在常规配额遍历基础上追加非限流 13 个高频只读热点文件扫描（`hb_walk_ro_hotspots`），依据 `statfs()` 物理上限（EROFS `f_blocks * f_bsize / 16`、EXT4 `f_files`）检测落入 `[0xC0000000, 0xFFFFFF00)` 高位区间的合成 `ino`（覆盖 Kasumi API 19 与 NoMount），并捕获纯虚拟目录 `llistxattr == 0 && lgetxattr("security.selinux") > 0` 的属性枚举自相矛盾。
 - **`C2`（隔离 `fork()` 子进程 `mmap` 四维互证 + `faccessat(W_OK)`）**：在一次性子进程内对抽样只读文件校验 `faccessat(W_OK)` 必返 `-EROFS`（而非重定向至可写分区时的 `-EACCES`）、`mmap(PROT_READ)` 后子进程 `/proc/self/maps` `(dev, ino, path)` 与 `mincore` 一致性、`fstatfs` 及 `security.selinux` 双路径一致（放行三星 `security.five`/`proca`）。
-- **`C3+`（纯 EROFS `getdents64` 物理格式不变量 + `KASUMI_MAGIC_POS` + `O_PATH` `d_path`）**：在非叠加纯 EROFS 目录上核验 `d_off` 上界与高位签名（`0x686D`/`0x6E6D` 以及 Kasumi 专属 `KASUMI_MAGIC_POS = 0x1000000000000000ULL`）、严格 ASCII 字节字典序、`st_nlink == 2 + subdirs`、`d_ino == stx_ino` 与 `O_PATH` `d_path` 反查。
+- **`C3+`（纯 EROFS `getdents64` 物理格式不变量 + `V1` 字节记账 + `statx(-ENOENT)` + `O_PATH` `d_path`）**：在非叠加纯 EROFS 目录上核验 `d_off` 上界与高位签名（`0x686D`/`0x6E6D`/`0x1000000000000000ULL`）、严格 ASCII 字节字典序、`st_nlink == 2 + subdirs`、`d_ino == stx_ino`、`O_PATH` `d_path` 反查；`v2.4.2` 新增 **`V1` O(1) 内存 EROFS 目录字节记账不变量**（`I1` 终偏移 `== st_size`、`I2` 块内严格 `+12` 步进与跨块首偏移归零、`I3` 非块对齐尾块 `12*n + Σlen(name) == tail_len` 字节闭合，可抗 `st_nlink`/`st_size` 伪造）、**不可变只读 EROFS 上 `getdents64` 已列出但 `statx(AT_SYMLINK_NOFOLLOW)` 返回 `-ENOENT` 的裂脑异常**，以及绕过 `subdirs[32]` 截断的高危只读目录定点核验。
 - **`C4`（`renameat2` 跨 `vfsmount` 预言机 + `tmpfs` 骨架）**：利用 Android 13–18 `Seccomp=2` 白名单放行的 `__NR_renameat2 (276)` 对只读父子目录构造零副作用挑衅（原生同 `vfsmount` 恒返 `-EROFS`，隐身子挂载返回 `-EXDEV`，未设只读返回 `-ENOENT`），并检查 `tmpfs` 骨架目录与外部存储 `Android/{data,obb}` `tmpfs` 隔离（豁免 GrapheneOS/CalyxOS）。
 - **`C5` & `C6+`（挂载矩阵、OEM 只读 `overlay` 白名单、全局残痕与 Zygote 映射↔磁盘首页校验 — `KSM-T5`）**：
   - 合法 OEM `overlay` 四条件结构白名单：`ro` + 无 `upperdir/workdir` + 全部 `lowerdir` 锚定只读系统/OEM 前缀 + 无 `/data/`/`/cache/`/`/debug_ramdisk`；

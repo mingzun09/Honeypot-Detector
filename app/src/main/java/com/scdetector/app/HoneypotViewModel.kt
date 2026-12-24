@@ -94,22 +94,24 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
     ): UnifiedHoneyBadgerReport = coroutineScope {
         val flags = if (includeRaw) ProbeBridge.OPT_RAW_EVIDENCE else 0
         val probeTokens = probeCsv.uppercase(Locale.US).split(',').filter { it.isNotEmpty() }.toSet()
-        val attCodes = setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9")
+        val attCodes = setOf("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10")
+        val soterCodes = setOf("A11")
         val hmaCodes = setOf("B6A", "B7", "B8")
         val artCodes = setOf("B8A")
         val batch2Codes = setOf("B2", "B9", "B13", "B15", "D1", "D2")
 
         val isBatch2Single = probeTokens.isNotEmpty() && probeTokens.all { it in batch2Codes }
         val isAttSingle = probeTokens.isNotEmpty() && probeTokens.all { it in attCodes }
+        val isSoterSingle = probeTokens.isNotEmpty() && probeTokens.all { it in soterCodes }
         val isHmaSingle = probeTokens.isNotEmpty() && probeTokens.all { it in hmaCodes }
         val isArtSingle = probeTokens.isNotEmpty() && probeTokens.all { it in artCodes }
-        val isSingleNative = !isBatch2Single && !isAttSingle && !isHmaSingle && !isArtSingle &&
+        val isSingleNative = !isBatch2Single && !isAttSingle && !isSoterSingle && !isHmaSingle && !isArtSingle &&
             (probeCsv.isNotEmpty() || phaseMask != 0)
 
         // Stage 1: Native C probes run FIRST so Phase 0a smaps/VMA/FD snapshot stays 100% unpolluted
         // (before KeyAttestation loads libvulkan.so or Java engines allocate/bind).
         val nativeJson = when {
-            isBatch2Single || isAttSingle || isHmaSingle || isArtSingle -> "{\"process\":{},\"metrics\":{},\"findings\":[]}"
+            isBatch2Single || isAttSingle || isSoterSingle || isHmaSingle || isArtSingle -> "{\"process\":{},\"metrics\":{},\"findings\":[]}"
             isSingleNative -> ProbeBridge.nativeRunScanEx(probeCsv, phaseMask, flags)
             else -> ProbeBridge.nativeRunHoneyBadger()
         }
@@ -134,29 +136,37 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val attDeferred = async(Dispatchers.IO) {
             when {
                 isAttSingle -> KeyAttestationHoneyBadger.run(appCtx, onlyCodes = probeTokens)
-                isSingleNative || isBatch2Single || isHmaSingle || isArtSingle -> skippedTelemetry to emptyList()
+                isSingleNative || isBatch2Single || isSoterSingle || isHmaSingle || isArtSingle -> skippedTelemetry to emptyList()
                 else -> KeyAttestationHoneyBadger.run(appCtx)
             }
+        }
+        val soterDeferred = async(Dispatchers.IO) {
+            val runA11 = when {
+                isSoterSingle -> true
+                isSingleNative || isBatch2Single || isAttSingle || isHmaSingle || isArtSingle -> false
+                else -> true
+            }
+            if (runA11) listOf(SoterProtocolProbes.run(appCtx)) else emptyList()
         }
         val artDeferred = async(Dispatchers.Default) {
             when {
                 isArtSingle -> ZygiskArtHoneyBadger.run(appCtx)
                 isHmaSingle && "B8" in probeTokens -> ZygiskArtHoneyBadger.run(appCtx)
-                isSingleNative || isBatch2Single || isAttSingle || isHmaSingle -> emptyList()
+                isSingleNative || isBatch2Single || isAttSingle || isSoterSingle || isHmaSingle -> emptyList()
                 else -> ZygiskArtHoneyBadger.run(appCtx)
             }
         }
         val hmaDeferred = async(Dispatchers.IO) {
             when {
                 isHmaSingle -> HmaRemoteHoneyBadger.run(appCtx, onlyCodes = probeTokens)
-                isSingleNative || isBatch2Single || isAttSingle || isArtSingle -> emptyList()
+                isSingleNative || isBatch2Single || isAttSingle || isSoterSingle || isArtSingle -> emptyList()
                 else -> HmaRemoteHoneyBadger.run(appCtx)
             }
         }
         val b2Deferred = async(Dispatchers.IO) {
             val runB2 = when {
                 isBatch2Single -> "B2" in probeTokens
-                isSingleNative || isAttSingle || isHmaSingle || isArtSingle -> false
+                isSingleNative || isAttSingle || isSoterSingle || isHmaSingle || isArtSingle -> false
                 else -> true
             }
             if (runB2) {
@@ -175,7 +185,7 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val d1d2Deferred = async(Dispatchers.IO) {
             val runD1D2 = when {
                 isBatch2Single -> "D1" in probeTokens || "D2" in probeTokens || "B9" in probeTokens || "B13" in probeTokens
-                isSingleNative || isAttSingle || isHmaSingle || isArtSingle -> false
+                isSingleNative || isAttSingle || isSoterSingle || isHmaSingle || isArtSingle -> false
                 else -> true
             }
             if (runD1D2) {
@@ -197,13 +207,14 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val b15Deferred = async(Dispatchers.IO) {
             val runB15 = when {
                 isBatch2Single -> "B15" in probeTokens
-                isSingleNative || isAttSingle || isHmaSingle || isArtSingle -> false
+                isSingleNative || isAttSingle || isSoterSingle || isHmaSingle || isArtSingle -> false
                 else -> true
             }
             if (runB15) listOf(EarlyIoProbeRunner.run(appCtx)) else emptyList()
         }
 
         val (attTel, attFindings) = attDeferred.await()
+        val soterFindings = soterDeferred.await()
         val artFindings = artDeferred.await()
         val hmaFindings = hmaDeferred.await()
         val batch2Findings = b2Deferred.await() + d1d2Deferred.await() + b15Deferred.await()
@@ -211,7 +222,7 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
         val unified = UnifiedHoneyBadgerReport.combine(
             nativeJson = nativeJson,
             attestationTelemetry = attTel,
-            attestationFindings = attFindings,
+            attestationFindings = attFindings + soterFindings,
             artFindings = artFindings,
             timestampUtc = Instant.now().toString(),
             extraFindings = hmaFindings + batch2Findings,

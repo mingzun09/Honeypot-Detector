@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.0`)
+# 🍯 Honeypot Detector (`v2.4.2`)
 
 **Deterministic Honeypot Probe & System Integrity Research Framework for Non-Root Android 13–18 Sandboxes**
 
@@ -11,7 +11,7 @@
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
 [![Sandbox](https://img.shields.io/badge/Sandbox-Non--Root%20%C2%B7%20Seccomp%3D2-0B57D0?style=flat-square)](#1-architecture--zero-pollution-6-phase-pipeline)
 [![UI](https://img.shields.io/badge/UI-Material%203%20Expressive%20%C2%B7%20EN%2FZH%20%C2%B7%20DayNight-D97706?style=flat-square)](#3-client-experience--structured-markdown-reports)
-[![Probes](https://img.shields.io/badge/Probes-50%20Honeypot%20Invariants-126B56?style=flat-square)](#2-four-technical-domains--50-probe-matrix)
+[![Probes](https://img.shields.io/badge/Probes-52%20Honeypot%20Invariants-126B56?style=flat-square)](#2-four-technical-domains--52-probe-matrix)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 [![Attribution](https://img.shields.io/badge/Generated%20by-Gemini%20Neon%20(Research%20Only)-8B5CF6?style=flat-square)](#disclaimer--attribution)
 
@@ -27,36 +27,36 @@
 
 ## Highlights
 
-- **Zero-Privilege Sandbox Boundary**: Runs strictly inside a standard `u:r:untrusted_app_*` sandbox (`Seccomp=2`, zero root, zero special permissions; all 50 detection probes remain 100% offline — `INTERNET` is used solely when the user manually taps *Check Updates* against `update.json` over HTTPS with GitHub host allowlisting and a 64KB cap). Includes Android 12+ `dataExtractionRules` to block D2D sentinel migration. Fully compatible with Android 13–18 (incl. Android 17 QPR3 `ADB_ENABLED` redaction), 4KB/16KB page sizes, and ARMv8–v9 (PAC/TBI/MTE/BTI).
-- **50 Mechanism-Neutral Honeypot Invariants**: Rejects fragile package/path blacklists and noisy global timing micro-benchmarks. Covers **Hardware Attestation & Keystore**, **Runtime, Process Memory & System Services (incl. `B15` early `task_io_accounting` audit)**, **Mounts & VFS Topology**, and **Kernel Base & SELinux** — all 50 probe titles and UI identifiers use neutral anomaly descriptions without locking onto single module names, exporting full `rawEvidence` JSON.
-- **Offline Hardware Attestation & Keystore2 Binder Oracles**: Bundles 2016–2026 Google Official Hardware Roots (including PQC CA1) and **1,822 cached Google CRL entries**, hardened RFC 8949 CBOR decoding for RKP `ProvisioningInfo (OID .30)`, API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)` DER `Modules` ↔ `/apex/apex-info-list.xml` closure, 6-state **`NATIVE_GREEN` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)`** classification, plus direct `libbinder_ndk` **`A9+`** synthetic-handle, `TAG_EARLY_BOOT_ONLY` `createOperation(-73)`, and RTT-normalized latency fingerprinting.
-- **Modern Material 3 Expressive Client**: Powered by `HoneypotViewModel + StateFlow` with parallel independent engine fan-out, custom vector adaptive honeypot icon (with Material You monochrome), compact collapsed cards expanding to full untruncated forensic tables, system-following EN/ZH localization (50 probes + neutral IDs + Android 13+ per-app language shortcut), 3-mode Light/Dark/System theme + Dynamic Color toggle, manual `update.json` checker (with 1-tap full SHA-256 copy), and off-main-thread structured `.md` report export via `FileProvider`.
+- **Zero-Privilege Sandbox Boundary**: Runs strictly inside a standard `u:r:untrusted_app_*` sandbox (`Seccomp=2`, zero root, zero special permissions; all 52 detection probes remain 100% offline — `INTERNET` is used solely when the user manually taps *Check Updates* against `update.json` over HTTPS with GitHub host allowlisting and a 64KB cap). Includes Android 12+ `dataExtractionRules` to block D2D sentinel migration. Fully compatible with Android 13–18 (incl. Android 17 QPR3 `ADB_ENABLED` redaction), 4KB/16KB page sizes, and ARMv8–v9 (PAC/TBI/MTE/BTI).
+- **52 Mechanism-Neutral Honeypot Invariants**: Rejects fragile package/path blacklists and noisy global timing micro-benchmarks. Covers **Hardware Attestation, Keystore & Biometric Hardware Key Protocols (`A1–A11`)**, **Runtime, Process Memory & System Services (incl. `B6` `SECCOMP_RET_USER_NOTIF` voluntary context-switch lockstep, `B14` 1.5s latency cap & `B15` early `task_io_accounting`)**, **Mounts & VFS Topology (incl. `C3 V1` EROFS dirent byte accounting & `getdents64→statx(-ENOENT)`)**, and **Kernel Base & SELinux** — all 52 probe titles and UI identifiers use neutral anomaly descriptions without locking onto single module names, exporting full `rawEvidence` JSON.
+- **Offline Hardware Attestation, Keystore2 & Biometric Protocol Oracles**: Bundles 2016–2026 Google Official Hardware Roots (including PQC CA1) and **1,822 cached Google CRL entries**, hardened RFC 8949 CBOR decoding for RKP `ProvisioningInfo (OID .30)`, API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)` DER `Modules` ↔ `/apex/apex-info-list.xml` closure, 6-state **`NATIVE_GREEN` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)`** classification, direct `libbinder_ndk` **`A9+`** & **`A10`** (`getKeyEntry` + CTS `SecureKeyWrapper` differential), and **`A11`** pure-BigInteger RSASSA-PSS biometric hardware key protocol verification (`S1–S7`).
+- **Modern Material 3 Expressive Client**: Powered by `HoneypotViewModel + StateFlow` with parallel independent engine fan-out, custom vector adaptive honeypot icon (with Material You monochrome), compact collapsed cards expanding to full untruncated forensic tables, system-following EN/ZH localization (52 probes + neutral IDs + Android 13+ per-app language shortcut), 3-mode Light/Dark/System theme + Dynamic Color toggle, manual `update.json` checker (with 1-tap full SHA-256 copy), and off-main-thread structured `.md` report export via `FileProvider`.
 
 ---
 
 ## 1. Architecture & Zero-Pollution 6-Phase Pipeline
 
-To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.0` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out 6 independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
+To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.2` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
 
 ```mermaid
 flowchart TD
     P0["Phase 0 Consolidated · Zero-Pollution Read-Only Snapshot<br/>raw svc #0 freezes smaps(Locked/VmFlags)/maps/auxv/mountinfo/fd/dl_iterate_phdr/property_info<br/>Feeds B1(RELRO shadow)/B3(atexit)/B4(ZN-3+LSP-A2)/B10(CFI Shadow)/B12(sigaction)/C6+(Zygote zero-dirty VMA↔disk pread64)/D3+(full prop_area)/D6(J6/J7)<br/>Followed by 0b 32MB core ELF disk .text verification & full GOT/GLOB_DAT audit"]
-    P1["Phase 1 Consolidated · Bounded RO Partition VFS Walk<br/>Single getdents64 + statx(ALL|MNT_ID|MNT_ID_UNIQUE) + hotspots + statfs + O_PATH fdinfo/statfs pass<br/>Feeds C1+(EROFS+0xC0000000 synthetic ino+vdir xattr)/C3+(KASUMI_MAGIC_POS)/C5/C7/C8(Kasumi SPOOF-piercing dir lseek+d_off)"]
+    P1["Phase 1 Consolidated · Bounded RO Partition VFS Walk<br/>Single getdents64 + statx(ALL|MNT_ID|MNT_ID_UNIQUE) + hotspots + statfs + O_PATH fdinfo/statfs pass<br/>Feeds C1+(EROFS+synthetic ino+vdir xattr)/C3+(V1 EROFS byte acct + dirent→statx -ENOENT)/C5/C7/C8(dir lseek+d_off)"]
     P2["Phase 2 Consolidated · KeyMint Matrix, RKP/CRL & ART/PMS Read-Only Audit<br/>Feeds A1/A2(full-chain + StrongBox liveness)/A3(KeyInfo+Tag701/705)/A7(RoT+causality+sentinel sign)/A8+(RKP CBOR+CRL+API36 DER Modules)<br/>plus B7(nativeGetSystemProperty↔adbd)/B8+(cross-service)/B8A(OEM PM superclass chain + LSP-A1)"]
-    P3["Phase 3 Segmented · Low/Medium Side-Effect Provocations<br/>A4(Native libbinder_ndk AIDL) | B11(@lsp_dex2oat socket oracle) | C2(fork zero-malloc mmap+W_OK)<br/>C4(renameat2) | C9(Kasumi inotify fdinfo sdev/ino/fhandle) | B6(setpriority -20 + anchor UIDs) | D2S(world-readable selinuxfs MAC bypass)"]
-    P4["Phase 4 Segmented · High Side-Effect Strong Isolation<br/>A6(0/128/129B+maxUsage=1+X25519+ORIGIN_IMPORTED) -> A5(StrongBox limits) -> A9+(OMK/EARLY_BOOT_ONLY/RTT-normalized Binder oracle)<br/>D4(MIDR_EL1)/D1A(guard page+execveat)/D5(__NR_truncate zero-malloc)/B14(Tosya TSY-H1 ABBA step) in independent disposable fork() children"]
-    P5["Phase 5 Segmented · Cross-Process Isolation (Off-Main-Thread Parallel IPC)<br/>B2 short-lived UI-less :probe_b2 dlopen LIFO | B13 Profile↔Data + cgroup.events populated=1 | B15 matched-46B early task_io_accounting + signal->ioac + pure-ioctl self-check<br/>B9/D1/D2+ AppZygote dynamic SEPolicy + 5D status ABI + Tri-process(10xxx↔90xxx↔99xxx) mount & RO dir/file hash closure"]
+    P3["Phase 3 Segmented · Low/Medium Side-Effect Provocations<br/>A4(Native libbinder_ndk AIDL) | B11(@lsp_dex2oat socket oracle) | C2(fork zero-malloc mmap+W_OK)<br/>C4(renameat2) | C9(inotify fdinfo sdev/ino/fhandle) | B6(setpriority -20 + SECCOMP_RET_USER_NOTIF vol_ctx lockstep) | D2S(world-readable selinuxfs MAC bypass)"]
+    P4["Phase 4 Segmented · High Side-Effect Strong Isolation<br/>A6 -> A5 -> A9+(synthetic handle/EARLY_BOOT_ONLY) -> A10(getKeyEntry chars + SecureKeyWrapper diff)<br/>D4(MIDR_EL1)/D1A(guard page+execveat)/D5(__NR_truncate zero-malloc)/B14(ABBA step + 1.5s latency cap) in independent disposable fork() children"]
+    P5["Phase 5 Segmented · Cross-Process Isolation (Off-Main-Thread Parallel IPC)<br/>A11 Biometric Key Protocol(S1–S7+isolated getDeviceId) | B2 :probe_b2 dlopen LIFO | B13 Profile↔Data + cgroup.events | B15 matched-46B early task_io_accounting<br/>B9/D1/D2+ AppZygote dynamic SEPolicy + 5D status ABI + Tri-process(10xxx↔90xxx↔99xxx) mount & RO dir/file hash closure"]
 
     P0 --> P1 --> P2 --> P3 --> P4 --> P5
 ```
 
 ---
 
-## 2. Four Technical Domains & 50-Probe Matrix
+## 2. Four Technical Domains & 52-Probe Matrix
 
 > Full per-probe technical principles, kernel source references, reverse-engineering evidence, and fallback boundaries: [docs/ARCHITECTURE_AND_PROBES.en.md](docs/ARCHITECTURE_AND_PROBES.en.md).
 
-### Domain A: TEE / KeyMint / Keystore2 Attestation (`A1–A9`, 12 Probes)
+### Domain A: TEE / KeyMint / Keystore2 & Biometric Hardware Key Protocols (`A1–A11`, 14 Probes)
 
 | Code | Probe ID | Phase | Core Invariant & Honeypot Mechanism |
 | :--- | :--- | :---: | :--- |
@@ -68,7 +68,9 @@ flowchart TD
 | **A6** | `att_keymint_bounds` | P4 | `0B`/`128B`/`129B` (KM≥100 gated & short-circuited) challenge bounds, `setMaxUsageCount(1)`, `X25519` KeyUsage & `ORIGIN_IMPORTED` boundary |
 | **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` `vbk==vbh` collision & Shannon entropy, native `nativeGetSystemProperty` bidirectional `ro.boot.*` checks, cross-level/cross-alg RoT alignment, multi-partition ROM build-date causality, OMK `sys.usb.adb.disabled` whitespace check & persistent `hb_sentinel_v2` (incl. replacement detection & live sign verification) |
 | **A8** | `att_rkp_crl_egreen` | P2 | Hardened CBOR decoding of RKP `ProvisioningInfo (OID .30)`, process-cached 1,822-entry Google CRL snapshot, offline `local_rkp` without VINTF cross-check, **`A8+` API 36+ `KeyStoreManager MODULE_HASH` DER `Modules` ↔ `/apex/apex-info-list.xml` closure** & 6-state `NATIVE_GREEN / eGreen / fOrange` classification |
-| **A9** | `att_omk_binder_oracle` | P4 | Direct `libbinder_ndk` honeypot oracle: synthetic `IKeystoreOperation` `abort()->finish()` empty exception body (`OMK-1`), non-AOSP `EX_SERVICE_SPECIFIC` provenance (`keystore2/src/db.rs` / `alias_present=...blob_present=`, `OMK-2`), **`A9+` `TAG_EARLY_BOOT_ONLY` `createOperation(-73)` semantic oracle**, Binder RTT-normalized 15×16B `AES-GCM update()` delay floor (`OMK-4`) & QTI SoC-gated 17/35-slot / `MIN_SECONDS_BETWEEN_OPS` differential (`OMK-5`) |
+| **A9** | `att_binder_lifecycle` | P4 | Direct `libbinder_ndk` honeypot oracle: synthetic `IKeystoreOperation` `abort()->finish()` empty exception body, non-AOSP `EX_SERVICE_SPECIFIC` provenance, **`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` semantic oracle**, Binder RTT-normalized 15×16B `AES-GCM update()` delay floor & QTI SoC-gated 17/35-slot / `MIN_SECONDS_BETWEEN_OPS` differential |
+| **A10** | `att_char_wrap_diff` | P4 | **New · Key Characteristics Closure & Wrapped-Import Differential (Tier 1)**: Direct native `IKeystoreService.getKeyEntry()` certificate-vs-TEE authorization alignment (`H1`/`H1b`), CTS `SecureKeyWrapper` `importWrappedKey` differential (`H3a`), and direct vs attest-key `setMaxUsageCount(1)` enforcement (`H4a`) |
+| **A11** | `biometric_key_protocol` | P5 | **New · Biometric Hardware Key Protocol & Boundary Audit (Tier 1, `S1–S7`)**: Pure-BigInteger RSASSA-PSS verification against known public software reference roots (`S1`), unauthenticated `finishSign` (`S2`), truncated/trailing Parcel boundary oracles (`S3a`/`S3b`), cross-UID isolated `getDeviceId` (`S4`), UID/chain checks (`S5`/`S6`), and live-bound service ↔ `PackageManager` ↔ read-only APK `lstat(-ENOENT)` visibility closure (`S7`; cleanly `UNAVAILABLE` where absent) |
 
 ### Domain B: Runtime, Process Memory & System Services (`B1–B15`, 19 Probes)
 
@@ -79,7 +81,7 @@ flowchart TD
 | **B3** | `zygisk_atexit` | P0 | `[anon:atexit handlers]` 24B callback legality (with ARM64 TBI/PAC stripping & Clang LTO `_ZL7g_array.0..4` recompaction algebra) |
 | **B4** | `zygisk_anon_elf` | P0 | VMA↔`dl_iterate_phdr` 3-way closure, anti-spoof ART JIT, stealth `\x7fELF`/3-segment clustering, **ZN-3 `[anon:zn_tls_alloc]` & `"LMA\x01"`**, **ZN-5 `"/jit-cache"`**, and **LSP-A2 unloaded `.so` `mlock` trampolines + 4-page dirty `---p` trap VMAs** |
 | **B5** | `zygisk_elf_text` / `zygisk_elf_got` / `zygisk_env` | P0 | **`B5+`**: Phase 0b disk-vs-memory `.text` cap raised to **32MB** (full `libart.so`); full 256-ELF `R_AARCH64_JUMP_SLOT` + **`DT_RELA R_AARCH64_GLOB_DAT` (`STT_FUNC`)** + `dladdr` function entry verification; FD/thread & heuristic sealed `memfd`/`SO_PEERCRED` audit |
-| **B6** | `ksu_priority_inline` / `hma_prio_anchors` | P3 | Non-degrading `setpriority(PRIO_USER, u, -20)` profile-aware window (with retry against transient `lmkd` churn) & live `MediaProvider` (lazy wake retry) / Launcher anchor UIDs countering `fgetpriority` |
+| **B6** | `user_prio_consistency` / `live_anchor_prio` | P3 | Non-degrading `setpriority(PRIO_USER, u, -20)` profile-aware window (with retry against `lmkd` churn), **new zero-noise `SECCOMP_RET_USER_NOTIF` `voluntary_ctxt_switches` 1:1 lockstep oracle (`32× getpriority/setpriority` vs `32× getpid`, 2/2 rounds)**, and live `MediaProvider`/Launcher anchor UIDs |
 | **B7** | `debug_settings_install_src` | P2 | `Settings.Global.ADB_ENABLED` (`call` vs `query`, **with Android 17 / API 37+ native redaction awareness**) ↔ native `nativeGetSystemProperty("init.svc.adbd")` ↔ `USB_STATE` cross-check & read-only system `InstallSourceInfo` signing closure |
 | **B8 / B8A** | `hma_multiservice_matrix` / `zygisk_art_*` | P2 | **`B8+`** PMS equivalence classes & cross-service WebView/Launcher/MediaProvider/IME/A11y visibility; **`B8A`** full OEM `PackageManager` superclass traversal for `Modifier.isNative`, `ActivityThread.sPackageManager` proxy, **LSP-A1 `Resources()`/`TypedArray` ctor mutation** & ClassLoader audit |
 | **B9** | `zn_lsp_sepolicy_oracle` | P5 | **ZN-1 + LSP-B2**: `AppZygote` dynamic `selinuxfs` oracle checking `unshare_lock_file`, `lsposed_file`, and CTS `neverallow` violations (`system_server:self execmem`, `system_server -> apk_data_file:file execute`, `zygote:sys_chroot + nsfs`) |
@@ -87,14 +89,14 @@ flowchart TD
 | **B11** | `lsp_dex2oat_oracle` | P3 | **LSP-B1 + LSP-B3**: Derives `@lsp_dex2oat<stat_hex>` from `/apex/com.android.art/bin/dex2oat*` exploiting `EACCES` vs `ECONNREFUSED` hash-lookup precedence (gracefully degrades to `UNAVAILABLE` where SELinux blocks `stat(dex2oat_exec)`), plus `dalvik.vm.dex2oat-flags` |
 | **B12** | `zygisk_sigaction` | P0 | Read-only audit of `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGTRAP`/`SIGABRT` handlers & `sigaltstack`; strips PAC via fixed `x30` `XPACLRI` and verifies every active handler resides in registered file-backed `.so` `PF_X` segments (immune to GPU/WebView) |
 | **B13** | `tosya_kernel_hiding` | P5 | **Tosya Deterministic Dual Oracle (`TSY-T1` + `TSY-T2`)**: `AppZygote` strictly reads `uid_<U>/cgroup.events` `"populated 1"` (eliminating stale-dir `lstat/st_nlink` FPs after app uninstall/exit; 5ms 2-pass confirmation; degrades cleanly to `UNAVAILABLE` where SELinux denies `cgroup_v2:file read` or on Android 18) with `prioVisibleOther > 0` gating to exclude blanket `fgetpriority`, paired with isolated-process `/data/misc/profiles/{cur,ref}` ↔ `/data/user{,_de}` mirror split (auto-skips under `appDataIsolation` `tmpfs`) |
-| **B14** | `prio_threshold_step` | P4 | **User Priority Threshold Boundary Step Anomaly (Tier 2)**: Disposable zero-`malloc` `fork()` child pinned to `CPU 0` running 3 rounds of 4-pair symmetric ABBA batches over verified absent (`-ESRCH`) UIDs (`ctrl_lo 8998→9998`, `ctrl_hi 19997→19998`, `X1 9998→19998`, `X2 9997→19997`), catching selective UID-`10000` positive boundary steps; gated by `otherAppVisible >= 2` and positive-sign checks so blanket blocking (`B6`) never triggers `B14` |
+| **B14** | `prio_threshold_step` | P4 | **User Priority Threshold Boundary Step Anomaly (Tier 2)**: Disposable zero-`malloc` `fork()` child pinned to `CPU 0` with **64-call latency pre-calibration (`> 8 µs/call` fast abort) and 1.5s hard wall-clock cap**, running 3 rounds of 4-pair symmetric ABBA batches over absent (`-ESRCH`) UIDs; gated by `otherAppVisible >= 2` and cleanly decoupled from `B6` |
 | **B15** | `early_io_accounting` | P5 | **New · Early Process I/O Accounting & Channel Audit (Tier 2)**: Captures `/proc/self/task/<pid>/io` inside `HbAppComponentFactory.instantiateClassLoader()` (with temporary zero-I/O `prctl(PR_SET_DUMPABLE, 1)` unlock/restore on Release APKs) across matched-length `46/46`-byte normal (`IoN`) vs Main-Zygote isolated (`IoI`) cold-start services: ① pure-`ioctl` Binder zero-delta self-check (0% OEM coupling); ② exact kernel `signal->ioac` dead-thread conservation law; ③ bidirectional binary short-write density (`dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w`, rejecting `>40 B/w` OEM `logd` text logs) confirmed across `2/2` fresh-PID cold starts |
 
 ### Domain C / D: VFS Meta-Modules, Kasumi API 19, KernelSU Jailbreak Mode & Kernel Base (`C1–C9` · `D1–D6`, 19 Probes)
 
 | Code | Probe ID | Phase | Core Invariant & Honeypot Mechanism |
 | :--- | :--- | :---: | :--- |
-| **C1 / C3** | `ksu_erofs_statx` / `ksu_erofs_dirent` | P1 | **`C1+/C3+`**: Adds 13 unthrottled RO hotspots, Kasumi `[0xC0000000, 0xFFFFFF00)` synthetic inode physical-bound checks (both EROFS & EXT4), pure-virtual dir `listxattr==0 && security.selinux>0` split, `KASUMI_MAGIC_POS (0x1000000000000000)`, plus EROFS `0x14`/`IMMUTABLE`/`!BTIME`/`st_ctim`/`d_off`/`0x686D`/`0x6E6D`/ASCII lex/`st_nlink`/`d_ino`/`O_PATH d_path` |
+| **C1 / C3** | `vfs_ro_metadata` / `vfs_ro_dirent` | P1 | **`C1+/C3+`**: 13 unthrottled RO hotspots + hotspot dir audit (bypassing `subdirs[32]`), `[0xC0000000, 0xFFFFFF00)` synthetic inode physical-bound checks (EROFS & EXT4), pure-virtual dir `listxattr==0 && security.selinux>0`, **new `C3 V1` O(1)-memory EROFS dirent byte accounting (`I1`/`I2`/`I3`) + RO `getdents64→statx(-ENOENT)` split-brain**, plus EROFS `0x14`/`IMMUTABLE`/`!BTIME`/`st_ctim`/`d_off`/ASCII lex/`st_nlink`/`d_ino`/`O_PATH d_path` |
 | **C2 / C4** | `ksu_vfs_mmap_w_ok` / `ksu_renameat2_tmpfs` | P3 | Disposable `fork()` child `faccessat(W_OK)` + 4D `mmap` cross-check; `__NR_renameat2 (276)` cross-`vfsmount` `-EXDEV` oracle & `tmpfs` skeleton audit |
 | **C5 / C6** | `ksu_mount_topo` / `ksu_global_residue` | P0–1 | Mount matrix (64-bit `dev_t` + 1024B `super_opts`), 4-condition OEM RO `overlay` whitelist, **J5 `STATX_MNT_ID_UNIQUE` late-mount inversion**, non-standard `debugfs`, `/proc`/`/sys` `tmpfs` masks, **`C6+` Zygote zero-dirty RO VMA page-0 ↔ reopened disk `pread64` content check (pierces `SPOOF + maps_rules`)** & `/sys/fs/ext4/loop*` diff |
 | **C7** | `ksu_fdinfo_oracle` | P1 | Reuses Phase 1 `O_PATH` FDs to cross-check independent `fs/proc/fd.c` `/proc/self/fdinfo/<pfd>` (`mnt_id`/`ino`) + `statfs("/proc/self/fd/<pfd>")` (`f_type`/`f_fsid`) against `statx` and `mountinfo` (EROFS & EXT4) |
@@ -111,7 +113,7 @@ flowchart TD
 ## 3. Client Experience & Structured Markdown Reports
 
 - **Compact MD3E Cards & Zero-Truncation Forensics**: Powered by `HoneypotViewModel + StateFlow` (rotation-safe) with 48dp accessible controls; all cards start collapsed and expand to full selectable 2-column monospace `rawEvidence` tables with lazy copy formatting.
-- **System-Following Bilingual UI & DayNight Theme**: Native `values/strings.xml` + `values-zh/strings.xml` paired with `ProbeLocalizer` (50 probes + neutral IDs + Android 13+ per-app language shortcut), 3-mode System/Light/Dark switcher, top-bar 1-tap toggle, and Android 12+ Material You dynamic color toggle.
+- **System-Following Bilingual UI & DayNight Theme**: Native `values/strings.xml` + `values-zh/strings.xml` paired with `ProbeLocalizer` (52 probes + neutral IDs + Android 13+ per-app language shortcut), 3-mode System/Light/Dark switcher, top-bar 1-tap toggle, and Android 12+ Material You dynamic color toggle.
 - **Manual `update.json` Update Checker & Async `.md` Export**: Hardened HTTPS + GitHub host-allowlisted manual update check against repository [update.json](update.json) (with 1-tap full SHA-256 copy), plus off-main-thread structured `.md` analysis report export via `FileProvider`.
 
 ---

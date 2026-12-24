@@ -139,6 +139,9 @@ static inline uintptr_t hb_strip_data_ptr(uintptr_t ptr) {
 #ifndef __NR_prctl
 #define __NR_prctl       167
 #endif
+#ifndef __NR_getpid
+#define __NR_getpid      172
+#endif
 #ifndef __NR_mmap
 #define __NR_mmap        222
 #endif

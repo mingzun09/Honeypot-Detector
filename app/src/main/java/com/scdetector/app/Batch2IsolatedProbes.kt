@@ -70,6 +70,21 @@ class ProbeIsolatedService : Service() {
                 reply.writeString(isoJson)
                 return true
             }
+            if (code == SoterProtocolProbes.TX_SOTER_ISO_DEVID && reply != null) {
+                val target = data.readStrongBinder()
+                val resJson = if (target != null) {
+                    runCatching {
+                        SoterProtocolProbes.queryDeviceIdFromCurrentProcess(target).toString()
+                    }.getOrElse { e ->
+                        JSONObject().put("ok", false).put("err", e.message ?: e.javaClass.simpleName).toString()
+                    }
+                } else {
+                    JSONObject().put("ok", false).put("err", "null_target_binder").toString()
+                }
+                reply.writeNoException()
+                reply.writeString(resJson)
+                return true
+            }
             return super.onTransact(code, data, reply, flags)
         }
     }

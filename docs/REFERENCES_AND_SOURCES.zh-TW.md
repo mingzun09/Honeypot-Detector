@@ -15,7 +15,7 @@
    - 來源：`platform/bionic`、`platform/system/security/keystore2`、`platform/system/keymint`、`platform/system/sepolicy`、`platform/system/core/init`
    - 借鏡內容：`atexit.cpp` 24B 條目佈局與 `g_pg / 24` 重壓實閾值、`LinkerBlockAllocator`、`/dev/__properties__/property_info` 二進位結構與 `prop_info::serial` 位域、`SECCOMP_ALLOWLIST` 邊界、`private/app_zygote.te` 與 Stable AIDL 元事務編碼（`0x00ffffff` / `0x00fffffe`）。
 3. **Linux Kernel 5.10–6.18+（含 Android GKI）子系統原始碼**
-   - 借鏡內容：`fs/erofs/{inode,dir}.c`、`fs/stat.c`（`STATX_ATTR_MOUNT_ROOT = 0x2000` 與 Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`）、`fs/f2fs/file.c`、`fs/namei.c`（`do_renameat2` `-EXDEV` 先於 `-EROFS`）、`fs/exec.c`、`fs/proc/task_mmu.c`、`fs/notify/{fdinfo,inotify/inotify_user}.c`（`sdev = (major << 20) | minor` 與 `fhandle-bytes`）、`kernel/cgroup/cgroup.c`、`security/selinux/{selinuxfs,status}.c` 與 `mm/shmem.c`。
+   - 借鏡內容：`fs/erofs/{inode,dir}.c`（含 `sizeof(struct erofs_dirent) == 12` 位元組閉合）、`kernel/seccomp.c`（`SECCOMP_RET_USER_NOTIF` `wait_for_completion_interruptible` 觸發 `nvcsw++`）、`fs/stat.c`（`STATX_ATTR_MOUNT_ROOT = 0x2000` 與 Linux 6.8+ `STATX_MNT_ID_UNIQUE = 0x4000`）、`fs/f2fs/file.c`、`fs/namei.c`（`do_renameat2` `-EXDEV` 先於 `-EROFS`）、`fs/exec.c`、`fs/proc/task_mmu.c`、`fs/notify/{fdinfo,inotify/inotify_user}.c`（`sdev = (major << 20) | minor` 與 `fhandle-bytes`）、`kernel/cgroup/cgroup.c`、`security/selinux/{selinuxfs,status}.c` 與 `mm/shmem.c`。
 
 ---
 
@@ -33,7 +33,8 @@
 | 技術域 | 參考研究專案 | 研究聚焦點 |
 | :--- | :--- | :--- |
 | **TEE / KeyMint / Keystore2** | [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator) | `keystore2` `lsplt` Hook、`kmr-ta` 雙模式、`PURPOSE_ATTEST_KEY`、RKP / StrongBox 與 `ReAttest` |
-| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` `injector` 合成載體、獨立 `keymint` 行程、StrongBox 遮罩、`ta_operation_delay_ms` 與 `local_rkp` |
+| **TEE / KeyMint / Keystore2** | [ITxiao6666/CustomMyKeymint](https://github.com/ITxiao6666/CustomMyKeymint)（及上游 `qwq233/OhMyKeymint`） | `/dev/binder` `injector` 合成載體、獨立 `keymint` 行程、StrongBox 遮罩、Soter 偽造、`ta_operation_delay_ms` 與 `local_rkp` |
+| **生物認證硬體金鑰協議** | [Tencent/soter](https://github.com/Tencent/soter) | `ISoterService` AIDL 協議、RSASSA-PSS ASK/AuthKey/簽章匯出格式與硬體生物認證門控 |
 | **遠端 `system_server` / PMS** | [frknkrc44/HMA-OSS](https://github.com/frknkrc44/HMA-OSS)（及 `aerath-stuff/fgetpriority`） | `system_server` 過濾邊界、`SettingsProvider` / `InstallSourceInfo`、AppData Isolation 與 `find_user()` 攔截 |
 | **內核 UID / 路徑隱藏** | [Rouyashiki/Tosya](https://github.com/Rouyashiki/Tosya) | 內核態 `getpriority` / `find_user`、`stat` / `openat` / `getdents64` 隱藏與 `cgroupfs` / ART Profile 跨平面邊界 |
 | **Zygisk / Bionic Linker** | [HSSkyBoy/NyaZygisk](https://github.com/HSSkyBoy/NyaZygisk) | `YukiPLT`、自訂 Linker、匿名映射、`Atexit::scrubFingerprint()`、中性 `memfd` 與 `CleanNs` |

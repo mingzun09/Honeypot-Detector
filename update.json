@@ -1,26 +1,28 @@
 {
-  "version": "2.4.0",
-  "versionCode": 240,
-  "tag": "v2.4.0",
+  "version": "2.4.2",
+  "versionCode": 242,
+  "tag": "v2.4.2",
   "releaseDate": "2026-12-24",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.4.0-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.0/HoneypotDetector-v2.4.0-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.0",
-  "sha256": "2bd22dd2f4c0b4f1e214e9660dc2a54d108ee90e6304c72dd2b61ecaa63fab8f",
+  "apkName": "HoneypotDetector-v2.4.2-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.2/HoneypotDetector-v2.4.2-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.2",
+  "sha256": "267ac8286829aa51a7e2a3106cbe3f248e0e2043ccf1169c5fad10914bcde90e",
   "changelog": {
     "zh": [
-      "新增 [B15] 进程早期读写记账与通道自检（Tier 2，总探针数 39 组 · 50 项）：在 HbAppComponentFactory.instantiateClassLoader() 极早时机通过临时 prctl(PR_SET_DUMPABLE, 1) 零副作用解锁 Release 包 /proc/self/task/<pid>/io，整合 ① 纯 ioctl 原生 Binder 零增量自校准（0% OEM 耦合）、② 内核 signal->ioac 已退出幽灵线程守恒差、③ 等长 46/46 字节进程名（IoN vs IoI）主线程双向二进制短写 IPC 密度（dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w）与 2/2 轮新 PID 冷启复核（已通过一加 15 关/开模块同机因果对照与纯净 PLC110 零误报实证）",
-      "修复 [B7] 在 Android 17 (API 37 / A17 QPR3+) 上因系统原生对非特权应用脱敏 Settings.Global.ADB_ENABLED 返回 0 导致的误报（保留 call vs query 一致性与 InstallSource 签名闭环）",
-      "修复 [C9] 因 statx 使用 AT_SYMLINK_NOFOLLOW 而 inotify_add_watch 未传 IN_DONT_FOLLOW 导致的符号链接（如 /odm/etc）跨设备号误报：跳过 S_ISLNK、改传 IN_ATTRIB | IN_DONT_FOLLOW 并经 O_PATH readlink 排除合法 OEM 只读叠加挂载",
-      "全量 50 项探针标题、3 大技术域标签、摘要、展开页标识与 Markdown 分析报告全面去模块名中性化改造，统一采用规范的底层异常/机制描述"
+      "新增 [A10] 密钥特征闭环与包装导入差分（Tier 1，总探针数 41 组 · 52 项）：直连原生 Keystore2 IKeystoreService.getKeyEntry() 交叉比对证书与底层硬件特征矩阵（H1/H1b）、CTS 规范 SecureKeyWrapper importWrappedKey 差分（H3a）及 setMaxUsageCount(1) 直签与证明密钥差分（H4a）",
+      "新增 [A11] 生物认证硬件密钥协议与边界校验（Tier 1，S1–S7）：纯大数 RSASSA-PSS 离线验签识别公开软件参考根（S1）、零生物认证直接出签检测（S2）、截断/尾随 Parcel 参数边界预言机（S3a/S3b）、隔离进程跨 UID 设备标识一致（S4）、UID 回显与密钥链校验（S5/S6），以及已绑定存活服务 ↔ PackageManager ↔ 只读 APK 路径 lstat(-ENOENT) 可见性闭环（S7；非支持/海外机型自动安全降级 UNAVAILABLE）",
+      "升级 [B6] 新增零噪声 SECCOMP_RET_USER_NOTIF 主动上下文切换锁步不变量（Tier 1）：同线程对比 32× getpriority/setpriority 与 32× getpid 的 /proc/thread-self/status voluntary_ctxt_switches 增量（2/2 轮 32/32 vs 0/0 精确锁步），不依赖耗时且可穿透同步拦截 setpriority 的用户态通知过滤",
+      "升级 [C3] 新增只读 EROFS 目录字节记账不变量（V1: I1 终偏移==st_size、I2 块内+12 步进与块首对齐、I3 尾块字节闭合）、getdents64→statx(-ENOENT) 只读裂脑检测，以及脱离 subdirs[32] 截断限制的高危只读目录定点核验",
+      "加固 [B14] 新增前导 64 次调用延迟标定与 1.5s 硬超时封顶（消除高延迟用户态系统调用拦截场景下长达 47s 的扫描阻塞，全量扫描降至约 5s 内），并进一步中性化 A2/A7/A9 摘要与证据描述"
     ],
     "en": [
-      "Added [B15] Early Process I/O Accounting & Channel Audit (Tier 2; 39 probe groups / 50 probes): captures /proc/self/task/<pid>/io inside HbAppComponentFactory.instantiateClassLoader() using temporary zero-I/O prctl(PR_SET_DUMPABLE, 1) unlock/restore on Release APKs, combining (1) in-process pure-ioctl Binder zero-delta self-calibration, (2) exact kernel signal->ioac dead-thread conservation law, and (3) equal-length 46/46-byte process-name (IoN vs IoI) bidirectional binary short-write density (dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w, rejecting >40 B/w OEM logd bursts) confirmed across 2/2 fresh-PID cold starts",
-      "Fixed [B7] false positive on Android 17 (API 37 / A17 QPR3+) where AOSP natively redacts Settings.Global.ADB_ENABLED to 0 for non-privileged apps (retaining call-vs-query & InstallSource signature closure checks)",
-      "Fixed [C9] symlink sdev/ino false positive (e.g. /odm/etc): skips S_ISLNK, passes IN_ATTRIB | IN_DONT_FOLLOW to inotify_add_watch, and checks canonical O_PATH readlink against legitimate OEM read-only overlays",
-      "Neutralized all 50 probe titles, 3 domain labels, expanded-card IDs, summaries, and Markdown report sections to clean mechanism/anomaly phrasing without hardcoding specific module names"
+      "Added [A10] Key Characteristics Closure & Wrapped-Import Differential (Tier 1; 41 groups / 52 probes): directly queries native Keystore2 IKeystoreService.getKeyEntry() to cross-check certificate vs hardware TEE characteristics (H1/H1b), CTS SecureKeyWrapper importWrappedKey differential (H3a), and direct vs attest-key setMaxUsageCount(1) enforcement (H4a)",
+      "Added [A11] Biometric Hardware Key Protocol & Boundary Audit (Tier 1, S1–S7): pure-BigInteger RSASSA-PSS verification against known public software reference roots (S1), unauthenticated finishSign detection (S2), truncated/trailing Parcel boundary oracles (S3a/S3b), cross-UID isolated-process getDeviceId consistency (S4), UID echo & AuthKey←ASK chain checks (S5/S6), and live-bound service ↔ PackageManager ↔ read-only APK lstat(-ENOENT) visibility closure (S7; gracefully UNAVAILABLE on non-supporting/overseas devices)",
+      "Upgraded [B6] with a zero-noise SECCOMP_RET_USER_NOTIF voluntary_ctxt_switches 1:1 lockstep Tier-1 oracle comparing 32× getpriority/setpriority against 32× getpid in /proc/thread-self/status across 2 consecutive rounds (32/32 vs 0/0), resilient to timing noise and symmetric setpriority interception",
+      "Upgraded [C3] with O(1)-memory EROFS dirent byte accounting (V1: I1 final d_off==st_size, I2 +12 intra-block step & block-head alignment, I3 non-aligned tail byte closure), RO EROFS getdents64→statx(-ENOENT) split-brain detection, and hotspot RO directory auditing bypassing subdirs[32] truncation",
+      "Hardened [B14] with 64-call pre-calibration and a 1.5s hard wall-clock cap (eliminating 47s stalls under slow userspace syscall brokers, bringing full cold-start scans to ~5s) and neutralized remaining module-specific phrasing in A2/A7/A9 summaries"
     ]
   }
 }

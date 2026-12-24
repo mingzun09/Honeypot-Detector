@@ -102,25 +102,29 @@ void hb_probe_c3_erofs_dirent(hb_ctx_t *ctx) {
     hb_native_report_t *rep = ctx->rep;
 
     int hits = w->c3_cursor_sig_hits + w->c3_doff_oob_hits + w->c3_lex_order_hits +
-               w->c3_nlink_mismatch_hits + w->c3_dino_mismatch_hits + w->c3_dpath_leak_hits;
+               w->c3_nlink_mismatch_hits + w->c3_dino_mismatch_hits + w->c3_dpath_leak_hits +
+               w->c3_erofs_acct_hits + w->c3_dirent_enoent_hits;
 
-    char raw[512] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"roDirs\":%d,\"cursorSigHits\":%d,\"doffOobHits\":%d,\"lexOrderHits\":%d,"
-                 "\"nlinkMismatchHits\":%d,\"dinoMismatchHits\":%d,\"dpathLeakHits\":%d}",
+                 "\"nlinkMismatchHits\":%d,\"dinoMismatchHits\":%d,\"dpathLeakHits\":%d,"
+                 "\"erofsAcctHits\":%d,\"direntEnoentHits\":%d}",
                  w->total_dirs, w->c3_cursor_sig_hits, w->c3_doff_oob_hits,
                  w->c3_lex_order_hits, w->c3_nlink_mismatch_hits,
-                 w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits);
+                 w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits,
+                 w->c3_erofs_acct_hits, w->c3_dirent_enoent_hits);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
     if (hits > 0) {
-        char sum[220];
+        char sum[240];
         snprintf(sum, sizeof(sum),
-                 "EROFS dirent/d_path anomaly: sig=%d doff=%d lex=%d nlink=%d dino=%d dpath=%d",
+                 "EROFS dirent/d_path anomaly: sig=%d doff=%d lex=%d nlink=%d dino=%d dpath=%d acct=%d enoent=%d",
                  w->c3_cursor_sig_hits, w->c3_doff_oob_hits, w->c3_lex_order_hits,
-                 w->c3_nlink_mismatch_hits, w->c3_dino_mismatch_hits, w->c3_dpath_leak_hits);
+                 w->c3_nlink_mismatch_hits, w->c3_dino_mismatch_hits,
+                 w->c3_dpath_leak_hits, w->c3_erofs_acct_hits, w->c3_dirent_enoent_hits);
         hb_add_finding_ex(rep, "C3", "ksu_erofs_dirent", "ksu_vfs",
                           "只读目录物理布局与真实路径异常",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
@@ -1271,9 +1275,41 @@ void hb_probe_c4_renameat2_tmpfs(hb_ctx_t *ctx) {
 }
 
 /* ============================================================================
- * [B6] getpriority / setpriority(-20) Profile-Aware find_user() Hook Probe
+ * [B6] getpriority / setpriority(-20) Profile-Aware Consistency &
+ *      SECCOMP_RET_USER_NOTIF Voluntary Context-Switch Lockstep Oracle
  * (Fixes v1.0 nice=+10 self-downgrade bug & Dual-App/Knox/Private Space FP!)
  * ============================================================================ */
+static int hb_b6_read_thread_vol_ctx(long *out_vol) {
+    char buf[4096];
+    long fd = hb_raw_syscall6(__NR_openat, AT_FDCWD,
+                              (long)(uintptr_t)"/proc/thread-self/status",
+                              O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (fd < 0) return -1;
+    long n = hb_raw_syscall6(__NR_read, fd, (long)(uintptr_t)buf, sizeof(buf) - 1, 0, 0, 0);
+    hb_raw_syscall6(__NR_close, fd, 0, 0, 0, 0, 0);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    const char *p = strstr(buf, "voluntary_ctxt_switches:");
+    if (!p) return -1;
+    p += sizeof("voluntary_ctxt_switches:") - 1;
+    while (*p == ' ' || *p == '\t') p++;
+    char *endp = NULL;
+    long v = strtol(p, &endp, 10);
+    if (endp == p) return -1;
+    *out_vol = v;
+    return 0;
+}
+
+static long hb_b6_pick_absent_uid(long start_u, long min_u) {
+    for (long u = start_u; u >= min_u; u--) {
+        if (u == 9999L) continue;
+        if (hb_raw_syscall6(__NR_getpriority, PRIO_USER, u, 0, 0, 0, 0) == -ESRCH) {
+            return u;
+        }
+    }
+    return -1L;
+}
+
 void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
     uint64_t t0 = hb_monotonic_us();
     hb_native_report_t *rep = ctx->rep;
@@ -1285,7 +1321,7 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
 
     const long mandatory[] = { 0, 1000, my_uid };
     int mand_hidden = 0, gp_sp_mis = 0;
-    char pev[340] = "";
+    char pev[350] = "";
 
     /* IMPORTANT: pass niceval = -20 (NEVER +10!) so setpriority fails with -EACCES
      * after find_user() without permanently lowering our own thread priority! */
@@ -1299,6 +1335,64 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
         } else if ((gp >= 1 && sp == -ESRCH) || (gp == -ESRCH && sp != -ESRCH)) {
             gp_sp_mis++;
             snprintf(pev, sizeof(pev), "uid=%ld getprio=%ld != setprio(-20)=%ld", u, gp, sp);
+        }
+    }
+
+    /* Zero-noise SECCOMP_RET_USER_NOTIF lockstep oracle:
+     * Native sys_getpriority/setpriority never sleeps (only rcu_read_lock/tasklist read lock),
+     * so 32 tight calls add 0 voluntary_ctxt_switches; SECCOMP_RET_USER_NOTIF blocks in
+     * wait_for_completion_interruptible() on every trapped call -> exact +32 per round! */
+    enum { NOTIF_N = 32 };
+    int notif_avail = 0, notif_hit = 0;
+    long notif_ctrl[2] = { -1, -1 };
+    long notif_gplo[2] = { -1, -1 };
+    long notif_gphi[2] = { -1, -1 };
+    long notif_sphi[2] = { -1, -1 };
+    long u_lo = hb_b6_pick_absent_uid(9998L, 9900L);
+    long u_hi = hb_b6_pick_absent_uid(19998L, 19900L);
+    long v_probe = 0;
+    if (u_lo > 0 && u_hi > 0 && hb_b6_read_thread_vol_ctx(&v_probe) == 0) {
+        notif_avail = 1;
+        int ok_rounds = 0;
+        for (int r = 0; r < 2; r++) {
+            long v0 = 0, v1 = 0;
+            if (hb_b6_read_thread_vol_ctx(&v0) != 0) { notif_avail = 0; break; }
+            for (int k = 0; k < NOTIF_N; k++) (void)hb_raw_syscall6(__NR_getpid, 0, 0, 0, 0, 0, 0);
+            if (hb_b6_read_thread_vol_ctx(&v1) != 0) { notif_avail = 0; break; }
+            notif_ctrl[r] = v1 - v0;
+
+            if (hb_b6_read_thread_vol_ctx(&v0) != 0) { notif_avail = 0; break; }
+            for (int k = 0; k < NOTIF_N; k++) (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, u_lo, 0, 0, 0, 0);
+            if (hb_b6_read_thread_vol_ctx(&v1) != 0) { notif_avail = 0; break; }
+            notif_gplo[r] = v1 - v0;
+
+            if (hb_b6_read_thread_vol_ctx(&v0) != 0) { notif_avail = 0; break; }
+            for (int k = 0; k < NOTIF_N; k++) (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, u_hi, 0, 0, 0, 0);
+            if (hb_b6_read_thread_vol_ctx(&v1) != 0) { notif_avail = 0; break; }
+            notif_gphi[r] = v1 - v0;
+
+            if (hb_b6_read_thread_vol_ctx(&v0) != 0) { notif_avail = 0; break; }
+            for (int k = 0; k < NOTIF_N; k++) (void)hb_raw_syscall6(__NR_setpriority, PRIO_USER, u_hi, -20L, 0, 0, 0);
+            if (hb_b6_read_thread_vol_ctx(&v1) != 0) { notif_avail = 0; break; }
+            notif_sphi[r] = v1 - v0;
+
+            ok_rounds++;
+        }
+        if (notif_avail && ok_rounds == 2 &&
+            notif_ctrl[0] >= 0 && notif_ctrl[0] <= 2 &&
+            notif_ctrl[1] >= 0 && notif_ctrl[1] <= 2) {
+            int gplo_lock = (notif_gplo[0] >= 28 && notif_gplo[1] >= 28);
+            int gphi_lock = (notif_gphi[0] >= 28 && notif_gphi[1] >= 28);
+            int sphi_lock = (notif_sphi[0] >= 28 && notif_sphi[1] >= 28);
+            if (gplo_lock || gphi_lock || sphi_lock) {
+                notif_hit = 1;
+                if (pev[0] == '\0') {
+                    snprintf(pev, sizeof(pev),
+                             "userspace syscall notif lockstep (vol_ctx/32): ctrl=%ld/%ld gp_lo=%ld/%ld gp_hi=%ld/%ld sp_hi=%ld/%ld",
+                             notif_ctrl[0], notif_ctrl[1], notif_gplo[0], notif_gplo[1],
+                             notif_gphi[0], notif_gphi[1], notif_sphi[0], notif_sphi[1]);
+                }
+            }
         }
     }
 
@@ -1328,21 +1422,44 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
     int app_uids_wiped = (my_user_id == 0 && my_appid >= 10000L && my_appid < 20000L &&
                           sys_vis >= 10 && app_vis <= 1);
 
-    char raw[320] = "";
+    char raw[640] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"myUid\":%ld,\"userId\":%ld,\"scanBase\":%ld,\"sysVisible\":%d,"
-                 "\"appVisible\":%d,\"mandHidden\":%d,\"gpSpMismatch\":%d}",
-                 my_uid, my_user_id, app_base, sys_vis, app_vis, mand_hidden, gp_sp_mis);
+                 "\"appVisible\":%d,\"mandHidden\":%d,\"gpSpMismatch\":%d,"
+                 "\"notifCtxAvail\":%s,\"notifCtxHit\":%s,"
+                 "\"notifCtrl\":[%ld,%ld],\"notifGpLo\":[%ld,%ld],"
+                 "\"notifGpHi\":[%ld,%ld],\"notifSpHi\":[%ld,%ld]}",
+                 my_uid, my_user_id, app_base, sys_vis, app_vis, mand_hidden, gp_sp_mis,
+                 notif_avail ? "true" : "false", notif_hit ? "true" : "false",
+                 notif_ctrl[0], notif_ctrl[1], notif_gplo[0], notif_gplo[1],
+                 notif_gphi[0], notif_gphi[1], notif_sphi[0], notif_sphi[1]);
     }
 
     uint64_t dur = hb_monotonic_us() - t0;
-    if (mand_hidden > 0 || gp_sp_mis > 0) {
+    if (mand_hidden > 0 || gp_sp_mis > 0 || notif_hit) {
+        char sum[240];
+        if (notif_hit && (mand_hidden > 0 || gp_sp_mis > 0)) {
+            snprintf(sum, sizeof(sum),
+                     "getpriority/setpriority(-20) ABI contradiction (mis=%d) + SECCOMP_RET_USER_NOTIF blocking interception (vol_ctx=%ld/%ld vs ctrl=%ld/%ld)",
+                     gp_sp_mis, notif_gphi[0], notif_gphi[1], notif_ctrl[0], notif_ctrl[1]);
+            snprintf(pev, sizeof(pev),
+                     "gpSpMis=%d mandHid=%d | notif(vol_ctx/32): ctrl=%ld/%ld gp_lo=%ld/%ld gp_hi=%ld/%ld sp_hi=%ld/%ld",
+                     gp_sp_mis, mand_hidden, notif_ctrl[0], notif_ctrl[1],
+                     notif_gplo[0], notif_gplo[1], notif_gphi[0], notif_gphi[1],
+                     notif_sphi[0], notif_sphi[1]);
+        } else if (notif_hit) {
+            snprintf(sum, sizeof(sum),
+                     "SECCOMP_RET_USER_NOTIF blocking interception on priority syscall (vol_ctx/32: gp_lo=%ld/%ld gp_hi=%ld/%ld vs ctrl=%ld/%ld)",
+                     notif_gplo[0], notif_gplo[1], notif_gphi[0], notif_gphi[1], notif_ctrl[0], notif_ctrl[1]);
+        } else {
+            snprintf(sum, sizeof(sum),
+                     "getpriority/setpriority(-20) find_user ABI contradiction detected");
+        }
         hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
                           "用户进程优先级系统调用双向一致性",
                           1, 60, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
-                          "getpriority/setpriority(-20) find_user ABI contradiction detected",
-                          pev, raw[0] ? raw : NULL);
+                          sum, pev, raw[0] ? raw : NULL);
     } else if (app_uids_wiped) {
         snprintf(pev, sizeof(pev),
                  "getpriority(PRIO_USER) sees %d system UIDs [1000..2000] yet ONLY %d app UID (self=%ld) in [%ld..%ld]",
@@ -1353,8 +1470,9 @@ void hb_probe_b6_priority_inline(hb_ctx_t *ctx) {
                           "TIF_SECCOMP-gated find_user() inline hook stripped all sibling app UIDs",
                           pev, raw[0] ? raw : NULL);
     } else {
-        snprintf(pev, sizeof(pev), "userId=%ld sys_visible=%d app_visible=%d mismatch=0 (nice=-20 safe)",
-                 my_user_id, sys_vis, app_vis);
+        snprintf(pev, sizeof(pev),
+                 "userId=%ld sys_visible=%d app_visible=%d mismatch=0 notif_vol_ctx(ctrl=%ld/%ld gp_hi=%ld/%ld)",
+                 my_user_id, sys_vis, app_vis, notif_ctrl[0], notif_ctrl[1], notif_gphi[0], notif_gphi[1]);
         hb_add_finding_ex(rep, "B6", "ksu_priority_inline", "ksu_abi",
                           "用户进程优先级系统调用双向一致性",
                           1, 0, 3, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN,
@@ -2716,8 +2834,11 @@ typedef struct {
 typedef struct {
     int ok;
     int blanket_blocked;
+    int slow_intercept_aborted;
+    int timed_out;
     int pinned_cpu;
     int other_app_vis;
+    double cal_ns_per_call;
     long u_lo0;
     long u_lo1;
     long u_lo2;
@@ -2759,11 +2880,15 @@ static long hb_b14_pick_absent_uid(long start_u, long min_u, long skip1, long sk
     return -1L;
 }
 
-static void hb_b14_measure_abba(long uA, long uB, double *out_p50_a, double *out_p50_diff) {
+static int hb_b14_measure_abba(long uA, long uB, uint64_t deadline_ns,
+                               double *out_p50_a, double *out_p50_diff) {
     enum { ITERS = 160, BATCH = 32 };
     long long ta[ITERS];
     long long df[ITERS];
     for (int i = 0; i < ITERS; i++) {
+        if ((i & 15) == 0 && hb_b14_mono_raw_ns() > deadline_ns) {
+            return -1;
+        }
         uint64_t t0 = hb_b14_mono_raw_ns();
         for (int k = 0; k < BATCH; k++) {
             (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, uA, 0, 0, 0, 0);
@@ -2792,6 +2917,7 @@ static void hb_b14_measure_abba(long uA, long uB, double *out_p50_a, double *out
     const double denom = (double)(2 * BATCH);
     *out_p50_a = (double)ta[ITERS / 2] / denom;
     *out_p50_diff = (double)df[ITERS / 2] / denom;
+    return 0;
 }
 
 void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
@@ -2866,19 +2992,39 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
             _exit(0);
         }
 
+        /* Pre-calibration: measure 64 getpriority calls to detect slow userspace interception
+         * (e.g. SECCOMP_RET_USER_NOTIF taking ~175us/call) and prevent multi-second stalls. */
+        uint64_t cal_t0 = hb_b14_mono_raw_ns();
+        for (int c = 0; c < 64; c++) {
+            (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, res.u_lo0, 0, 0, 0, 0);
+        }
+        uint64_t cal_t1 = hb_b14_mono_raw_ns();
+        res.cal_ns_per_call = (double)(cal_t1 - cal_t0) / 64.0;
+        if (res.cal_ns_per_call > 8000.0) {
+            res.slow_intercept_aborted = 1;
+            res.ok = 1;
+            (void)hb_raw_syscall6(__NR_write, pfd[1], (long)(uintptr_t)&res, sizeof(res), 0, 0, 0);
+            hb_raw_syscall6(__NR_close, pfd[1], 0, 0, 0, 0, 0);
+            _exit(0);
+        }
+
         /* Stabilize DVFS frequency and warm icache/dcache */
         for (int w = 0; w < 1500; w++) {
             (void)hb_raw_syscall6(__NR_getpriority, PRIO_USER, res.u_lo0, 0, 0, 0, 0);
         }
 
-        /* 3 independent consecutive rounds of 4-pair ABBA step detection */
+        /* 3 independent consecutive rounds of 4-pair ABBA step detection (1.5s hard wall-clock cap) */
+        uint64_t deadline_ns = hb_b14_mono_raw_ns() + 1500000000ULL;
         for (int r = 0; r < 3; r++) {
             double a_clo = 0.0, a_chi = 0.0;
             hb_b14_round_t *rd = &res.rounds[r];
-            hb_b14_measure_abba(res.u_lo0, res.u_lo1, &a_clo, &rd->d_clo);
-            hb_b14_measure_abba(res.u_hi2, res.u_hi1, &a_chi, &rd->d_chi);
-            hb_b14_measure_abba(res.u_lo1, res.u_hi1, &rd->base_x1, &rd->d_x1);
-            hb_b14_measure_abba(res.u_lo2, res.u_hi2, &rd->base_x2, &rd->d_x2);
+            if (hb_b14_measure_abba(res.u_lo0, res.u_lo1, deadline_ns, &a_clo, &rd->d_clo) != 0 ||
+                hb_b14_measure_abba(res.u_hi2, res.u_hi1, deadline_ns, &a_chi, &rd->d_chi) != 0 ||
+                hb_b14_measure_abba(res.u_lo1, res.u_hi1, deadline_ns, &rd->base_x1, &rd->d_x1) != 0 ||
+                hb_b14_measure_abba(res.u_lo2, res.u_hi2, deadline_ns, &rd->base_x2, &rd->d_x2) != 0) {
+                res.timed_out = 1;
+                break;
+            }
 
             rd->pct_x1 = (rd->base_x1 > 1.0) ? (rd->d_x1 * 100.0 / rd->base_x1) : 0.0;
             rd->pct_x2 = (rd->base_x2 > 1.0) ? (rd->d_x2 * 100.0 / rd->base_x2) : 0.0;
@@ -2958,24 +3104,32 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
         snprintf(ev, sizeof(ev),
                  "cpu=%d otherAppVis=%d (<2: blanket sibling UID block active; covered by B6)",
                  res.pinned_cpu, res.other_app_vis);
+    } else if (res.slow_intercept_aborted || res.timed_out) {
+        snprintf(ev, sizeof(ev),
+                 "cpu=%d otherVis=%d cal=%.1fns/call (aborted=%d timeout=%d; slow interception covered by B6)",
+                 res.pinned_cpu, res.other_app_vis, res.cal_ns_per_call,
+                 res.slow_intercept_aborted, res.timed_out);
     } else {
         snprintf(ev, sizeof(ev),
-                 "cpu=%d otherVis=%d pass=%d/3 | ctrl(lo=%+.1fns,hi=%+.1fns) | X1(%ld->%ld:%+.1fns/%+.1f%%) X2(%ld->%ld:%+.1fns/%+.1f%%)",
-                 res.pinned_cpu, res.other_app_vis, res.pass_rounds,
+                 "cpu=%d otherVis=%d cal=%.1fns pass=%d/3 | ctrl(lo=%+.1fns,hi=%+.1fns) | X1(%ld->%ld:%+.1fns/%+.1f%%) X2(%ld->%ld:%+.1fns/%+.1f%%)",
+                 res.pinned_cpu, res.other_app_vis, res.cal_ns_per_call, res.pass_rounds,
                  med_clo, med_chi,
                  res.u_lo1, res.u_hi1, med_x1, med_p1,
                  res.u_lo2, res.u_hi2, med_x2, med_p2);
     }
 
-    char raw[1024] = "";
+    char raw[1200] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
-            "{\"pinnedCpu\":%d,\"otherAppVisible\":%d,\"blanketGateBlocked\":%s,\"passRounds\":%d,"
+            "{\"pinnedCpu\":%d,\"otherAppVisible\":%d,\"blanketGateBlocked\":%s,"
+            "\"calNsPerCall\":%.2f,\"slowInterceptAborted\":%s,\"timedOut\":%s,\"passRounds\":%d,"
             "\"uids\":[%ld,%ld,%ld,%ld,%ld],"
             "\"r1\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d},"
             "\"r2\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d},"
             "\"r3\":{\"ctrlLoNs\":%.2f,\"ctrlHiNs\":%.2f,\"baseX1Ns\":%.2f,\"dX1Ns\":%.2f,\"pctX1\":%.2f,\"baseX2Ns\":%.2f,\"dX2Ns\":%.2f,\"pctX2\":%.2f,\"pass\":%d}}",
-            res.pinned_cpu, res.other_app_vis, res.blanket_blocked ? "true" : "false", res.pass_rounds,
+            res.pinned_cpu, res.other_app_vis, res.blanket_blocked ? "true" : "false",
+            res.cal_ns_per_call, res.slow_intercept_aborted ? "true" : "false",
+            res.timed_out ? "true" : "false", res.pass_rounds,
             res.u_lo0, res.u_lo1, res.u_lo2, res.u_hi1, res.u_hi2,
             res.rounds[0].d_clo, res.rounds[0].d_chi, res.rounds[0].base_x1, res.rounds[0].d_x1, res.rounds[0].pct_x1,
             res.rounds[0].base_x2, res.rounds[0].d_x2, res.rounds[0].pct_x2, res.rounds[0].pass,
@@ -2990,6 +3144,15 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
         snprintf(sum, sizeof(sum),
                  "全局同级应用 UID 不可见 (otherAppVis=%d)，属全局优先级拦截（已由 B6 检出）或空沙盒，跳过选择性阶跃判定",
                  res.other_app_vis);
+        hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
+                          "用户优先级查询跨阈值响应阶跃异常",
+                          2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,
+                          sum, ev, raw[0] ? raw : NULL);
+    } else if (res.slow_intercept_aborted || res.timed_out) {
+        char sum[224];
+        snprintf(sum, sizeof(sum),
+                 "单次 getpriority 延迟过高 (%.1f us/call)，超出纳秒级跨阈值阶跃测量区间并触发耗时保护（相关拦截交由 B6 判定）",
+                 res.cal_ns_per_call / 1000.0);
         hb_add_finding_ex(rep, "B14", "tosya_find_user_step", "ksu_abi",
                           "用户优先级查询跨阈值响应阶跃异常",
                           2, 0, 4, HB_ISO_FORK, dur, HB_VERDICT_CLEAN,

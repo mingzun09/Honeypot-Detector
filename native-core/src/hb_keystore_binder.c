@@ -1049,3 +1049,188 @@ char *hb_run_omk_binder_oracle_json_alloc(int run_qti_slots) {
     }
     return out;
 }
+
+/* ============================================================================
+ * [A10] H1 / H1b Native Keystore2 getKeyEntry() KeyCharacteristics Reader
+ * Parses KeyEntryResponse -> KeyMetadata -> Authorization[] via stable AIDL
+ * parcelable framing (start + size jumps) for tags 705/706/718/719/405.
+ * ============================================================================ */
+typedef struct {
+    int32_t os_ver;
+    int32_t os_pl;
+    int32_t vendor_pl;
+    int32_t boot_pl;
+    int32_t usage_limit;
+} hb_km_level_tags_t;
+
+static void hb_init_level_tags(hb_km_level_tags_t *t) {
+    t->os_ver = -1;
+    t->os_pl = -1;
+    t->vendor_pl = -1;
+    t->boot_pl = -1;
+    t->usage_limit = -1;
+}
+
+static void hb_store_level_tag(hb_km_level_tags_t *t, int32_t tag, int32_t val) {
+    switch (tag) {
+        case 0x300002c1: t->os_ver = val; break;      /* KM_TAG_OS_VERSION (705) */
+        case 0x300002c2: t->os_pl = val; break;       /* KM_TAG_OS_PATCHLEVEL (706) */
+        case 0x300002ce: t->vendor_pl = val; break;   /* KM_TAG_VENDOR_PATCHLEVEL (718) */
+        case 0x300002cf: t->boot_pl = val; break;     /* KM_TAG_BOOT_PATCHLEVEL (719) */
+        case 0x30000195: t->usage_limit = val; break; /* KM_TAG_USAGE_COUNT_LIMIT (405) */
+        default: break;
+    }
+}
+
+char *hb_run_keystore_key_chars_json_alloc(const char *alias) {
+    int avail = 0;
+    int32_t tx_st = -1, exc = -1, serr = 0;
+    int32_t key_sec_level = -1;
+    int32_t auth_count = 0;
+    int parsed_tags = 0;
+    hb_km_level_tags_t tee_t, sb_t, sw_t, ks_t;
+    hb_init_level_tags(&tee_t);
+    hb_init_level_tags(&sb_t);
+    hb_init_level_tags(&sw_t);
+    hb_init_level_tags(&ks_t);
+
+    pthread_once(&s_binder_once, hb_init_binder_once);
+    if (alias && alias[0] && s_bapi_a9_ok) {
+        const a9_bapi_t api = s_bapi;
+        AIBinder *svc = api.base.checkService("android.system.keystore2.IKeystoreService/default");
+        if (svc && s_cls_svc) {
+            (void)api.base.associateClass(svc, s_cls_svc);
+            AParcel *in = NULL, *out = NULL;
+            if (api.base.prepareTx(svc, &in) == 0) {
+                a9_write_key_desc(&api, in, 0 /*DOMAIN_APP*/, -1, alias);
+                tx_st = api.base.transact(svc, HB_A9_TX_GET_KEY_ENTRY, &in, &out, 0);
+                if (tx_st == 0 && out) {
+                    int32_t dsz = api.getDataSize(out);
+                    if (a9_read_status_exc(&api, out, &exc, &serr, NULL, NULL, NULL, NULL, 0) == 0 && exc == 0) {
+                        int32_t resp_nn = 0;
+                        if (api.base.readInt32(out, &resp_nn) == 0 && resp_nn == 1) {
+                            int32_t resp_start = api.getPos(out);
+                            int32_t resp_sz = 0;
+                            if (api.base.readInt32(out, &resp_sz) == 0 && resp_sz >= 4 &&
+                                resp_start + resp_sz <= dsz) {
+                                /* Field 1: @nullable IKeystoreSecurityLevel iSecurityLevel */
+                                AIBinder *sl = NULL;
+                                if (api.base.readBinder(out, &sl) == 0) {
+                                    if (sl) api.base.decStrong(sl);
+                                    /* Field 2: KeyMetadata metadata */
+                                    int32_t meta_nn = 0;
+                                    if (api.base.readInt32(out, &meta_nn) == 0 && meta_nn == 1) {
+                                        int32_t meta_start = api.getPos(out);
+                                        int32_t meta_sz = 0;
+                                        if (api.base.readInt32(out, &meta_sz) == 0 && meta_sz >= 4 &&
+                                            meta_start + meta_sz <= dsz) {
+                                            int32_t meta_end = meta_start + meta_sz;
+                                            /* Field 2.1: KeyDescriptor key (skip via stable parcelable size) */
+                                            int32_t kd_nn = 0;
+                                            int ok = (api.base.readInt32(out, &kd_nn) == 0);
+                                            if (ok && kd_nn == 1) {
+                                                int32_t kd_start = api.getPos(out);
+                                                int32_t kd_sz = 0;
+                                                ok = (api.base.readInt32(out, &kd_sz) == 0 && kd_sz >= 4 &&
+                                                      kd_start + kd_sz <= meta_end);
+                                                if (ok) api.setPos(out, kd_start + kd_sz);
+                                            }
+                                            /* Field 2.2: SecurityLevel keySecurityLevel */
+                                            if (ok) ok = (api.base.readInt32(out, &key_sec_level) == 0);
+                                            /* Field 2.3: Authorization[] authorizations */
+                                            if (ok && api.base.readInt32(out, &auth_count) == 0 &&
+                                                auth_count >= 0 && auth_count <= 512) {
+                                                avail = 1;
+                                                for (int32_t i = 0; i < auth_count; i++) {
+                                                    int32_t auth_nn = 0;
+                                                    if (api.base.readInt32(out, &auth_nn) != 0) break;
+                                                    if (auth_nn != 1) continue;
+                                                    int32_t auth_start = api.getPos(out);
+                                                    int32_t auth_sz = 0;
+                                                    if (api.base.readInt32(out, &auth_sz) != 0 || auth_sz < 4 ||
+                                                        auth_start + auth_sz > meta_end) break;
+                                                    int32_t auth_end = auth_start + auth_sz;
+
+                                                    int32_t sec_lvl = -1;
+                                                    int32_t kp_nn = 0;
+                                                    if (api.base.readInt32(out, &sec_lvl) == 0 &&
+                                                        api.base.readInt32(out, &kp_nn) == 0 && kp_nn == 1) {
+                                                        int32_t kp_start = api.getPos(out);
+                                                        int32_t kp_sz = 0;
+                                                        if (api.base.readInt32(out, &kp_sz) == 0 && kp_sz >= 8 &&
+                                                            kp_start + kp_sz <= auth_end) {
+                                                            int32_t kp_end = kp_start + kp_sz;
+                                                            int32_t tag = 0;
+                                                            if (api.base.readInt32(out, &tag) == 0) {
+                                                                int32_t rem = kp_end - api.getPos(out);
+                                                                int32_t u_idx = -1, u_val = -1;
+                                                                int got_int = 0;
+                                                                if (rem == 12) {
+                                                                    /* nonNull(1) + union_tag(11=integer) + int32 */
+                                                                    int32_t v_nn = 0;
+                                                                    if (api.base.readInt32(out, &v_nn) == 0 && v_nn == 1 &&
+                                                                        api.base.readInt32(out, &u_idx) == 0 && u_idx == 11 &&
+                                                                        api.base.readInt32(out, &u_val) == 0) {
+                                                                        got_int = 1;
+                                                                    }
+                                                                } else if (rem == 8) {
+                                                                    /* direct union_tag(11=integer) + int32 */
+                                                                    if (api.base.readInt32(out, &u_idx) == 0 && u_idx == 11 &&
+                                                                        api.base.readInt32(out, &u_val) == 0) {
+                                                                        got_int = 1;
+                                                                    }
+                                                                }
+                                                                if (got_int) {
+                                                                    if (sec_lvl == 1) {
+                                                                        hb_store_level_tag(&tee_t, tag, u_val);
+                                                                        parsed_tags++;
+                                                                    } else if (sec_lvl == 2) {
+                                                                        hb_store_level_tag(&sb_t, tag, u_val);
+                                                                        parsed_tags++;
+                                                                    } else if (sec_lvl == 0) {
+                                                                        hb_store_level_tag(&sw_t, tag, u_val);
+                                                                        parsed_tags++;
+                                                                    } else if (sec_lvl == 3) {
+                                                                        hb_store_level_tag(&ks_t, tag, u_val);
+                                                                        parsed_tags++;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    api.setPos(out, auth_end);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (out) api.base.delParcel(out);
+            }
+            api.base.decStrong(svc);
+        }
+    }
+
+    char *res = (char *)malloc(1024);
+    if (res) {
+        snprintf(res, 1024,
+            "{"
+            "\"avail\":%s,\"txSt\":%d,\"exc\":%d,\"serr\":%d,\"keySecLevel\":%d,"
+            "\"authCount\":%d,\"parsedIntTags\":%d,"
+            "\"tee\":{\"osVer\":%d,\"osPl\":%d,\"vendorPl\":%d,\"bootPl\":%d,\"usageLimit\":%d},"
+            "\"sb\":{\"osVer\":%d,\"osPl\":%d,\"vendorPl\":%d,\"bootPl\":%d,\"usageLimit\":%d},"
+            "\"sw\":{\"osVer\":%d,\"osPl\":%d,\"vendorPl\":%d,\"bootPl\":%d,\"usageLimit\":%d},"
+            "\"ks\":{\"usageLimit\":%d}"
+            "}",
+            avail ? "true" : "false", tx_st, exc, serr, key_sec_level,
+            auth_count, parsed_tags,
+            tee_t.os_ver, tee_t.os_pl, tee_t.vendor_pl, tee_t.boot_pl, tee_t.usage_limit,
+            sb_t.os_ver, sb_t.os_pl, sb_t.vendor_pl, sb_t.boot_pl, sb_t.usage_limit,
+            sw_t.os_ver, sw_t.os_pl, sw_t.vendor_pl, sw_t.boot_pl, sw_t.usage_limit,
+            ks_t.usage_limit);
+    }
+    return res;
+}
