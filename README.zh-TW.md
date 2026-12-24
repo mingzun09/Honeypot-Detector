@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.6`)
+# 🍯 Honeypot Detector (`v2.4.7`)
 
 **面向 Android 13–18 無 Root 沙盒的確定性蜜罐探針與系統完整性研究框架**
 
@@ -36,7 +36,7 @@
 
 ## 一、整體架構與零污染流水線
 
-為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.6` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出獨立引擎大幅縮短總耗時：
+為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.7` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出獨立引擎大幅縮短總耗時：
 
 - **Phase 0（歸攏式零污染快照）**：全走 ARM64 raw `svc #0` 凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info`，消費 `B1`、`B3`、`B4`、`B10`、`B12`、`C6+`（含 Zygote 零髒頁↔磁碟 `pread64`）、`D3+`、`D6 (J6/J7)`，隨後 Phase 0b 執行 32MB 核心庫 `.text` 比對與全量 GOT/`GLOB_DAT` 審計（`B5+`）。
 - **Phase 1（歸攏式有界只讀 VFS 遍歷）**：單次 `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + 高危熱點檔／目錄 + `statfs` + `O_PATH fdinfo/statfs` 消費 `C1+`、`C3+`（含 `V1` EROFS 位元組記帳與 `statx(-ENOENT)`）、`C5`、`C7`、`C8`。
@@ -77,7 +77,7 @@
 | 編號 | 探針 ID | 階段 | 核心不變量與蜜罐原理 |
 | :--- | :--- | :---: | :--- |
 | **C1–C9** | `vfs_ro_metadata` / `vfs_ro_dirent` / `vfs_ro_mmap_w_ok` / `vfs_rename_boundary` / `vfs_mount_topology` / `vfs_global_residue` / `vfs_fdinfo_consistency` / `vfs_dir_lseek` / `vfs_inotify_fdinfo` | P0–3 | **`C1+/C3+`** 13 項高危熱點 + 合成 `0xC0000000` inode 越界 + 虛目錄 xattr + **新增 `C3 V1` EROFS 位元組記帳（`I1/I2/I3`）與 `getdents64→statx(-ENOENT)` 裂腦**、**`C6+`** Zygote 零髒頁首 4KB↔磁碟 `pread64`、**`C7`** `O_PATH fdinfo+statfs`、**`C8`** 只讀目錄 `lseek(SEEK_END/12)` + 線性 `d_off`，以及 **`C9`** `inotify fdinfo` 揭示底層 `sdev:ino` 與 `fhandle-bytes` 缺失 |
-| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 五維 `status` ABI、`D3+` 全量 150+ `prop_area` 空葉墓碑與物理偏移單調性、**`D2+` 三行程掛載 + 6 目錄 / 9 熱點檔案（含 `/system_ext/app` 與 `SoterService.apk`）雜湊閉環**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat` 與零 `malloc` `__NR_truncate` |
+| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 五維 `status` ABI、`D3+` 全量 150+ `prop_area` 空葉墓碑與物理偏移單調性、**`D2+` 三行程掛載 + 7 目錄 / 10 熱點檔案（含 `/system_ext/app`、`/product/app` 與雙分區 `SoterService.apk`）雜湊閉環**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat` 與零 `malloc` `__NR_truncate` |
 | **D6** | `ksu_jailbreak_chronometer` | P0 | **`J6 + J7`（穿透 KSU 3.3.1 `selinux_hide` 與 `soft_restart_fix`）**：raw `newfstatat` 檢測 `/sys/fs/selinux/enforce` VFS `i_mtime` 越獄時間斷層（`J6` Tier 1），聯合 Bionic `prop_area` 審計 `init.svc.zygote`/`surfaceflinger`/`boot_completed` 軟重啟代際寫計數（獨立 `J7` Tier 2） |
 
 ---

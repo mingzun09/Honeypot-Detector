@@ -14,7 +14,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會無權限需求地永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規 KeyMint 認證執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.4.6` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
+因此 `v2.4.7` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費探針 |
 | :--- | :--- | :--- | :--- |
@@ -58,7 +58,7 @@
 ### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`）
 
 - **`C1+`–`C9`**：純 EROFS `statx` + **`KSM-T2`/`KSM-T3`**（EROFS/EXT4 `[0xC0000000, 0xFFFFFF00)` 合成 `ino`、純虛目錄 `llistxattr==0 && lgetxattr>0` 與 13 熱點檔／目錄）、`C3+`（新增 **`V1` O(1) 記憶體 EROFS 目錄位元組記帳 `I1/I2/I3`** 與 **`getdents64→statx(-ENOENT)` 只讀裂腦**）、零 `malloc` 子行程 `mmap+W_OK`、`renameat2` `-EXDEV`、64 位 `dev_t` 與 OEM Overlay 白名單、`STATX_MNT_ID_UNIQUE`、`C6+`（`KSM-T5` 32 個常駐零髒頁 Zygote VMA 首 4KB ↔ 磁碟 `pread64`）、`C7` `O_PATH` `fdinfo` 三方預言機、`C8`（目錄 `lseek(SEEK_END/12)` + 線性 `d_off`）與 `C9`（`inotify` `fdinfo` `sdev`/`ino`/`fhandle-bytes`）。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 6 目錄 + 9 熱點檔含 `/system_ext/app` 與 `SoterService.apk` 三行程只讀視野差分，嚴格排除 `-EACCES` 並聯動 `A11`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
+- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 7 目錄 + 10 熱點檔含 `/system_ext/app`、`/product/app` 與雙分區 `SoterService.apk` 三行程只讀視野差分，嚴格排除 `-EACCES` 並聯動 `A11`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
 - **KernelSU 越獄模式專項增強（`J1–J7`）**：
   - `J1 (D2S)`：`openat(O_RDONLY)` 探測 DAC 世界可讀 `selinuxfs` 確定性捕獲 Permissive；
   - `J2 (D1)`：`avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 靜默策略熱修脫節）；

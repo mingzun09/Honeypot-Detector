@@ -1,26 +1,24 @@
 {
-  "version": "2.4.6",
-  "versionCode": 246,
-  "tag": "v2.4.6",
+  "version": "2.4.7",
+  "versionCode": 247,
+  "tag": "v2.4.7",
   "releaseDate": "2026-12-25",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.4.6-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.6/HoneypotDetector-v2.4.6-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.6",
-  "sha256": "9ef3d9a984945bb189297a389bc69cc30421c31b71b977e858ad81c0d668c17f",
+  "apkName": "HoneypotDetector-v2.4.7-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.7/HoneypotDetector-v2.4.7-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.7",
+  "sha256": "7632e070669c5f06014949d851052bf309c22a2dacbd8c60aa22047787364c95",
   "changelog": {
     "zh": [
-      "修复 Issue #1：升级 [A11] S2 协议级分类（结合 VINTF SOTER HAL 探测、纯大数 AuthKey RSASSA-PSS 验签与 challenge/UID 校验），豁免联发科 Trustonic Kinibi 等原厂零哨兵回执 (fid='0') 的误报，同时精准拦截非零 fid、高通 QSEE 空 fid 及跨厂商伪造签名",
-      "修复 LineageOS 等系统上因原生 Keystore2 Binder 异常返回 null 字符串（AParcel_readString 传入 out==NULL）导致的 SIGSEGV 闪退问题（hb_keystore_binder.c 回调空指针防护）",
-      "离线集成官方 Tencent/soter (:soter-core, BSD-3-Clause) 并全面升级 [A11] (S1b / S4 / S8–S11)：支持华为/荣耀 CertSoterCore、Pre-Treble 与 Treble 全链路交叉核验（S9）及生物硬件能力遥测；新增硬件 SOTER TA/ATTK 存活性判定（S8，捕获解锁 BL 后密钥/TA 失效而非误报 CLEAN）、离线伪造/公共中继特征识别（S1b）、三端 cpu_id 闭环（S4）、底层 HAL 服务态与高频重启审计（S10a/S10b），以及冻结/卸载/仅 PMS 隐藏检测（S11a–S11d；海外与原生无 SOTER ROM 保持 0 误报）",
-      "新增 C3 + C5 + D2 ↔ A11 联合反隐蔽闭环：C3 扩展只读系统 app 目录 EROFS V1 字节账本与 EROFS/EXT4 st_nlink 校验（soterAppDirAnom，含 SAR 兜底）、C5 记录系统 app/SoterService 遮蔽挂载（soterMountAnom）、D2 三进程视野指纹纳入 /system_ext/app 与 SoterService.apk（soterScopeSplit），击穿「内核路径屏蔽/遮蔽挂载 + PMS 隐藏伪装不支持 SOTER」组合并将 A11 联合升级为 Tier 1 命中，同时在 Markdown 报告新增 3.1 节 SOTER 健康与联合校验遥测表"
+      "修复小米 HyperOS 4 (ISoterService v2) [A11] S8 误报：原厂 ISoterService v2 对非公开旧槽位 code=11 (getDeviceId) 返回隐私脱敏空数组 (rc=0, len=0)，现 S8 严格以 ASK 导出失败、initSigh 失败或 initSigh 未成功且返回明确负值 TEE 错误码为判据，彻底消除误报并完整保留解锁 BL 硬件 SOTER TA 失效检出",
+      "扩展 [D2] 三进程只读视野指纹（roScope）与 [A11] 联合反隐藏覆盖至 /product/app 及 /product/app/SoterService/SoterService.apk，补齐小米等将 SOTER 服务置入 /product 分区机型的三进程视野差分校验",
+      "继承 v2.4.6 全部更新：修复 Issue #1 (Trustonic Kinibi 零哨兵 fid='0')、修复 LineageOS 原生 Binder 空字符串 SIGSEGV 闪退、离线集成官方 Tencent/soter (:soter-core) 及 C3/C5/D2↔A11 联合反隐藏闭环"
     ],
     "en": [
-      "Fixed Issue #1: upgraded [A11] S2 with protocol-aware 6-branch classification (VINTF SOTER HAL discovery + pure-BigInteger AuthKey RSASSA-PSS verification & challenge/UID checks), eliminating false positives on stock Trustonic Kinibi zero-sentinel receipts (fid='0') while still catching non-zero fid, empty fid on QSEE/QTI, and forged receipts",
-      "Fixed native SIGSEGV crash on LineageOS and custom ROMs caused by AParcel_readString invoking the string allocator callback with out==NULL when a Binder exception string is null (hb_keystore_binder.c null-pointer guard)",
-      "Integrated official Tencent/soter (:soter-core, BSD-3-Clause) offline and expanded [A11] (S1b / S4 / S8–S11): full CertSoterCore / Pre-Treble / Treble SDK↔Raw Binder cross-checks (S9) and biometric capability telemetry; hardware SOTER TA/ATTK liveness auditing (S8, flagging dead unlocked-BL TA as KEY_OR_TA_DAMAGED instead of false CLEAN); offline blob abuse & relay indicators (S1b); 3-way cpu_id closure (S4); Bionic prop_area vendor HAL continuity & restart-storm checks (S10a/S10b); and unbound freeze/uninstall/disk-APK checks (S11a–S11d, 0% FP UNAVAILABLE on Pixel/LineageOS/overseas)",
-      "Added C3 + C5 + D2 ↔ A11 joint anti-hiding corroboration: extended C3 RO EROFS V1 byte accounting & EROFS/EXT4 st_nlink checks on system app dirs (soterAppDirAnom), C5 mount pollution flags (soterMountAnom), and D2 tri-process roScope (/system_ext/app & SoterService.apk -> soterScopeSplit) to pierce kernel path-hiding/mount-masking + PMS-hiding combos spoofing 'SOTER unsupported' (upgrading A11 to Tier-1 DETECTED), plus Section 3.1 SOTER telemetry in Markdown reports"
+      "Fixed [A11] S8 false positive on Xiaomi HyperOS 4 (ISoterService v2): stock ISoterService v2 returns a privacy-redacted empty buffer (rc=0, len=0) for deprecated non-AIDL tx code 11 (getDeviceId); S8 now relies strictly on ASK export failure, initSigh failure, or explicit negative TEE error codes when initSigh did not succeed, preserving dead unlocked-BL TA detection with 0% FP",
+      "Extended [D2] tri-process read-only scope fingerprinting (roScope) and [A11] joint anti-hiding corroboration to include /product/app and /product/app/SoterService/SoterService.apk for Xiaomi and other OEMs placing SoterService under /product",
+      "Includes all v2.4.6 fixes and features: Issue #1 Trustonic Kinibi zero-sentinel (fid='0') fix, LineageOS native Binder null-string SIGSEGV fix, vendored official Tencent/soter (:soter-core), and C3/C5/D2↔A11 joint anti-hiding corroboration"
     ]
   }
 }

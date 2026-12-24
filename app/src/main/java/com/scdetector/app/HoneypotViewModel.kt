@@ -240,6 +240,7 @@ class HoneypotViewModel(application: Application) : AndroidViewModel(application
                 val rawD2 = f.rawEvidence?.let { runCatching { JSONObject(it) }.getOrNull() }
                 rawD2?.optBoolean("soterScopeSplit", false) == true ||
                     f.evidence.contains("/system_ext/app", ignoreCase = true) ||
+                    f.evidence.contains("/product/app", ignoreCase = true) ||
                     f.evidence.contains("SoterService", ignoreCase = true)
             }
         }

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.6`)
+# 🍯 Honeypot Detector (`v2.4.7`)
 
 **Android 13–18 非 Root サンドボックス向け 決定論的ハニーポットプローブ・システム整合性研究フレームワーク**
 
@@ -36,7 +36,7 @@
 
 ## 1. アーキテクチャとゼロ汚染 6 フェーズパイプライン
 
-プローブ間でのページテーブル・`smaps` CoW・Bionic Linker ヒープ・`atexit`・KeyMint スロットの相互汚染を防ぐため、`v2.4.6` は **6 段階「集約スナップショット＋分離プローブ」パイプライン（Phase 0 → Phase 5）** を採用し、Phase 0–1 完了後に独立エンジンを並列ファンアウト実行します：
+プローブ間でのページテーブル・`smaps` CoW・Bionic Linker ヒープ・`atexit`・KeyMint スロットの相互汚染を防ぐため、`v2.4.7` は **6 段階「集約スナップショット＋分離プローブ」パイプライン（Phase 0 → Phase 5）** を採用し、Phase 0–1 完了後に独立エンジンを並列ファンアウト実行します：
 
 - **Phase 0（集約・読み取り専用スナップショット）**：ARM64 raw `svc #0` で `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` を凍結し、`B1`・`B3`・`B4`・`B10`・`B12`・`C6+`（Zygote ゼロダーティ VMA↔ディスク `pread64`）・`D3+`・`D6 (J6/J7)` を実行後、Phase 0b で 32MB コア `.text` 照合と全 GOT/`GLOB_DAT` 監査（`B5+`）を実施。
 - **Phase 1（集約・有界 RO VFS 走査）**：単一の `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + ホットスポットファイル／ディレクトリ + `statfs` + `O_PATH fdinfo/statfs` で `C1+`・`C3+`（`V1` EROFS バイト会計＋`statx(-ENOENT)`）・`C5`・`C7`・`C8` を評価。
@@ -77,7 +77,7 @@
 | 番号 | プローブ ID | フェーズ | 主な不変量とハニーポット原理 |
 | :--- | :--- | :---: | :--- |
 | **C1–C9** | `vfs_ro_metadata` / `vfs_ro_dirent` / `vfs_ro_mmap_w_ok` / `vfs_rename_boundary` / `vfs_mount_topology` / `vfs_global_residue` / `vfs_fdinfo_consistency` / `vfs_dir_lseek` / `vfs_inotify_fdinfo` | P0–3 | **`C1+/C3+`** 13 ホットスポット＋合成 `0xC0000000` inode 物理上界＋仮想ディレクトリ xattr＋**新規 `C3 V1` EROFS バイト会計（`I1/I2/I3`）および `getdents64→statx(-ENOENT)` 分裂**、**`C6+`** Zygote ゼロダーティ先頭 4KB↔ディスク `pread64`、**`C7`** `O_PATH fdinfo+statfs`、**`C8`** ディレクトリ `lseek(SEEK_END/12)`＋線形 `d_off`、および **`C9`** `inotify fdinfo` 露出・`fhandle-bytes` 欠落 |
-| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 5 次元 `status` ABI、**`D3+`** 全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性、**`D2+` 3 プロセスマウント＋6 RO ディレクトリ / 9 ホットスポット（`/system_ext/app`・`SoterService.apk` 含む）ハッシュ閉ループ**、`AT_ENTRY`＋`[vdso]`＋`MIDR_EL1`、ガードページ＋`execveat`・ゼロ `malloc` `__NR_truncate` |
+| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 5 次元 `status` ABI、**`D3+`** 全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性、**`D2+` 3 プロセスマウント＋7 RO ディレクトリ / 10 ホットスポット（`/system_ext/app`・`/product/app`・両パーティション `SoterService.apk` 含む）ハッシュ閉ループ**、`AT_ENTRY`＋`[vdso]`＋`MIDR_EL1`、ガードページ＋`execveat`・ゼロ `malloc` `__NR_truncate` |
 | **D6** | `ksu_jailbreak_chronometer` | P0 | **`J6 + J7`（KSU v3.3.1 `selinux_hide` と `soft_restart_fix` を貫通）**：raw `newfstatat` による `/sys/fs/selinux/enforce` VFS `i_mtime` 後発改変断層（`J6` Tier 1）と、Bionic `prop_area` `init.svc.zygote`/`surfaceflinger`/`boot_completed` ソフトリブート世代シリアル監査（単独 `J7` Tier 2） |
 
 ---

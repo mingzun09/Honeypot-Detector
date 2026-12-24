@@ -579,13 +579,14 @@ static uint64_t hb_fnv1a_64_bytes(uint64_t h, const uint8_t *data, size_t n) {
 static void hb_collect_ro_scope_fp_json(const char *mibuf, char *out, size_t out_cap) {
     static const char *const k_dirs[] = {
         "/system/etc", "/system/etc/security/cacerts", "/system/fonts", "/vendor/etc", "/product/etc",
-        "/system_ext/app"
+        "/system_ext/app", "/product/app"
     };
     static const char *const k_files[] = {
         "/system/etc/hosts", "/system/bin/app_process64", "/system/lib64/libc.so",
         "/system/lib64/libart.so", "/system/fonts/Roboto-Regular.ttf",
         "/vendor/build.prop", "/system/build.prop", "/system/etc/selinux/plat_property_contexts",
-        "/system_ext/app/SoterService/SoterService.apk"
+        "/system_ext/app/SoterService/SoterService.apk",
+        "/product/app/SoterService/SoterService.apk"
     };
 
     size_t len = 0;

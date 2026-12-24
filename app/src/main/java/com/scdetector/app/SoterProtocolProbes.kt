@@ -419,7 +419,7 @@ object SoterProtocolProbes {
             val reasons = buildList {
                 if (c3SoterDirAnom) add("C3 只读系统 app 目录存在物理隐藏空洞")
                 if (c5SoterMountAnom) add("C5 系统 app 或 SOTER 路径存在异常遮蔽挂载")
-                if (d2SoterScopeSplit) add("D2 三进程对 /system_ext/app 或 SoterService 视野分裂")
+                if (d2SoterScopeSplit) add("D2 三进程对系统 app 目录或 SoterService 视野分裂")
             }.joinToString(" + ")
             val msg = "生物认证硬件密钥服务被隐藏伪装为未集成 [联合校验 C3/C5/D2↔A11]: $reasons" +
                 if (jointSplit) " | KeyMint 声明已锁 (${attTel.bootStateClass}) 与 SOTER 隐藏矛盾" else ""
@@ -1388,18 +1388,23 @@ object SoterProtocolProbes {
 
             // -----------------------------------------------------------------
             // [S8] Hardware SOTER TA / ATTK Liveness & Provisioning Integrity
-            // Neither generateAppSecureKey/getAppSecureKey nor getDeviceId requires
-            // an enrolled fingerprint; if SoterService is installed & bound yet
-            // ASK export or getDeviceId fails at the TEE layer (e.g. rc=-20/-5 on
-            // unlocked-BL devices with dead ATTK), NEVER report CLEAN/PASS!
+            // generateAppSecureKey/getAppSecureKey never requires an enrolled
+            // fingerprint; if SoterService is bound yet ASK export fails or
+            // initSigh fails after AuthKey generation, flag KEY_OR_TA_DAMAGED.
+            // Note: legacy tx code 11 (getDeviceId) is absent from official public
+            // ISoterService.aidl and legitimately returns rc=0, len=0 on Xiaomi
+            // ISoterService v2 (HyperOS 4), so only explicit negative TEE errors
+            // when initSigh did not succeed count toward S8.
             // -----------------------------------------------------------------
             val askFailed = (askRc != 0 || askLen <= 0)
             val mainDevRc = mainDev.optInt("rc", -999)
             val signSessionFailed = (genAkRc == 0 && (s2InitRc != 0 || s2Session == 0L))
-            val s8TaUnavailable = askFailed || !mainDevOk || signSessionFailed
+            val devIdTaError = (mainDevRc <= -2 && mainDevRc > -900) && (s2InitRc != 0)
+            val s8TaUnavailable = askFailed || signSessionFailed || devIdTaError
             raw.put("s8TaUnavailable", s8TaUnavailable)
             raw.put("s8AskFailed", askFailed)
             raw.put("s8SignSessionFailed", signSessionFailed)
+            raw.put("s8DevIdTaError", devIdTaError)
             raw.put("s8MainDevRc", mainDevRc)
             if (s8TaUnavailable) {
                 soft += "生物认证硬件密钥服务底层 TEE/ATTK 不可用或密钥异常 [S8]: genAskRc=$genAskRc, askRc=$askRc(len=$askLen), devIdRc=$mainDevRc, initRc=$s2InitRc"

@@ -875,7 +875,7 @@ object Batch2IsolatedRunner {
         var roScopeDiffHits = 0
         var soterScopeSplit = false
         fun isSoterScopePath(p: String): Boolean =
-            p == "/system_ext/app" || p.contains("SoterService", ignoreCase = true)
+            p == "/system_ext/app" || p == "/product/app" || p.contains("SoterService", ignoreCase = true)
 
         fun diffRoScopes(lblA: String, a: JSONObject?, lblB: String, b: JSONObject?) {
             if (a == null || b == null) return

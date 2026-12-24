@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.6`)
+# 🍯 Honeypot Detector (`v2.4.7`)
 
 **面向 Android 13–18 无 Root 沙盒的确定性蜜罐探针与系统完整性研究框架**
 
@@ -36,7 +36,7 @@
 
 ## 一、整体架构与零污染流水线
 
-为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.4.6` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**，并在 Phase 0–1 原生快照完成后通过 `HoneypotViewModel` 并发扇出独立引擎（`KeyAttestation` / `SoterProtocol` / `ZygiskArt` / `HmaRemote` / `:probe_b2` / `AppZygote+Isolated` / `EarlyIo`）大幅缩短全量探测耗时：
+为避免探针之间互相扰动进程页表、`smaps` CoW 脏页、Bionic Linker 堆、`atexit` 回调表或硬件 KeyMint 操作槽位，`v2.4.7` 采用 **6 阶段「归拢式静态快照 + 分段式隔离挑衅」流水线（Phase 0 → Phase 5）**，并在 Phase 0–1 原生快照完成后通过 `HoneypotViewModel` 并发扇出独立引擎（`KeyAttestation` / `SoterProtocol` / `ZygiskArt` / `HmaRemote` / `:probe_b2` / `AppZygote+Isolated` / `EarlyIo`）大幅缩短全量探测耗时：
 
 ```mermaid
 flowchart TD
@@ -102,7 +102,7 @@ flowchart TD
 | **C7** | `ksu_fdinfo_oracle` | P1 | 复用 Phase 1 `O_PATH` FD，直读独立 `fs/proc/fd.c` 路径 `/proc/self/fdinfo/<pfd>` 的 `mnt_id`/`ino` 并联合 `statfs("/proc/self/fd/<pfd>")` `f_type`/`f_fsid` 与 `statx`/`mountinfo` 三方比对（覆盖 EROFS 与 EXT4） |
 | **C8** | `kasumi_dir_lseek` | P1 | **新蜜罐（Kasumi `KSM-T1` 穿透 `SPOOF` 隔离）**：对 24 个只读系统父目录执行三联探测——① 连续 3 次 `lseek(0, SEEK_END)` 破 POSIX 幂等性（`1,2,3`）；② 新鲜 `dirfd` `lseek(12, SEEK_SET)==-EINVAL`；③ EROFS/EXT4 `getdents64` 线性 `+1` `d_off=[1,2,3,4]`（即使 App 被 KSU `umount`/APatch `exclude` 隔离进 `SPOOF` 域仍 100% 命中） |
 | **C9** | `vfs_inotify_fdinfo` | P3 | **文件事件监控底层设备号与句柄异常**：按超级块自校准 `fhandle-bytes:` 基线后对非符号链接（`!S_ISLNK` + `IN_DONT_FOLLOW` + `O_PATH` OEM Overlay 排除）只读目标建 `inotify` watch 并读 `/proc/self/fdinfo/<ifd>`，捕获底层 `sdev:ino` 不一致、`fhandle-bytes:` 缺失、合成 `0xC0000000+` inode 与 `-EOPNOTSUPP` |
-| **D1 / D2** | `ksu_appzygote_selinux` / `ksu_cross_process_diff` | P5 | **J2**：`AppZygote` `selinuxfs` `avd.seqno` 五维交叉、`enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)`、`mmap(RW) == EACCES`；**J4 + `D2+` (`KSM-T6`)**：主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希 + 6 个公共 RO 目录（含 `/system_ext/app`）有序文件名哈希 + 9 个热点文件（含 `SoterService.apk`）`statx`/`pread64` 内容哈希闭环（严格排除 `-EACCES`，并与 `A11` 联合反隐藏） |
+| **D1 / D2** | `ksu_appzygote_selinux` / `ksu_cross_process_diff` | P5 | **J2**：`AppZygote` `selinuxfs` `avd.seqno` 五维交叉、`enforce` 对齐、`fstatfs == SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)`、`mmap(RW) == EACCES`；**J4 + `D2+` (`KSM-T6`)**：主进程 `10xxx` ↔ `AppZygote 90xxx` ↔ `Isolated 99xxx` 三进程只读挂载哈希 + 7 个公共 RO 目录（含 `/system_ext/app`、`/product/app`）有序文件名哈希 + 10 个热点文件（含双分区 `SoterService.apk`）`statx`/`pread64` 内容哈希闭环（严格排除 `-EACCES`，并与 `A11` 联合反隐藏） |
 | **D2S** | `ksu_selinux` | P3 | **J1**：修复 DAC 掩盖 MAC 缺陷，在 `untrusted_app` 中 `openat(O_RDONLY)` DAC 世界可读的 `/sys/fs/selinux/{enforce,status,policyvers}` 确定性捕获一切 Permissive 越狱态 |
 | **D3** | `ksu_prop_integrity` | P0 | **`D3+`**：`/dev/__properties__/property_info` 域差集、不可变安全 `ro.*` `serial` 校验、**`__system_property_foreach()` 后全量重扫 150+ 个 `prop_area` 空叶墓碑（`resetprop --delete`）与叶子安全属性 bump-allocator 物理偏移单调性审计** |
 | **D4 / D1A / D5** | `ksu_kernel_anchor` / `ksu_abi_oracle` / `ksu_apatch_truncate` | P4 | `AT_ENTRY` 三源一致、`[vdso]` `.note.Linux`（VMA 严格越界检查）、独立 `fork()` 子进程 `sched_setaffinity(0)` 绑核 `MRS MIDR_EL1`、动态 `g_pg * 2` 哨兵页 + `execveat(281)` 与 APatch `__NR_truncate (45)` 零 `malloc` 双模预言机 |
@@ -123,7 +123,7 @@ flowchart TD
 | 厂商 / 平台 | 已验证 / 适配的真实量产机特异行为 | 零误报处理策略 |
 | :--- | :--- | :--- |
 | **OnePlus / OPLUS / Realme（一加 15 · OPD2404 · RMX5060）** | `/my_*`、`/mnt/opex`、`overlay-overlay` 只读叠加；TEE KM400 + StrongBox KM300 跨代共存；`/apex/apex-info-list.xml` 无权直读；Trustonic `Kinibi` SOTER TA 未认证返回零哨兵 `fid='0'` | 四条件只读 `overlay` 白名单；允许跨代 KM 版本；自动切换 API 36+ `KeyStoreManager.getSupplementaryAttestationInfo(MODULE_HASH)`；`A11 S2` 结合 VINTF HAL 与 AuthKey RSASSA-PSS 验签豁免合法零哨兵回执 |
-| **Xiaomi / Redmi（小米 17 Pro Max · K80 至尊版 · K60 · HyperOS 3/4）** | HyperOS 3/4 `/mnt/vendor/mi_product/` 与相对 `lowerdir` 只读叠加；国行天玑/高通 StrongBox 离线未预置 RKP；联发科 KeyMint 3.0 `K_attest` 省略 `cA=true`；Android 17 原生 `Update failed for AppUid(...)`；Linux 6.12 原生 `status seq=4/pl=1` | 扩充 `/mnt/vendor/mi_` 与相对路径白名单；无证明 StrongBox 活体探测识别 `UNPROVISIONED_RKP`；豁免联发科 X.509 模板与 Android 16/17 原生 `AppUid` 文案；`D6 (J6/J7)` 穿透 KSU 3.3.1 `selinux_hide` 与 `soft_restart_fix` |
+| **Xiaomi / Redmi（小米 17 Pro Max · K80 至尊版 · K60 · HyperOS 3/4）** | HyperOS 3/4 `/mnt/vendor/mi_product/` 与相对 `lowerdir` 只读叠加；国行天玑/高通 StrongBox 离线未预置 RKP；联发科 KeyMint 3.0 `K_attest` 省略 `cA=true`；Android 17 原生 `Update failed for AppUid(...)`；Linux 6.12 原生 `status seq=4/pl=1`；`ISoterService v2` 位于 `/product/app` 且旧槽位 `code=11` 返回空数组 | 扩充 `/mnt/vendor/mi_` 与相对路径白名单；无证明 StrongBox 活体探测识别 `UNPROVISIONED_RKP`；豁免联发科 X.509 模板与 Android 16/17 原生 `AppUid` 文案；`A11 S8` 放行 `code=11 rc=0/len=0` 并将 `/product/app/SoterService` 纳入 `D2`；`D6 (J6/J7)` 穿透 KSU 3.3.1 `selinux_hide` 与 `soft_restart_fix` |
 | **Samsung / vivo / Huawei / Pixel** | `/prism`/`/optics`/`/vgc`/`FIVE`/`PROCA`；跨分区 Vendor SPL 合法滞后；华为无 GMS CBG Root；Pixel RKP StrongBox Subject 无字样；旧根 `f92009e853b6b045` 过期 | 放行三星扩展属性；绝不跨分区互比 SPL；识别 Huawei CBG 根；优先以 RKP OID `.30` 判 StrongBox；遵守 Google 旧根非叶子过期豁免 |
 
 ---

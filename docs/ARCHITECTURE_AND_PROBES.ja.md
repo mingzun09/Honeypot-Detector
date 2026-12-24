@@ -14,7 +14,7 @@
 3. 自 UID に対する `setpriority(PRIO_USER, my_uid, +10)` は権限不要で優先度を恒久低下させます（代わりに `-20` を渡すことで `find_user()` 通過後に `-EACCES` を得てゼロ副作用観測を実現）；
 4. 並列 `Signature.initSign()` スロット負荷試験を通常の KeyMint 証明より先に実行すると、セキュアエレメントの LRU 追い出しを引き起こします。
 
-そのため `v2.4.6` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に独立エンジンを並列ファンアウト実行します：
+そのため `v2.4.7` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下のトポロジ順序を厳格適用し、Phase 0–1 凍結後に独立エンジンを並列ファンアウト実行します：
 
 | フェーズ | モード | 実行内容と隔離機構 | 消費プローブ |
 | :--- | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 ### 領域 C / D：VFS メタモジュール・Kasumi API 19・KernelSU 脱獄モード・カーネル基盤（`C1–C9`・`D1–D6`）
 
 - **`C1+`–`C9`**：純 EROFS `statx`＋**`KSM-T2`/`KSM-T3`**（EROFS/EXT4 `[0xC0000000, 0xFFFFFF00)` 合成 `ino`・仮想ディレクトリ `llistxattr==0 && lgetxattr>0`・13 ホットスポットファイル／ディレクトリ走査）、`C3+`（**`V1` O(1) メモリ EROFS バイト会計 `I1/I2/I3`** と **`getdents64→statx(-ENOENT)` 分裂** 追加）、ゼロ `malloc` 子プロセス `mmap+W_OK`、`renameat2` `-EXDEV`、64bit `dev_t`・OEM RO Overlay ホワイトリスト、`STATX_MNT_ID_UNIQUE`、`C6+`（`KSM-T5` 常駐ゼロダーティ RO Zygote VMA 先頭 4KB ↔ ディスク `pread64`）、`C7` `O_PATH` `fdinfo` 三方オラクル、`C8`（ディレクトリ `lseek(SEEK_END/12)`＋線形 `d_off`）および `C9`（`inotify` `fdinfo` `sdev`/`ino`/`fhandle-bytes`）を搭載。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 5 次元 `status` ABI・**`D2+`**（3 プロセスマウントハッシュ閉ループ＋**`KSM-T6`** 6 RO ディレクトリ＋9 ホットスポットファイル（`/system_ext/app`・`SoterService.apk` 含む）の 3 プロセス視野差分、`-EACCES` 厳格除外・`A11` 連携）、**`D3+` 後発全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性**、`AT_ENTRY`・`[vdso]`・`MIDR_EL1`、ガードページ＋`execveat(281)`、ゼロ `malloc` APatch `__NR_truncate(45)`。
+- **`D1`–`D5`**：`AppZygote` `selinuxfs` 5 次元 `status` ABI・**`D2+`**（3 プロセスマウントハッシュ閉ループ＋**`KSM-T6`** 7 RO ディレクトリ＋10 ホットスポットファイル（`/system_ext/app`・`/product/app`・両パーティション `SoterService.apk` 含む）の 3 プロセス視野差分、`-EACCES` 厳格除外・`A11` 連携）、**`D3+` 後発全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性**、`AT_ENTRY`・`[vdso]`・`MIDR_EL1`、ガードページ＋`execveat(281)`、ゼロ `malloc` APatch `__NR_truncate(45)`。
 - **KernelSU 脱獄モード強化（`J1–J7`）**：
   - `J1 (D2S)`：DAC 全読取可 `selinuxfs` の `openat(O_RDONLY)` による Permissive 確定検知；
   - `J2 (D1)`：`avd.seqno == status.policyload`（OPPO `PLN110` 実測 `seq=16 vs rdPl=0` に基づく `avd.seqno >= 4 && status.policyload == 0` サイレント更新乖離を含む）；

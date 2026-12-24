@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.6`)
+# 🍯 Honeypot Detector (`v2.4.7`)
 
 **Deterministic Honeypot Probe & System Integrity Research Framework for Non-Root Android 13–18 Sandboxes**
 
@@ -36,7 +36,7 @@
 
 ## 1. Architecture & Zero-Pollution 6-Phase Pipeline
 
-To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.6` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
+To eliminate self-pollution across page tables, `smaps` CoW counters, Bionic linker heap, `atexit` tables, and hardware KeyMint slots, `v2.4.7` enforces a strict **6-Phase Consolidated Snapshot + Segmented Isolation Pipeline (`Phase 0 → Phase 5`)**, fanning out independent Binder/IPC and isolated-process engines concurrently after Phase 0–1 native snapshots freeze:
 
 ```mermaid
 flowchart TD
@@ -102,7 +102,7 @@ flowchart TD
 | **C7** | `ksu_fdinfo_oracle` | P1 | Reuses Phase 1 `O_PATH` FDs to cross-check independent `fs/proc/fd.c` `/proc/self/fdinfo/<pfd>` (`mnt_id`/`ino`) + `statfs("/proc/self/fd/<pfd>")` (`f_type`/`f_fsid`) against `statx` and `mountinfo` (EROFS & EXT4) |
 | **C8** | `kasumi_dir_lseek` | P1 | **New Honeypot (`KSM-T1`, 100% SPOOF-Piercing)**: Audits 24 RO system parent dirs with three invariants — ① 3× `lseek(0, SEEK_END)` non-idempotency (`1,2,3`); ② fresh `dirfd` `lseek(12, SEEK_SET)==-EINVAL`; ③ linear `+1` `d_off=[1,2,3,4]` on EROFS/EXT4 — firing unconditionally even under KSU `umount`/APatch `exclude` `SPOOF` scope |
 | **C9** | `vfs_inotify_fdinfo` | P3 | **Inotify Backing Device/Inode & File-Handle Audit**: Self-calibrates per-superblock `fhandle-bytes:` baselines, watches non-symlink RO targets (`!S_ISLNK` + `IN_DONT_FOLLOW` + `O_PATH` OEM overlay guard) & parses `/proc/self/fdinfo/<ifd>` to catch backing `sdev:ino` divergence, stripped `fhandle-bytes:`, synthetic `0xC0000000+` inodes & `-EOPNOTSUPP` |
-| **D1 / D2** | `ksu_appzygote_selinux` / `ksu_cross_process_diff` | P5 | **J2**: `AppZygote` `selinuxfs` `avd.seqno` vs `status.policyload`, `fstatfs==SELINUX_MAGIC`, `st_size==0`, `pread64(off=4)`, `mmap(RW)==EACCES`; **J4 + `D2+` (`KSM-T6`)**: Tri-process (`10xxx`↔`90xxx`↔`99xxx`) RO mount hash + 6 public RO dir sorted-name hashes (incl. `/system_ext/app`) + 9 hotspot file `statx`/`pread64` content hashes (incl. `SoterService.apk`, strictly excluding `-EACCES`, feeding `A11` joint corroboration) |
+| **D1 / D2** | `ksu_appzygote_selinux` / `ksu_cross_process_diff` | P5 | **J2**: `AppZygote` `selinuxfs` `avd.seqno` vs `status.policyload`, `fstatfs==SELINUX_MAGIC`, `st_size==0`, `pread64(off=4)`, `mmap(RW)==EACCES`; **J4 + `D2+` (`KSM-T6`)**: Tri-process (`10xxx`↔`90xxx`↔`99xxx`) RO mount hash + 7 public RO dir sorted-name hashes (incl. `/system_ext/app` & `/product/app`) + 10 hotspot file `statx`/`pread64` content hashes (incl. both `SoterService.apk` paths, strictly excluding `-EACCES`, feeding `A11` joint corroboration) |
 | **D2S** | `ksu_selinux` | P3 | **J1**: `openat(O_RDONLY)` on DAC world-readable `/sys/fs/selinux/{enforce,status,policyvers}` deterministically catching Permissive jailbreak state |
 | **D3** | `ksu_prop_integrity` | P0 | **`D3+`**: `/dev/__properties__/property_info` domain diff, immutable security `ro.*` `serial` audit & **post-enum full scan of 150+ `prop_area`s for empty-leaf tombstones (`resetprop --delete`) and leaf bump-allocator physical offset monotonicity** |
 | **D4 / D1A / D5** | `ksu_kernel_anchor` / `ksu_abi_oracle` / `ksu_apatch_truncate` | P4 | 3-source `AT_ENTRY`, bounds-checked 3-part `[vdso]` `.note.Linux` vs `uname`, `sched_setaffinity(0)`-verified `MRS MIDR_EL1`, dynamic `g_pg*2` guard page + `execveat(281)` & zero-`malloc` APatch `__NR_truncate(45)` dual-mode oracle |
