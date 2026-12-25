@@ -3,74 +3,104 @@
 [简体中文](ARCHITECTURE_AND_PROBES.md) · [English](ARCHITECTURE_AND_PROBES.en.md) · **繁體中文** · [日本語](ARCHITECTURE_AND_PROBES.ja.md)
 
 > **聲明**：本專案及其全部設計文件與實作均由 **Gemini Neon** 生成，**僅供安全研究與學習參考，不代表任何正式檢測能力**。
+>
+> **閱讀說明**：本文件每一項檢測皆以 App 內顯示的**中性檢測項名稱 + 展示標識**為標題，說明其檢測思路、關鍵校驗與相容降級。檢測只描述原生系統行為中不應出現的矛盾，不針對、也不點名任何特定工具。
 
 ---
 
 ## 一、自污染分析與 6 階段執行流水線
 
-在無 Root `untrusted_app` 沙盒中，多個探針若無序混跑，會產生嚴重的**自污染（Self-Pollution）**：
-1. 先執行 `fork()` 或對磁碟 `.so` 執行 `mmap(PROT_READ)`，會擾動父行程頁表、`smaps` CoW 計數與 VMA 佈局，污染後續 `B1`/`B4` 記憶體審計；
-2. 主行程內主動 `dlopen()` 會永久改變 `solist`、`[anon:linker_alloc]` 空閒鏈結串列與髒頁，且帶 UI 行程中的 Compose/Skia/Vulkan 會提前消耗 Linker 槽位；
-3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會無權限需求地永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
-4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規 KeyMint 認證執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
+在無 Root 的一般應用沙盒中，多項檢測若無序混跑會產生嚴重的**自污染（Self-Pollution）**：
 
-因此 `v2.4.8` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 原生快照完成後並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
+1. 先執行 `fork()` 或對磁碟 `.so` 執行 `mmap(PROT_READ)`，會擾動父行程頁表、`smaps` 寫時複製計數與記憶體映射佈局，污染後續記憶體類檢測；
+2. 主行程內主動 `dlopen()` 會永久改變連結器已載入清單、`[anon:linker_alloc]` 空閒串列與髒頁；帶介面行程中的 Compose / Skia / Vulkan 也會提前佔用連結器槽位；
+3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
+4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規金鑰證明執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-| 階段 | 模式 | 執行內容與隔離機制 | 消費探針 |
+因此 `v2.4.8` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 先凍結現場，再並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
+
+| 階段 | 模式 | 執行內容與隔離機制 | 消費的檢測項 |
 | :--- | :--- | :--- | :--- |
-| **Phase 0a** | 歸攏式 | 全部走 ARM64 raw `svc #0`，最先凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` | `B1`, `B3`, `B4`, `B5(GOT/Env)`, `B10`, `B12`, `C6+`, `D3+`, `D6` |
-| **Phase 0b** | 歸攏式 | Phase 0a 凍結後比對核心系統 ELF 磁碟 `.text`（上限升至 32MB 覆蓋完整 `libart.so`）並立即 `munmap` | `B5+(.text)` |
-| **Phase 1** | 歸攏式 | 單次有界遍歷只讀分區（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink`/`fdinfo`/`statfs` + `lgetxattr`/`llistxattr` + 非限流 13 熱點檔／目錄 + 目錄 `lseek`） | `C1+`, `C3+`, `C5`, `C7`, `C8` |
-| **Phase 2** | 歸攏式 | 產生標準 KeyMint 金鑰矩陣（行程快取 CRL/VINTF、移除死金鑰）並執行只讀 ART / PMS / Settings 審計 | `A1`, `A2`, `A3`, `A7`, `A8+`, `B7`, `B8+`, `B8A` |
-| **Phase 3** | 分段式 | 低副作用單點挑釁：`A4`、`B11`、`C2`（零 `malloc` `fork()`）、`C4`、`C9`（`inotify` `fdinfo`）、`B6`（含 `SECCOMP_RET_USER_NOTIF` 主動切換鎖步）、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
-| **Phase 4** | 分段式 | KeyMint 串行 `A6 → A5 → A9+ → A10`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（綁 `CPU 0` ABBA 零 `malloc` + 64 次標定 1.5s 封頂）各自於獨立一次性 `fork()` 子行程執行 | `A6`, `A5`, `A9+`, `A10`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | 分段式 | 跨行程隔離（非主執行緒 IPC）：`A11`（生物認證硬體金鑰協議）、`:probe_b2`（`B2`）、等長 46B 早期 `task_io_accounting`（`B15`）與 `AppZygote` + `IsolatedProcess`（`B9`/`B13`/`D1`/`D2+`） | `A11`, `B2`, `B9`, `B13`, `B15`, `D1`, `D2+` |
+| **Phase 0a** | 歸攏式 | 全部走 ARM64 直接系統呼叫（`svc #0`），最先凍結 `smaps` / `maps` / `auxv` / `mountinfo` / `fd` / `dl_iterate_phdr` / `property_info` | `B1`, `B3`, `B4`, `B5`（跳轉表／環境）, `B10`, `B12`, `C6`, `D3`, `D6` |
+| **Phase 0b** | 歸攏式 | 快照凍結後比對核心系統庫磁碟程式碼段（上限 32MB，覆蓋完整 `libart.so`）並立即 `munmap` | `B5`（程式碼段） |
+| **Phase 1** | 歸攏式 | 單次有界遍歷唯讀分區（`getdents64` + `statx` + `statfs` + `O_PATH` `readlink` / `fdinfo` / `statfs` + `lgetxattr` / `llistxattr` + 不限流熱點檔案／目錄 + 目錄 `lseek`） | `C1`, `C3`, `C5`, `C7`, `C8` |
+| **Phase 2** | 歸攏式 | 一次產生標準金鑰矩陣並執行唯讀的執行時、套件管理與設定審計（吊銷清單與 VINTF 行程級快取） | `A1`, `A2`, `A3`, `A7`, `A8`, `B7`, `B8`, `B8A` |
+| **Phase 3** | 分段式 | 低副作用單點檢測：`A4`、`B11`、`C2`（零 `malloc` 一次性子行程）、`C4`、`C9`、`B6`（含主動上下文切換鎖步）、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
+| **Phase 4** | 分段式 | 金鑰檢測串行 `A6 → A5 → A9 → A10`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（綁 `CPU 0` ABBA + 64 次標定與 1.5s 硬封頂）各自於獨立一次性 `fork()` 子行程執行 | `A6`, `A5`, `A9`, `A10`, `D4`, `D1A`, `D5`, `B14` |
+| **Phase 5** | 分段式 | 跨行程隔離（背景執行緒 IPC）：`A11`（主行程與隔離行程雙視角）、`:probe_b2`（`B2`）、名稱等長 46 位元組的早期行程（`B15`），以及隔離孵化器 + 隔離行程（`B9` / `B13` / `D1` / `D2`） | `A11`, `B2`, `B9`, `B13`, `B15`, `D1`, `D2` |
 
 ---
 
-## 二、4 大技術域探針原理解析
+## 二、4 大技術域檢測原理解析
 
-### 域 A：TEE / KeyMint / Keystore2 與生物認證硬體金鑰協議（`A1–A11`）
+### 域 A：硬體證明與金鑰鏈（14 項）
 
-- **`A1`（`PURPOSE_ATTEST_KEY` 雙引擎一致性與跨級隔離）**：對比同一 TEE 內常規 `K_norm` 與 `setAttestKeyAlias("K_attest")` 簽出之 `K_child` 的驗簽、`BasicConstraints(cA=true)`（相容聯發科 KeyMint 3.0 模板）、`keymasterVersion`/`attestationVersion`、`RootOfTrust`、`Tag 724` 與 `Tag 701` 層級；並驗證混合用途 `PURPOSE_ATTEST_KEY | PURPOSE_SIGN` 與 TEE 跨級簽發 StrongBox 均被硬體拒絕。
-- **`A2`（證書鏈密碼學、RFC 5280 `AKI↔SKI`、四維 StrongBox 與跨演算法簽發）**：內建 2016–2026 Google 官方硬體根（含 PQC CA1）並豁免華為無 GMS CBG Root 與小米 `-74`；嚴格校驗逐級 `AKI↔SKI`、四維 StrongBox 聲明交叉與無證明 StrongBox 活體探測（區分國行未預置 RKP StrongBox 與損壞／軟體降級），並禁止長期 Factory EC 中間證跨演算法簽發 RSA 葉子。
-- **`A3`（規範 DER、`Tag 709/724`、`Tag 710–717` 與 Vulkan 實體 GPU 交叉）**：嚴格驗證 ASN.1 DER 標籤遞增與最短長度編碼、32 位元組 `Tag 724`、`setDevicePropertiesAttestationIncluded(true)` 靜默剝離檢測與多分割區屬性比對，並透過無頭 `libvulkan.so` 核驗實體 GPU `vendorID`。
-- **`A4`（Native `libbinder_ndk` `IKeystoreService` Stable AIDL 審計）**：透過 `dlsym` 呼叫 `getInterfaceVersion (0x00ffffff)` 與 `getInterfaceHash (0x00fffffe)`，驗證服務與 TEE/StrongBox 句柄版本、SHA-1 雜湊同源且 `getSecurityLevel(TEE)` 返回單例。
-- **`A5` & `A6`（KeyMint 協議邊界與 StrongBox 硬體約束）**：`A6` 測試 `0B`/`128B`/`129B`/`512B`/`4096B` 邊界、`setMaxUsageCount(1)`、`RSA-OAEP`+`MGF1`、`X25519`/`Ed25519` 與 `ORIGIN_IMPORTED`；`A5` 測試 StrongBox 禁區演算法（P-384 / RSA-4096 / X25519）與 8 路並發 LRU 槽位驅逐。
-- **`A7`（`RootOfTrust` 同源補丁、時間因果律與持久化哨兵 `K_sentinel`）**：同分區核對 `osPatchLevel`/`bootPatchLevel`/`vendorPatchLevel`；新增時間因果律（證書補丁超前 `max(ro.build.date.utc, ro.vendor.build.date.utc)` 超過 90 天觸發 Tier 2）與 `sys.usb.adb.disabled` 單空格 `0x20` 檢測（Tier 1 命中 OMK `service.sh`），並透過持久金鑰 `hb_sentinel_v2` 監測靜默 ReAttest 竄改。
-- **`A8+` / `A9+` / `A10` / `A11`**：`A8+` 新增 API 36+ `KeyStoreManager` DER `Modules` 與 `/apex/apex-info-list.xml` 閉環；`A9+` 整合合成句柄、異源異常鏈、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與 RTT 歸一化（並修復 LineageOS `AParcel_readString` `out==NULL` 閃退）；**`A10`** 直調原生 `getKeyEntry()` 驗證證書↔TEE 特徵（`H1`/`H1b`）+ CTS `SecureKeyWrapper`（`H3a`）+ `maxUsage=1` 差分（`H4a`）；**`A11`** 離線整合官方 `Tencent/soter`（`:soter-core`，支援 `CertSoterCore` / `BeforeTreble` / `Treble` `S9`）+ 純大數 RSASSA-PSS（`S1–S11`：含 Trustonic Kinibi 零哨兵 `fid='0'` 豁免、`S8` 硬件 TA/ATTK 存活性、`S10` HAL 重啟審計、`S11` 凍結／磁碟 APK 審計，以及 **聯合 `C3`/`C5`/`D2` 穿透內核路徑屏蔽/遮蔽掛載 + PMS 隱藏偽裝不支援**，海外與原生無 SOTER ROM 保持 0 誤報）。
+- **`A1` 證明金鑰雙引擎一致性與跨級隔離（`att_attest_key_split`）**：部分軟體模擬方案對一般金鑰透傳真實硬體並重簽證書，但面對證明金鑰時無法匯出硬體私鑰，只能改用內建軟體引擎，因而在同一 TEE 內留下「兩套引擎」痕跡。對比 `K_norm` 與經 `setAttestKeyAlias` 簽出的 `K_child` 之驗簽、`BasicConstraints(cA=true)`（豁免聯發科 KeyMint 3.0 模板）、版本、`RootOfTrust`、`Tag 724` 與 `Tag 701` 層級，並確認混合用途與 TEE 跨級簽發 StrongBox 均被拒絕。
+- **`A2` 硬體證書鏈簽章與信任根校驗（`att_chain_root`）**：內建 2016–2026 Google 官方硬體根（含後量子根）並逐級校驗 `AKI ↔ SKI`；識別華為無 GMS 自有根與小米 `-74` 未預置狀態。
+- **`A2` 多金鑰矩陣與安全晶片聲明一致性（`att_multikey_matrix`）**：交叉核驗 `FEATURE_STRONGBOX_KEYSTORE`、廠商權限檔、VINTF 清單與 StrongBox 實際可達性（允許跨代版本）；校驗 TEE / StrongBox 中間證書隔離與長期 Factory EC 中間證書不得跨演算法簽發 RSA；以無證明活體探測區分「未預置遠端設定」與「損壞／軟體降級」。
+- **`A3` 硬體證明 DER 結構與擴展欄位校驗（`att_der_structure`）**：自研嚴格 ASN.1 DER 解析器校驗 `AuthorizationList` 標籤升序與最短長度；接受位於 `softwareEnforced` 或 `hardwareEnforced` 的 32 位元組 `Tag 724`；Android ≤ 15 豁免 `Tag 709`。
+- **`A3` 裝置屬性證明與實體 GPU 一致性（`att_device_props_gpu`）**：呼叫 `setDevicePropertiesAttestationIncluded(true)`，`-66` 時降級；**成功卻不含任何 Tag 710–717** 即為協議違背；並以無頭 `libvulkan.so` 取得真實 GPU `vendorID` 與品牌／型號交叉比對。
+- **`A4` 原生金鑰庫 AIDL 中繼資料與句柄單例（`att_binder_aidl`）**：經 `libbinder_ndk` 傳送 `getInterfaceVersion (0x00ffffff)` 與 `getInterfaceHash (0x00fffffe)`，確認服務與 TEE / StrongBox 句柄同源，且 `getSecurityLevel(TEE)` 回傳同一單例。
+- **`A5` 強安全晶片演算法禁區與硬體約束（`att_strongbox_limits`）**：要求 StrongBox 必須拒絕的演算法（RSA-4096 / X25519，EC P-384 為啟發式），並觀察 8 路並發 `initSign()` 的硬體 LRU 驅逐。
+- **`A6` 金鑰證明協議邊界與單次使用約束（`att_keymint_bounds`）**：測試 `0B` / `128B` / `129B` 挑戰值邊界、`setMaxUsageCount(1)`、`X25519`、`Ed25519` 與 `ORIGIN_IMPORTED` 匯入邊界。
+- **`A7` 信任根摘要與同源安全補丁一致性（`att_rot_vbmeta`）**：僅在同分區內核對補丁級別，比對信任根啟動金鑰／摘要與 `ro.boot.*` 屬性；證書補丁超前 ROM 編譯時間 90 天以上判為 Tier 2；`sys.usb.adb.disabled` 僅為空白字元（單一空格 `0x20`）判為 Tier 1（屬性改寫腳本殘痕）。
+- **`A7` 持久化哨兵金鑰鏈不可變性監測（`att_sentinel_immutability`）**：首次執行產生 `hb_sentinel_v2` 並記錄證書鏈 SHA-256，之後每次比對並即時驗簽。
+- **`A8` 遠端設定、證書吊銷與啟動態判別（`att_rkp_crl_egreen`）**：零依賴 CBOR 解碼 `ProvisioningInfo (OID .30)`；內建 1,822 筆官方吊銷快照（遵守舊根 `f92009e853b6b045` 非葉子過期豁免）；Android 16/17 以 `getSupplementaryAttestationInfo(MODULE_HASH)` 與 `Tag 724` 及 `/apex/apex-info-list.xml` 閉環；輸出 `NATIVE_GREEN` / `SELF_SIGNED_YELLOW` / `NATIVE_ORANGE` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)` / `FAILED_RED` 六態。
+- **`A9` 金鑰庫操作句柄生命週期與異常鏈一致性（`att_binder_lifecycle`）**：合成操作句柄（`abort()` 後 `finish()` 回傳空訊息體 `-28`，Tier 1）、AOSP 從未出現的異源錯誤格式（Tier 1，已排除原生 `Update failed for AppUid(...)`）、`TAG_EARLY_BOOT_ONLY` 必返 `-73`（Tier 1）、以 Binder 往返基線歸一化的 AES-GCM 人工延遲地板（Tier 2），以及僅限高通的 17/35 槽位差分（Tier 2）。
+- **`A10` 金鑰特徵閉環與包裝匯入差分（`att_char_wrap_diff`）**：`H1` / `H1b` 以 `getKeyEntry()` 解析底層硬體特徵並與證書及 EC / AES 特徵比對；`H3a` 執行 CTS `SecureKeyWrapper` 匯入差分；`H4a` 比較兩條路徑上 `setMaxUsageCount(1)` 的一致性。
+- **`A11` 生物認證硬體金鑰協議與邊界校驗（`biometric_key_protocol`）**：離線整合官方 `Tencent/soter`（`:soter-core`，BSD-3-Clause），涵蓋證書模式、Treble 前與 Treble 實作；`S1` / `S1b` 純大數 RSASSA-PSS 驗簽與偽造特徵；`S2` 依 VINTF HAL、AuthKey 驗簽與 challenge / UID 六分支判定（高通拒簽 `-26` 與聯發科 Trustonic 零指紋 `fid='0'` 均為正常）；`S3a` / `S3b` 參數邊界；`S4` 三端 `cpu_id` 閉環並自動正規化二進位與「ASCII 十六進位 + `\0`」編碼；`S5`–`S7` UID、簽章鏈與可見性閉環；`S8` TA 存活判定（舊介面回傳空值不計入）；`S9`–`S11` SDK 交叉核驗、HAL 服務狀態與凍結／磁碟 APK 審計；並與 `C3` / `C5` / `D2` 聯合，在服務遭隱藏偽裝「不支援」時升級為 Tier 1（`FROZEN_OR_HIDDEN`）。
 
-### 域 B：執行時、行程空間與系統服務（`B1–B15`）
+### 域 B：執行時、行程空間與系統服務（21 項）
 
-- **`B1`**：6 個 Zygote 預載核心 ELF `r-xp`/`PT_GNU_RELRO` 零髒頁、ARMv9 BTI 一致性與 **ZN-4 RELRO 匿名化 + 同 inode 孤立 `---p` 影子備份 VMA**。
-- **`B2`**：短命無 UI `:probe_b2` 載入兩枚純 C 16KB 空庫，觀測 `LinkerBlockAllocator` LIFO 空洞與純匿名可執行頁。
-- **`B3`**：`[anon:atexit handlers]` 24B 回呼指標合法性（剝離 PAC/TBI/MTE）與 `_ZL7g_array` 重壓實代數。
-- **`B4` & `B5`**：VMA↔Linker 三向閉環、反偽裝 ART JIT、隱身 ELF、**ZN-3 `[anon:zn_tls_alloc]`/`"LMA\x01"`**、**ZN-5 `"/jit-cache"`**、**LSP-A2 `mlock` 跳板 + 4 頁髒 `---p` 陷阱 VMA**；Phase 0b `.text` 逐位元組比對、全量 256 庫 GOT 審計、密封 `memfd` 與 `SO_PEERCRED uid==0`。
-- **`B6` / `B7` / `B8`**：無降權 `setpriority(-20)` + **新增零雜訊 `SECCOMP_RET_USER_NOTIF` `voluntary_ctxt_switches` 1:1 鎖步（`32/32` vs `0/0`）** + 存活錨點 UID；`Settings↔adbd`（相容 API 37+ 脫敏）與 `InstallSourceInfo` 簽名閉環；PMS 等價類、WebView 反查、ART `Modifier.isNative` 與 **LSP-A1 `Resources()` 建構子 `PROTECTED` 突變**。
-- **`B9`（`ZN-1` + `LSP-B2`）**：`AppZygote` 動態解析 `selinuxfs` 探測 `unshare_lock_file`、`lsposed_file` 及違反 CTS `neverallow` 的全域越權邊（排除原生 AOSP `zygote:self execmem`）。
-- **`B10`（`ZN-2`）**：動態頁長 `mincore()` 掃描已駐留 `[anon:cfi shadow]` 頁，捕獲永久殘留 `0x0001` 孤立顆粒（穿透 ZN 內建連結器自卸載）。
-- **`B11`（`LSP-B1` + `LSP-B3`）**：衍生 `@lsp_dex2oat<stat_hex>` 利用 `EACCES` vs `ECONNREFUSED` 優先序（Android 16/17 禁止 `stat` 時優雅降級 `UNAVAILABLE`），輔以 `dalvik.vm.dex2oat-flags`。
-- **`B12`（訊號處理器歸屬與 `sigaltstack` 審計，10 µs）** 與 **`B5+`/`B8+`/`B8A`**：只讀驗證 5 個致命訊號處理器均落於已註冊 `.so` `PF_X`（免疫 GPU/WebView）；`B5+` 擴至 32MB `.text` + `GLOB_DAT` + `dladdr` 入口驗證；`B8+`/`B8A` 補齊跨服務可見性與 OEM `PackageManager` 父類鏈遍歷。
-- **`B13`（Tosya 確定性雙聯預言機 — `TSY-T1` + `TSY-T2`）**：徹底棄用會在 App 卸載／退出殘留空 `pid_*` 目錄誤報的 `lstat`/`st_nlink >= 3`，改為讀取 `uid_<U>/cgroup.events` `"populated 1"`（自身錨點校準 + 5ms 雙輪複核，無 `read` 權限或 Android 18 安全降級 `UNAVAILABLE`），並以 `prioVisibleOther > 0` 嚴格區分 Tosya 與全局 `fgetpriority`（交由 `B6` 歸因）；輔以 `IsolatedProcess` ART Profile 雙路徑比對（含 `curTmpfs` 防護）。
-- **`B14`（用戶優先權查詢跨閾值響應階躍異常 — Tier 2）**：Phase 4 一次性零 `malloc` `fork()` 子行程綁 `CPU 0`，先驗 `otherAppVisible >= 2` 並執行 **64 次延遲標定（`> 8 µs` 快速退出）與 `1.5 s` 硬超時封頂**，再對 5 個驗證不存在（`-ESRCH`）UID 執行 3 輪 4 對對稱 ABBA 採樣。
-- **`B15`（行程早期讀寫記帳與通道自檢 — Tier 2）**：於 `HbAppComponentFactory.instantiateClassLoader()` 搭配 `prctl(PR_SET_DUMPABLE, 1)` 臨時解鎖並還原，整合 ① 純 `ioctl` Binder 零增量自校準、② 內核 `signal->ioac` 已退出幽靈執行緒守恆差，以及 ③ 等長 `46/46` 行程名（`IoN` vs `IoI`）主執行緒雙向二進位短寫密度（`dR>=5 && dW>=4 && dWriteBytes==0 && avgW<=28 B/w`，2/2 輪新 PID 冷啟複核）。
+- **`B1` 核心共享庫髒頁、RELRO 與 BTI 完整性（`elf_smaps_relro_bti`）**：6 個 Zygote 預載核心庫 `r-xp` 零髒頁、`PT_GNU_RELRO` 零私有髒頁、ARMv9 BTI 與 `VmFlags: bt` 一致；並偵測 RELRO 匿名化伴隨同 inode 孤立 `---p` 影子備份映射。
+- **`B2` 隔離行程連結器槽位分配與匿名頁校驗（`isolated_linker_alloc`）**：於無介面短命行程先後載入兩枚 16KB 空庫，觀察 `solist` 計數、LIFO 槽位回彈與匿名可執行頁。
+- **`B3` 行程退出回呼表指標合法性與重壓實代數（`bionic_atexit_audit`）**：剝離 PAC / TBI / MTE 後校驗 24 位元組回呼條目全部落於已登記程式碼段，並依 `頁大小 / 24` 核驗 `recompact()` 規律。
+- **`B4` 記憶體映射與連結器閉環及隱身映像審計（`vma_linker_closure`）**：真實 JIT 必須為 `MAP_SHARED` 並與同 inode 的 `/memfd:jit*` 成對；偵測未登記 ELF、抹頭三段聚類、特殊標籤匿名 TLS 頁、`"/jit-cache"` 幻影路徑、`mlock` 跳板與 4 頁髒 `---p` 陷阱映射（`mincore()` + 安全管道讀取）。
+- **`B5` 核心共享庫程式碼段磁碟與記憶體一致性（`core_elf_text_audit`）**：核心庫 `.text`（上限 32MB）逐位元組比對。
+- **`B5` 全量符號跳轉表與全域偏移表歸屬審計（`full_elf_got_audit`）**：審計至多 256 個庫的 `JUMP_SLOT` 與 `GLOB_DAT`（`STT_FUNC`），並以 `dladdr` 校驗關鍵包裝函式入口。
+- **`B5` 行程句柄、匿名記憶體檔案與通訊端環境（`proc_fd_memfd_env`）**：唯讀密封的非 JIT `memfd` 與 `SO_PEERCRED uid == 0` 通訊端（Tier 2）。
+- **`B6` 使用者行程優先權系統呼叫雙向一致性（`user_prio_consistency`）**：無降權 `setpriority(-20)` 雙向比對；並以 `voluntary_ctxt_switches` 鎖步識別使用者態通知攔截——原生 32 次呼叫增量為 `0`，被攔截時 `>= 28`（實機 `32/32` 對照 `getpid` 的 `0/0`）。
+- **`B6` 核心存活系統錨點 UID 優先權查詢（`live_anchor_prio`）**：對必然存活的系統元件 UID 查詢優先權。
+- **`B7` 系統除錯設定一致性與安裝來源簽章閉環（`debug_settings_install_src`）**：`ADB_ENABLED`（`call` / `query`）↔ `init.svc.adbd` ↔ `USB_STATE` 交叉與 `InstallSourceInfo` 簽章閉環；Android 17+ 原生脫敏時自動跳過。
+- **`B8` 多系統服務套件可見性與清單單調性（`multiservice_pkg_matrix`）**：套件管理等價類、WebView 反查與桌面／媒體／輸入法／無障礙跨服務可見性。
+- **`B8A` 執行時核心方法標記與建構子完整性（`runtime_method_ctor`）**：`Modifier.isNative` 翻轉與 `Resources()` / `TypedArray` 建構子 `PROTECTED` 突變。
+- **`B8A` 系統服務 Binder 與管理器代理完整性（`service_binder_proxy`）**：沿 OEM `PackageManager` 父類鏈定位 `mPM` 並檢查 `ActivityThread.sPackageManager`。
+- **`B8A` 類別載入器鏈與反射呼叫堆疊完整性（`classloader_stack_audit`）**：審計類別載入器層級與呼叫堆疊中的外來模組。
+- **`B9` 全域 SELinux 策略類型與越權規則審計（`sepolicy_neverallow_audit`）**：於隔離孵化器動態解析 `selinuxfs`，識別非原廠專屬檔案類型與違反 CTS `neverallow` 的越權邊（`system_server:self execmem`、`system_server → apk_data_file execute`、`zygote:sys_chroot + nsfs`；排除原生 `zygote:self execmem`）。
+- **`B10` 控制流完整性影子頁零殘影校驗（`cfi_shadow_integrity`）**：`mincore()` 僅掃描已駐留 `[anon:cfi shadow]` 頁，捕獲無任何已載入物件對應的永久 `0x0001` 殘影。
+- **`B11` 編譯守護抽象通訊端與編譯參數異常（`dex2oat_socket_audit`）**：以 `dex2oat` 檔案 `stat()` 衍生抽象通訊端名，依 `EACCES` 與 `ECONNREFUSED` 差異判斷異常監聽；SELinux 禁止 `stat` 時降級。
+- **`B12` 訊號處理器歸屬與備用訊號堆疊閉環（`sigaction_ownership`）**：唯讀查詢 5 種致命訊號處理器與 `sigaltstack`，經 `XPACLRI` 剝離 PAC 後確認皆落於已登記 `.so` 的 `PF_X` 段。
+- **`B13` 隔離視角設定鏡像與活體行程一致性（`isolated_profile_cgroup`）**：讀取 `uid_<U>/cgroup.events` 的 `"populated 1"`（不採用會被卸載殘留誤導的 `st_nlink`），對 `getpriority` 回傳 `-ESRCH` 者 5ms 複核且須 `prioVisibleOther > 0`，嚴格區分選擇性隱藏與全域阻斷；並比對 `/data/misc/profiles/{cur,ref}` 與 `/data/user{,_de}`；無讀取權限或 Android 18 時降級。
+- **`B14` 使用者優先權查詢跨閾值響應階躍異常（`prio_threshold_step`，Tier 2）**：零 `malloc` 子行程綁 `CPU 0`，64 次延遲標定與 1.5 秒硬超時，對 5 個不存在 UID 做 3 輪 4 對對稱 ABBA 採樣。
+- **`B15` 行程早期讀寫記帳與通道自檢（`early_io_accounting`，Tier 2）**：於 `instantiateClassLoader()` 採樣 `task_io_accounting`（Release 包臨時 `PR_SET_DUMPABLE` 並還原），結合純 `ioctl` 零增量自校準、`signal->ioac` 守恆差與名稱等長行程的二進位短寫密度（平均 `<= 28` 位元組／次，2/2 輪冷啟複核）。
 
-### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`）
+### 域 C：掛載拓撲與檔案系統（9 項）
 
-- **`C1+`–`C9`**：純 EROFS `statx` + **`KSM-T2`/`KSM-T3`**（EROFS/EXT4 `[0xC0000000, 0xFFFFFF00)` 合成 `ino`、純虛目錄 `llistxattr==0 && lgetxattr>0` 與 13 熱點檔／目錄）、`C3+`（新增 **`V1` O(1) 記憶體 EROFS 目錄位元組記帳 `I1/I2/I3`** 與 **`getdents64→statx(-ENOENT)` 只讀裂腦**）、零 `malloc` 子行程 `mmap+W_OK`、`renameat2` `-EXDEV`、64 位 `dev_t` 與 OEM Overlay 白名單、`STATX_MNT_ID_UNIQUE`、`C6+`（`KSM-T5` 32 個常駐零髒頁 Zygote VMA 首 4KB ↔ 磁碟 `pread64`）、`C7` `O_PATH` `fdinfo` 三方預言機、`C8`（目錄 `lseek(SEEK_END/12)` + 線性 `d_off`）與 `C9`（`inotify` `fdinfo` `sdev`/`ino`/`fhandle-bytes`）。
-- **`D1`–`D5`**：`AppZygote` `selinuxfs` 五維 `status` ABI 與 **`D2+`**（三行程掛載雜湊閉環 + **`KSM-T6`** 7 目錄 + 10 熱點檔含 `/system_ext/app`、`/product/app` 與雙分區 `SoterService.apk` 三行程只讀視野差分，嚴格排除 `-EACCES` 並聯動 `A11`）、**`D3+` 後枚舉 150+ `prop_area` 空葉墓碑與物理偏移單調性**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat(281)` 與零 `malloc` APatch `__NR_truncate(45)`。
-- **KernelSU 越獄模式專項增強（`J1–J7`）**：
-  - `J1 (D2S)`：`openat(O_RDONLY)` 探測 DAC 世界可讀 `selinuxfs` 確定性捕獲 Permissive；
-  - `J2 (D1)`：`avd.seqno == status.policyload`（含 `avd.seqno >= 4 && status.policyload == 0` 靜默策略熱修脫節）；
-  - `J3 (D3)`：`ro.boot.selinux=permissive` 與 `prop_area` 空葉墓碑；
-  - `J4 (D2)`：三行程只讀掛載雜湊閉環；
-  - `J5 (C5)`：`STATX_MNT_ID_UNIQUE` 後置掛載時間箭頭倒置；
-  - **`J6 / J7 (D6, `ksu_jailbreak_chronometer`)`**：穿透 KernelSU `v3.3.1+` `selinux_hide` 與 `soft_restart_fix`：raw `newfstatat` 檢測 `/sys/fs/selinux/enforce` VFS `i_mtime` 相對 `class`/`booleans`/`policy` 與 `boot_epoch` 的越獄時間斷層（`J6`），聯合 Bionic `prop_area` 審計 `init.svc.zygote`（`cnt >= 3`）+ `init.svc.surfaceflinger`（`cnt >= 3`）+ `sys.boot_completed`（`cnt >= 1`）對比未重啟 `statsd`/`tombstoned`（`cnt == 0`）的軟重啟代際指紋（`J7`）。
+- **`C1` 唯讀分區中繼資料屬性與合成節點異常（`vfs_ro_metadata`）**：EROFS `(stx_attributes_mask & 0x100874) == 0x14`、`IMMUTABLE`、無 `BTIME` 與不可偽造的 `st_ctim`；依 `statfs()` 物理上限識別 `[0xC0000000, 0xFFFFFF00)` 合成節點號；捕獲 `llistxattr == 0` 卻有 `security.selinux` 的虛擬目錄。
+- **`C2` 隔離子行程唯讀映射與寫入權限異常（`vfs_ro_mmap_w_ok`）**：`faccessat(W_OK)` 必返 `-EROFS`（重導時為 `-EACCES`），並比對映射後 `(dev, ino, path)`、`mincore`、`fstatfs` 與 `security.selinux`。
+- **`C3` 唯讀目錄實體佈局與真實路徑異常（`vfs_ro_dirent`）**：`d_off` 上界與游標簽名、ASCII 字典序、`st_nlink == 2 + 子目錄數`（含唯讀 EXT4）、`d_ino == stx_ino`；**目錄位元組帳本**（`I1` 終偏移 `== st_size`、`I2` 塊內 `+12` 步進、`I3` 尾塊 `12 × n + Σlen(name)` 閉合）可抵抗大小與連結數偽造；`getdents64` 已列出卻 `statx` 回傳 `-ENOENT` 即為查找路徑遭隱藏；輸出 `soterAppDirAnom` 供 `A11` 聯合判定。
+- **`C4` 跨掛載點重新命名邊界與暫時骨架目錄異常（`vfs_rename_boundary`）**：`renameat2 (276)` 同掛載恆返 `-EROFS`、隱藏子掛載返回 `-EXDEV`；並檢查 `tmpfs` 骨架目錄。
+- **`C5` 掛載拓撲、掛載間隙與疊加掛載異常（`vfs_mount_topology`）**：四條件廠商唯讀疊加白名單、`STATX_MNT_ID` 與 `STATX_MNT_ID_UNIQUE` 後置掛載倒置、`mountstats` 僅 `ENOENT` 告警；記錄系統 `app` / SOTER 路徑遮蔽掛載（`soterMountAnom`）。
+- **`C6` 全域異常掛載殘留與預載頁內容異常（`vfs_global_residue`）**：非標準 `debugfs`、`/proc` 與 `/sys` 下的 `tmpfs` 遮蔽、Zygote 映射設備分裂、`loop` 差集，以及至多 32 個零髒頁 Zygote 映射首 4KB 與磁碟 `pread64` 比對。
+- **`C7` 句柄掛載標識與檔案系統中繼資料一致性（`vfs_fdinfo_consistency`）**：`/proc/self/fdinfo/<fd>` 的 `mnt_id` / `ino` 與 `statfs("/proc/self/fd/<fd>")` 及 `statx` 三方比對。
+- **`C8` 唯讀目錄定位冪等性與游標序列異常（`vfs_dir_lseek`）**：連續 `lseek(SEEK_END)` 必須冪等、新開目錄 `lseek(12)` 不應為 `-EINVAL`、`d_off` 不應為線性 `1, 2, 3, 4`；即使呼叫方處於「偽裝視圖」作用域也會暴露。
+- **`C9` 檔案事件監控底層裝置號與句柄異常（`vfs_inotify_fdinfo`）**：`inotify` fdinfo 的 `sdev` / `ino` / `fhandle-bytes` 須與 `statx` 及超級塊基線一致，且無合成節點號與 `-EOPNOTSUPP`。
+
+### 域 D：內核底座與安全策略（8 項）
+
+- **`D1` 隔離孵化器安全策略與狀態頁一致性（`appzygote_selinux_status`）**：`avd.seqno == status.policyload`（含 `>= 4` 對 `0` 的靜默熱重載脫節）、`enforce` 對齊、`SELINUX_MAGIC`、`st_size == 0`、`pread64(off=4)`、`mmap` 越界 `-EIO`、`mmap(RW)` / `mprotect(RW)` 被拒與 `VmFlags`。
+- **`D2` 多行程唯讀掛載與目錄視野差分異常（`tri_process_view_diff`）**：主行程、隔離孵化器與隔離行程三方比對唯讀掛載雜湊、7 個目錄（含 `/system_ext/app`、`/product/app`）與 10 個熱點檔案（含兩處 `SoterService.apk`）指紋，嚴格排除 `-EACCES`，輸出 `soterScopeSplit`。
+- **`D2S` 安全強制模式與策略介面存取異常（`selinux_enforcing_audit`）**：以 `openat(O_RDONLY)` 探測 DAC 世界可讀的 `/sys/fs/selinux/{enforce,status,policyvers}`，能開啟即為寬容模式。
+- **`D3` 系統屬性共享記憶體域與唯讀屬性竄改（`prop_area_integrity`）**：`property_info` 與磁碟 `*_property_contexts` 差集、12 項不可變 `ro.*` 寫入計數、枚舉後重掃 150+ 個 `prop_area` 的刪除墓碑與物理分配單調性。
+- **`D4` 行程入口錨點、內核版本與晶片標識一致（`kernel_entry_anchor`）**：`AT_ENTRY` 三源一致、`[vdso]` 版本對照 `uname()`、綁核讀取 `MIDR_EL1`。
+- **`D1A` 內核系統呼叫 ABI 優先序與哨兵頁校驗（`kernel_abi_guard`）**：以 `PROT_NONE` 哨兵頁與 `execveat (281)` 驗證「先取路徑、後校驗旗標」順序。
+- **`D5` 負長度截斷系統呼叫邊界行為異常（`abi_truncate_boundary`）**：`__NR_truncate (45)` 負長度請求原生應快速失敗；依內核 `< 6.7` / `>= 6.7` 兩種模式偵測攔截路徑的額外頁存取，零 `malloc`。
+- **`D6` 策略節點時間戳斷層與服務軟重啟代際（`policy_timestamp_chronometer`）**：`/sys/fs/selinux/enforce` 修改時間相對其他策略節點與開機時間的斷層（Tier 1），以及 `init.svc.zygote` / `surfaceflinger` / `sys.boot_completed` 對照 `statsd` / `tombstoned` 的軟重啟代際（Tier 2）。
 
 ---
 
 ## 三、明確剔除的不可靠／不可達方案
 
-- `openat2 (#437)`、`statmount (#457)`、`listmount (#458)`、`lsm_set_self_attr (#460)`、`add_key`/`keyctl`、`name_to_handle_at`（`Seccomp=2` 觸發 `SIGSYS`）；
-- 一般 `untrusted_app` 直讀 `/sys/fs/selinux/status`、`/proc/version`、`/proc/keys`、`/proc/modules`、`/proc/net/unix`、`/data/adb/*`（SELinux `EACCES`）；
-- 全域無定向時間側信道微基準、`uname` 強制含 `-ab`、單點 `st_blocks == 0`、單點 `first_api_level >= 34 && FACTORY` 及脆弱套件名／路徑黑名單。
+- `openat2 (#437)`、`statmount (#457)`、`listmount (#458)`、`lsm_set_self_attr (#460)`、`add_key` / `keyctl`、`name_to_handle_at`（`Seccomp=2` 觸發 `SIGSYS`）；
+- 一般應用直讀 `/sys/fs/selinux/status`、`/proc/version`、`/proc/keys`、`/proc/modules`、`/proc/net/unix`、`/data/adb/*`（SELinux `EACCES`）；
+- 全域無定向時間側信道微基準、`uname` 強制含 `-ab`、單點 `st_blocks == 0`、單點 `first_api_level >= 34 && FACTORY` 及脆弱的套件名／路徑黑名單。
