@@ -27,79 +27,146 @@
 
 ## 主な特徴
 
-- **ゼロ特権サンドボックス境界**：通常の `u:r:untrusted_app_*` サンドボックス（`Seccomp=2`、非 Root、特殊権限なし）内で完全に動作します。全 52 項目の検知プローブは完全オフラインで実行され、`INTERNET` 権限は設定画面で手動更新確認（HTTPS＋GitHub ドメイン許可リスト＋64KB 上限）を行う際のみ使用します。Android 12+ `dataExtractionRules` による D2D 移行防止を含み、Android 13–18（Android 17 QPR3 の `ADB_ENABLED` 秘匿仕様対応）・4KB/16KB・ARMv8–v9（PAC/TBI/MTE/BTI）に対応。
-- **52 種類の中立表記ハニーポット不変量**：脆弱なブラックリストや高ノイズ計測を排し、**ハードウェア証明・鍵プロトコル（`A10` 特徴閉ループ＋ラップ鍵差分、`A11` 公式 `Tencent/soter` `:soter-core` 統合生体鍵プロトコル `S1–S11`＋`C3`/`C5`/`D2` 連携反隠蔽）**・**ランタイム／プロセスメモリ／システムサービス（`B6` `SECCOMP_RET_USER_NOTIF` コンテキスト切替ロックステップ・`B14` 1.5s 上限・`B15` 初期 `task_io_accounting`）**・**マウントトポロジと VFS（`C3 V1` EROFS バイト会計・EROFS/EXT4 `st_nlink`＋`getdents64→statx(-ENOENT)`）**・**カーネル基盤と SELinux** の 4 領域を網羅し、全 52 プローブ名称を特定モジュール名に依存しない中立的な異常記述に統一して完全な `rawEvidence` JSON を出力します。
-- **オフライン証明書チェーン・Keystore2・生体鍵プロトコル検証**：2016–2026 Google 公式ハードウェアルートおよびプロセスキャッシュ済み **1,822 件 Google 公式 CRL**、堅牢化 CBOR デコード、API 36+ `KeyStoreManager MODULE_HASH` DER `Modules` ↔ `/apex/apex-info-list.xml` 閉ループ、6 状態 **`NATIVE_GREEN` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)`** 判定、直結 **`A9+`**・**`A10`**、さらに公式 `:soter-core`＋純 BigInteger RSASSA-PSS による **`A11`** 生体認証ハードウェア鍵プロトコル・TA 生存・連携反隠蔽監査を搭載。
-- **Material 3 Expressive クライアント**：`HoneypotViewModel + StateFlow` による並列高速化と画面回転耐性、ハニーポット型アダプティブアイコン、折り畳みカード展開による全生データ表示、EN/ZH バイリンガル UI（52 中立プローブ＋Android 13+ アプリ個別言語設定）、3 段階テーマ＋ダイナミックカラー、手動 `update.json` 確認（フル SHA-256 コピー対応）、非同期 `.md` レポート出力に対応。
+- **ゼロ特権サンドボックス**：通常のアプリサンドボックス内（非 Root、特殊権限なし）で動作し、全 52 項目の検査を完全オフラインで実行します。ネットワーク権限は設定画面での手動更新確認時のみ使用します（HTTPS 限定・GitHub ドメイン限定・64KB 上限）。Android 13–18、4KB / 16KB ページ、ARMv8–v9 に対応。
+- **決定論的「ハニーポット」不変量**：パッケージ名／パスのブラックリストや高ノイズな全体計時に依存しません。各検査は純正システムでは「起こり得ない」矛盾を狙って設計されており、それが観測されれば実行環境が改変されていることを意味します。52 項目の名称はすべて中立的な異常記述（例：「マウントトポロジ・マウント ID 欠番・オーバーレイ異常」）で、特定ツール名には依存しません。
+- **完全なフォレンジック・追跡可能な判定**：各検査は結論サマリー、主要エビデンス文字列、全生サンプリングフィールド（`rawEvidence`）を出力し、検証や二次分析に利用できます。
+- **オフライン証明書チェーン・ハードウェア鍵検証**：Google 公式ハードウェアルート証明書（2016–2026、ポスト量子ルート含む）と 1,822 件の公式失効リストのオフラインスナップショットを内蔵。公式 SOTER SDK で生体認証ハードウェア鍵を検証し、起動状態を「純正グリーン／偽装グリーン／強制オレンジ」など 6 種に分類します。
+- **Material 3 Expressive クライアント**：カードは初期折り畳み、展開で完全フォレンジック表示。システム追従の英中バイリンガル UI、3 段階テーマとダイナミックカラー、構造化 `.md` レポートのワンタップ出力に対応。
 
 ---
 
 ## 1. アーキテクチャとゼロ汚染 6 フェーズパイプライン
 
-プローブ間でのページテーブル・`smaps` CoW・Bionic Linker ヒープ・`atexit`・KeyMint スロットの相互汚染を防ぐため、`v2.4.8` は **6 段階「集約スナップショット＋分離プローブ」パイプライン（Phase 0 → Phase 5）** を採用し、Phase 0–1 完了後に独立エンジンを並列ファンアウト実行します：
+検査を無秩序に実行すると互いに干渉します（早期の `fork()` はメモリページ状態を変え、早期のライブラリ読込はリンカ状態を変え、ハードウェア鍵操作の同時実行はスロットを追い出し合います）。そのため `v2.4.8` は副作用の大きさに応じて全検査を 6 フェーズに並べます。最初の 2 フェーズで読み取り専用の「現場凍結」を行い、以降のフェーズで副作用のある検査を段階的に実行し、プロセス状態を変える操作は使い捨て子プロセスまたは独立プロセスで実行します。
 
-- **Phase 0（集約・読み取り専用スナップショット）**：ARM64 raw `svc #0` で `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info` を凍結し、`B1`・`B3`・`B4`・`B10`・`B12`・`C6+`（Zygote ゼロダーティ VMA↔ディスク `pread64`）・`D3+`・`D6 (J6/J7)` を実行後、Phase 0b で 32MB コア `.text` 照合と全 GOT/`GLOB_DAT` 監査（`B5+`）を実施。
-- **Phase 1（集約・有界 RO VFS 走査）**：単一の `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + ホットスポットファイル／ディレクトリ + `statfs` + `O_PATH fdinfo/statfs` で `C1+`・`C3+`（`V1` EROFS バイト会計＋`statx(-ENOENT)`）・`C5`・`C7`・`C8` を評価。
-- **Phase 2（集約・KeyMint マトリクス & ART/PMS 監査）**：`A1`・`A2`・`A3`・`A7`・`A8+`・`B7`・`B8+`・`B8A` を評価。
-- **Phase 3（分離・低〜中副作用プローブ）**：`A4`・`B11`・`C2`（ゼロ `malloc`）・`C4`・`C9`（`inotify fdinfo`）・`B6`（`SECCOMP_RET_USER_NOTIF` ロックステップ含む）・`D2S`。
-- **Phase 4（分離・高副作用強隔離）**：KeyMint は `A6 → A5 → A9+ → A10` の直列実行、`D4`・`D1A`・`D5`（ゼロ `malloc`）・`B14`（ABBA ステップ＋1.5s 上限）は独立使い捨て `fork()` 子プロセスで実行。
-- **Phase 5（分離・クロスプロセス対照・非メインスレッド IPC）**：`A11` 生体認証ハードウェア鍵プロトコル（公式 `:soter-core`＋`S1–S11`＋`C3/C5/D2` 連携反隠蔽）、UI レス短命プロセス `:probe_b2`（`B2`）、等長 46B 初期 `task_io_accounting`（`B15`）および `AppZygote` + `IsolatedProcess`（`B9`・`B13`・`D1`・`D2+` `/system_ext/app` 含む）。
+```mermaid
+flowchart TD
+    P0["Phase 0 · 読み取り専用スナップショット（集約）<br/>メモリマップ・マウント表・ファイル記述子・読込済ライブラリ・システムプロパティを最初に凍結<br/>メモリ整合性・終了コールバック・シグナルハンドラ・プロパティ・ポリシー時刻系の検査で再利用"]
+    P1["Phase 1 · 読み取り専用パーティション走査（集約）<br/>システム RO パーティションとホットスポットファイル／ディレクトリを一度だけ有界走査<br/>メタデータ・ディレクトリ構造・マウントトポロジ・FD 整合性・ディレクトリカーソル系の検査で再利用"]
+    P2["Phase 2 · 証明書チェーン・システムサービス監査（集約）<br/>標準鍵マトリクスを一度生成し、チェーン・信頼ルート・失効・起動状態を判定<br/>デバッグ設定・マルチサービス可視性・ランタイムプロキシを読み取り専用で監査"]
+    P3["Phase 3 · 低副作用の単点検査（分離）<br/>ネイティブ鍵ストア・コンパイラデーモンソケット・RO マッピング書込権限・クロスマウント名前変更<br/>ファイルイベント監視・優先度整合性・SELinux 強制状態"]
+    P4["Phase 4 · 高副作用の強隔離検査（分離）<br/>鍵プロトコル境界・StrongBox 制約・操作ハンドル・鍵特性差分を直列実行<br/>カーネル入口・システムコール ABI・truncate 境界・閾値ステップは各々使い捨て子プロセスで実行"]
+    P5["Phase 5 · クロスプロセス対照（分離・バックグラウンド並列）<br/>生体認証ハードウェア鍵プロトコル・UI レスプロセスのリンカ割当・初期 I/O 会計<br/>隔離 Zygote ポリシー監査・プロファイル鏡像整合性・3 プロセス視野差分"]
+
+    P0 --> P1 --> P2 --> P3 --> P4 --> P5
+```
 
 ---
 
 ## 2. 4 大技術領域と 52 プローブ一覧
 
-> 各プローブの詳細な原理・カーネルソース根拠・フォールバック境界は [docs/ARCHITECTURE_AND_PROBES.ja.md](docs/ARCHITECTURE_AND_PROBES.ja.md) を参照してください。
+> 各検査の詳細な原理・ソース根拠・フォールバック境界は [docs/ARCHITECTURE_AND_PROBES.ja.md](docs/ARCHITECTURE_AND_PROBES.ja.md) を参照してください。下表の「検査項目」はアプリ内のカード名称・表示 ID と一致します。
 
-### 領域 A：TEE / KeyMint / Keystore2 証明書チェーン・生体ハードウェア鍵プロトコル（`A1–A11`、14 プローブ）
+### 領域 A：ハードウェア証明と鍵チェーン（14 項目）
 
-| 番号 | プローブ ID | フェーズ | 主な不変量とハニーポット原理 |
+| 番号 | 検査項目（表示 ID） | フェーズ | 検査原理 |
 | :--- | :--- | :---: | :--- |
-| **A1** | `att_attest_key_split` | P2 | `PURPOSE_ATTEST_KEY` 同一 TEE 二重エンジン整合性、混合用途・クロスレベル拒否検証（MediaTek KeyMint 3.0 テンプレート対応） |
-| **A2** | `att_chain_root` / `att_multikey_matrix` | P2 | Google 2016–2026 公式ルート、`AKI↔SKI`、Factory EC→RSA 検証、4 次元 StrongBox 宣言照合＋非証明 StrongBox 生存確認 |
-| **A3** | `att_der_structure` / `att_device_props_gpu` | P2 | 正規 ASN.1 DER タグ昇順、`Tag 709/724`、`Tag 710–717` サイレント剥離検出、ヘッドレス Vulkan 物理 GPU `vendorID` 照合 |
-| **A4** | `att_binder_aidl` | P3 | `libbinder_ndk` 直結 `IKeystoreService/default` および TEE/StrongBox Stable AIDL バージョン／ハッシュ同源・シングルトン監査 |
-| **A5 / A6** | `att_strongbox_limits` / `att_keymint_bounds` | P4 | StrongBox 禁止アルゴリズム・並列スロット LRU；`0/128/129/512/4096B` 境界、`setMaxUsageCount(1)`、`OAEP`/`X25519`/`Ed25519`/`ORIGIN_IMPORTED` |
-| **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` 双方向照合、同パーティション SPL、ROM ビルド日時因果律（`ro.build.date.utc` vs 証明書 SPL）、OMK 空白プロパティ痕跡、永続センチネル鍵 |
-| **A8 / A9** | `att_rkp_crl_egreen` / `att_binder_lifecycle` | P2/P4 | **`A8+`** RKP CBOR・キャッシュ済 1,822 件 CRL・API 36+ DER `Modules` ↔ APEX 閉ループ・6 状態判定；**`A9+`** 合成ハンドル・異源例外・`TAG_EARLY_BOOT_ONLY` `createOperation(-73)`・無 TA Binder RTT 正規化 |
-| **A10 / A11** | `att_char_wrap_diff` / `biometric_key_protocol` | P4/P5 | **`A10`** ネイティブ `getKeyEntry()` 証明書↔TEE 特徴閉ループ（`H1`/`H1b`）＋CTS `SecureKeyWrapper` 差分（`H3a`）＋`maxUsage=1` 差分（`H4a`）；**強化 `A11`** 公式 `Tencent/soter`（`:soter-core`：`CertSoterCore`/`BeforeTreble`/`Treble` `S9`）＋純 BigInteger RSASSA-PSS 検証（`S1–S11`：Trustonic Kinibi ゼロ番兵免除・TA 生存 `S8`・HAL 再起動監視 `S10`・凍結/ディスク APK 検査 `S11` および **`C3`/`C5`/`D2` 連携による経路隠蔽＋PMS 隠蔽偽装の貫通**） |
+| **A1** | 証明鍵二重エンジン整合性・クロスレベル隔離（`att_attest_key_split`） | P2 | 同一 TEE で通常鍵と証明鍵派生鍵を発行し、信頼ルート・バージョン・セキュリティレベルを比較。混合用途やクロスレベル発行がハードウェアに拒否されることも確認します。 |
+| **A2** | ハードウェア証明書チェーン署名・信頼ルート検証（`att_chain_root`） | P2 | 各証明書の署名と鍵識別子の連鎖を検証し、Google 公式ハードウェアルートに固定されていることを確認します。 |
+| **A2** | 複数鍵マトリクス・セキュアチップ宣言整合性（`att_multikey_matrix`） | P2 | EC・RSA・StrongBox の宣言をシステム機能・ベンダー設定・証明書間で照合し、リモートプロビジョニング未設定端末では生存確認を行い誤検知を防ぎます。 |
+| **A3** | ハードウェア証明 DER 構造・拡張フィールド検証（`att_der_structure`） | P2 | 証明拡張のエンコード順と主要フィールドを仕様どおりに検証し、ソフトウェアで再構成された証明構造を検出します。 |
+| **A3** | デバイス属性証明・物理 GPU 整合性（`att_device_props_gpu`） | P2 | 証明書内のブランド／機種をシステムプロパティと実 GPU ベンダー情報と比較し、剥離・改ざんされた属性を検出します。 |
+| **A4** | ネイティブ鍵ストア AIDL メタデータ・ハンドル単一性（`att_binder_aidl`） | P3 | システム鍵ストアサービスと直接通信し、インターフェースのバージョン・ハッシュとセキュリティレベルハンドルの同源性・一意性を検証します。 |
+| **A5** | StrongBox 禁止アルゴリズム・ハードウェア制約（`att_strongbox_limits`） | P4 | StrongBox が対応してはならないアルゴリズムを要求し、ハードウェアに拒否されることを確認します。ソフトウェア実装は誤って受理しがちです。 |
+| **A6** | 鍵証明プロトコル境界・単回使用制約（`att_keymint_bounds`） | P4 | チャレンジ長の境界、単回使用回数、鍵合意用途、インポート元などのプロトコル制約が厳格に守られているかを検証します。 |
+| **A7** | 信頼ルートダイジェスト・同源セキュリティパッチ整合性（`att_rot_vbmeta`） | P2 | 信頼ルート内の起動鍵／ダイジェストとシステムプロパティ・同一パーティションのパッチレベル・ROM ビルド日時の因果関係を照合し、プロパティ改ざんの痕跡を検出します。 |
+| **A7** | 永続センチネル鍵チェーン不変性監視（`att_sentinel_immutability`） | P2 | 初回実行時にセンチネル鍵を保存し、以降毎回その証明書チェーンが無断で置き換えられていないかをリアルタイム署名検証付きで確認します。 |
+| **A8** | リモートプロビジョニング・失効・起動状態判定（`att_rkp_crl_egreen`） | P2 | リモート鍵プロビジョニング内のサーバー署名済み起動状態を解析し、オフライン失効リストとモジュールハッシュを照合して起動状態を 6 種に分類します。 |
+| **A9** | 鍵ストア操作ハンドルライフサイクル・例外チェーン整合性（`att_binder_lifecycle`） | P4 | 中止／完了フロー、例外メッセージ形式、早期起動限定鍵の拒否挙動、暗号処理の遅延下限を観測し、合成されたプロキシ鍵ストアを検出します。 |
+| **A10** | 鍵特性閉ループ・ラップ鍵インポート差分（`att_char_wrap_diff`） | P4 | 証明書の宣言と鍵ストア内部のハードウェア特性記録を照合し、ラップ鍵インポートや単回使用の差分挙動で証明チェーン改ざんを検出します。 |
+| **A11** | 生体認証ハードウェア鍵プロトコル・境界検証（`biometric_key_protocol`） | P5 | 公式 SOTER SDK を統合し、生体認証ハードウェア鍵の署名ルート、未認証署名の拒否、パラメータ境界、デバイス ID 整合性、TA 生存状態を検証。ベンダー差を許容しつつ、C3 / C5 / D2 と連携して「サービスを隠蔽し非対応を装う」状態を検出します。 |
 
-### 領域 B：ランタイム・プロセスメモリ・システムサービス（`B1–B15`、19 プローブ）
+### 領域 B：ランタイム・プロセスメモリ・システムサービス（21 項目）
 
-| 番号 | プローブ ID | フェーズ | 主な不変量とハニーポット原理 |
+| 番号 | 検査項目（表示 ID） | フェーズ | 検査原理 |
 | :--- | :--- | :---: | :--- |
-| **B1–B5** | `zygisk_smaps` / `linker_lifo` / `atexit` / `anon_elf` / `elf_*` | P0/P5 | コア ELF ゼロダーティ＋ZN-4、`:probe_b2` LIFO、`atexit` 安全読取＋再圧縮代数、VMA↔Linker 閉ループ＋ZN-3/5＋LSP-A2、**`B5+` 32MB `.text`＋256 庫 GOT/`GLOB_DAT`＋`dladdr` 入口照合** |
-| **B6–B8A** | `user_prio_consistency` / `debug_settings_install_src` / `multiservice_pkg_matrix` | P2/P3 | 非降格 `setpriority(-20)`＋**新規 `SECCOMP_RET_USER_NOTIF` `voluntary_ctxt_switches` 1:1 ロックステップ（`32/32` vs `0/0`）**＋アンカー UID、`Settings↔adbd`＋`InstallSource`、`B8+` クロスサービス可視性、`B8A` OEM `PackageManager` 親クラス走査＋LSP-A1 `Resources()` 変異 |
-| **B9–B15** | `sepolicy_neverallow_audit` / `cfi_shadow_integrity` / `dex2oat_socket_audit` / `sigaction_ownership` / `isolated_profile_cgroup` / `prio_threshold_step` / `early_io_accounting` | P0/3–5 | `AppZygote` ポリシーと CTS `neverallow`、`CFI Shadow` ゼロ残影、`@lsp_dex2oat`、`B12` シグナルハンドラ帰属、`B13` `cgroup.events populated=1`、`B14` ゼロ `malloc` 4 対 ABBA 閾値ステップ（**64 回事前校正＋1.5s 上限追加**）、および **`B15` 初期 `task_io_accounting` 3 層監査** |
+| **B1** | コア共有ライブラリのダーティページ・RELRO・BTI 整合性（`elf_smaps_relro_bti`） | P0 | プリロードされた 6 つのコアライブラリのコードはダーティページゼロ、読み取り専用再配置領域は未改変であるべきです。ARMv9 BTI フラグと異常なシャドウバックアップマップも確認します。 |
+| **B2** | 隔離プロセスのリンカスロット割当・匿名ページ検証（`isolated_linker_alloc`） | P5 | UI レスの短命プロセスで空ライブラリを 2 つ読み込み、リンカのスロット再利用規則と匿名実行ページを観測します。 |
+| **B3** | プロセス終了コールバック表ポインタ正当性・再圧縮代数（`bionic_atexit_audit`） | P0 | 終了コールバック表を走査し、全コールバックが登録済みシステムライブラリのコードを指すこと、表の再圧縮規則が成り立つことを確認します。 |
+| **B4** | メモリマップ・リンカ閉ループと隠蔽イメージ監査（`vma_linker_closure`） | P0 | メモリマップとリンカの読込済リストを突き合わせ、未登録の実行ページ、ヘッダ消去 ELF、偽装 JIT キャッシュ、ロックされたトランポリンページを検出します。 |
+| **B5** | コア共有ライブラリのコードセグメント ディスク・メモリ整合性（`core_elf_text_audit`） | P0 | コアライブラリのメモリ上のコード（最大 32MB）をディスクファイルとバイト単位で比較します。 |
+| **B5** | 全シンボルジャンプテーブル・GOT 帰属監査（`full_elf_got_audit`） | P0 | 最大 256 個の読込済ライブラリの関数ジャンプテーブルを監査し、全て正当な関数入口を指すことを確認します。 |
+| **B5** | プロセス FD・匿名メモリファイル・ソケット環境（`proc_fd_memfd_env`） | P0 | 異常に封印された匿名メモリファイル、特権ピアに接続されたソケット、スレッド状態を確認します（ヒューリスティック）。 |
+| **B6** | ユーザープロセス優先度システムコール双方向整合性（`user_prio_consistency`） | P3 | ユーザー単位の優先度取得／設定結果を比較し、自発的コンテキストスイッチ 1:1 ロックステップでユーザー空間通知によるシステムコール横取りを検出します。 |
+| **B6** | 稼働中システムアンカー UID 優先度照会（`live_anchor_prio`） | P3 | 必ず稼働しているシステムコンポーネントの UID の優先度を照会し、選択的に隠蔽されていないことを確認します。 |
+| **B7** | デバッグ設定整合性・インストール元署名閉ループ（`debug_settings_install_src`） | P2 | 設定・低レベルプロパティ・USB 状態のデバッグスイッチを照合し、システムパッケージのインストール元署名を検証します（Android 17 の純正秘匿仕様に対応）。 |
+| **B8** | マルチシステムサービスのパッケージ可視性・一覧単調性（`multiservice_pkg_matrix`） | P2 | パッケージ管理・WebView・ランチャー・メディアなど複数サービスから同じアプリを照会し、一部経路でのみ隠蔽されている状態を検出します。 |
+| **B8A** | ランタイムコアメソッドフラグ・コンストラクタ整合性（`runtime_method_ctor`） | P2 | フレームワークの純 Java メソッドがネイティブ化されていないか、コアコンストラクタのアクセスレベルが改変されていないかを確認します。 |
+| **B8A** | システムサービス Binder・マネージャープロキシ整合性（`service_binder_proxy`） | P2 | パッケージマネージャーなどのシステムサービスプロキシが純正クラスのままであることを確認します。 |
+| **B8A** | クラスローダーチェーン・リフレクション呼出スタック整合性（`classloader_stack_audit`） | P2 | クラスローダー階層と呼出スタックに外部モジュールが混入していないかを確認します。 |
+| **B9** | グローバル SELinux ポリシー型・越権ルール監査（`sepolicy_neverallow_audit`） | P5 | 隔離 Zygote からカーネルポリシーを照会し、非純正の注入ポリシー型と Android 互換性要件（CTS neverallow）違反ルールを検出します。 |
+| **B10** | 制御フロー整合性シャドウページ残影ゼロ検証（`cfi_shadow_integrity`） | P0 | 常駐 CFI シャドウページを走査し、どの読込済ライブラリとも一致しない恒久的な残影を検出します。注入コードが自己アンロードしても残ります。 |
+| **B11** | コンパイラデーモン抽象ソケット・コンパイルパラメータ異常（`dex2oat_socket_audit`） | P3 | コンパイラファイルのメタデータから導出される異常な抽象ソケットとコンパイルパラメータの格下げを探査します。メタデータ読取が禁止されている場合は「利用不可」に降格します。 |
+| **B12** | シグナルハンドラ帰属・代替シグナルスタック閉ループ（`sigaction_ownership`） | P0 | 致命シグナルのハンドラと代替スタックを読み取り専用で照会し、全て登録済みシステムライブラリのコード内にあることを確認します。 |
+| **B13** | 隔離視点のプロファイル鏡像・稼働プロセス整合性（`isolated_profile_cgroup`） | P5 | 隔離プロセスからアプリのプロファイル／データディレクトリ、稼働プロセスグループと優先度照会を比較し、アプリ単位の選択的隠蔽を検出します（アンインストール残骸では誤検知しません）。 |
+| **B14** | ユーザー優先度照会の閾値越え応答ステップ異常（`prio_threshold_step`） | P4 | 存在しない UID に対し 10000 境界の両側で対称な計時サンプリングを行い、選択的ルールによる応答ステップを検出します（ヒューリスティック、1.5 秒タイムアウト保護付き）。 |
+| **B15** | プロセス初期 I/O 会計・チャネル自己検査（`early_io_accounting`） | P5 | 名前長が等しい通常プロセスと隔離プロセスの起動直後のカーネル I/O 計数を比較し、追加のバイナリ短書込ハンドシェイクを検出します（ヒューリスティック、ベンダーログ雑音を除外）。 |
 
-### 領域 C / D：VFS メタモジュール・Kasumi API 19・KernelSU 脱獄モード・カーネル基盤（`C1–C9`・`D1–D6`、19 プローブ）
+### 領域 C：マウントトポロジとファイルシステム（9 項目）
 
-| 番号 | プローブ ID | フェーズ | 主な不変量とハニーポット原理 |
+| 番号 | 検査項目（表示 ID） | フェーズ | 検査原理 |
 | :--- | :--- | :---: | :--- |
-| **C1–C9** | `vfs_ro_metadata` / `vfs_ro_dirent` / `vfs_ro_mmap_w_ok` / `vfs_rename_boundary` / `vfs_mount_topology` / `vfs_global_residue` / `vfs_fdinfo_consistency` / `vfs_dir_lseek` / `vfs_inotify_fdinfo` | P0–3 | **`C1+/C3+`** 13 ホットスポット＋合成 `0xC0000000` inode 物理上界＋仮想ディレクトリ xattr＋**新規 `C3 V1` EROFS バイト会計（`I1/I2/I3`）および `getdents64→statx(-ENOENT)` 分裂**、**`C6+`** Zygote ゼロダーティ先頭 4KB↔ディスク `pread64`、**`C7`** `O_PATH fdinfo+statfs`、**`C8`** ディレクトリ `lseek(SEEK_END/12)`＋線形 `d_off`、および **`C9`** `inotify fdinfo` 露出・`fhandle-bytes` 欠落 |
-| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 5 次元 `status` ABI、**`D3+`** 全量 150+ `prop_area` 空リーフ墓標＋物理オフセット単調性、**`D2+` 3 プロセスマウント＋7 RO ディレクトリ / 10 ホットスポット（`/system_ext/app`・`/product/app`・両パーティション `SoterService.apk` 含む）ハッシュ閉ループ**、`AT_ENTRY`＋`[vdso]`＋`MIDR_EL1`、ガードページ＋`execveat`・ゼロ `malloc` `__NR_truncate` |
-| **D6** | `ksu_jailbreak_chronometer` | P0 | **`J6 + J7`（KSU v3.3.1 `selinux_hide` と `soft_restart_fix` を貫通）**：raw `newfstatat` による `/sys/fs/selinux/enforce` VFS `i_mtime` 後発改変断層（`J6` Tier 1）と、Bionic `prop_area` `init.svc.zygote`/`surfaceflinger`/`boot_completed` ソフトリブート世代シリアル監査（単独 `J7` Tier 2） |
+| **C1** | RO パーティションのメタデータ属性・合成ノード異常（`vfs_ro_metadata`） | P1 | RO パーティションのファイルはファイルシステム純正の属性フラグ・不変ビット・正当な inode 範囲を保持すべきです。属性が自己矛盾する仮想ディレクトリも検出します。 |
+| **C2** | 隔離子プロセスの RO マッピング・書込権限異常（`vfs_ro_mmap_w_ok`） | P3 | 使い捨て子プロセスで RO ファイルの書込権限エラーとマッピング後のデバイス／inode 情報の整合性を確認し、書込可能領域へのリダイレクトを検出します。 |
+| **C3** | RO ディレクトリの物理レイアウト・実パス異常（`vfs_ro_dirent`） | P1 | RO ディレクトリのオフセット・辞書順・リンク数・「ディレクトリバイト台帳」を検証し、フィルタで隠されたエントリを検出します。サイズやリンク数が偽装されていても発見できます。 |
+| **C4** | クロスマウント名前変更境界・一時スケルトンディレクトリ異常（`vfs_rename_boundary`） | P3 | クロスマウント名前変更のエラーコード差を利用して、隠しサブマウントと一時スケルトンディレクトリを検出します。 |
+| **C5** | マウントトポロジ・マウント ID 欠番・オーバーレイ異常（`vfs_mount_topology`） | P1 | マウント表ビューの整合性、孤立した親マウント、マウント ID 欠番、後発マウント、非ベンダーオーバーレイを監査します（ベンダー正規 RO オーバーレイのホワイトリスト内蔵）。 |
+| **C6** | グローバル異常マウント残骸・プリロードページ内容異常（`vfs_global_residue`） | P0 | 非標準デバッグファイルシステム、システムディレクトリの遮蔽、Zygote プリロードページとディスク内容の一致を確認します。 |
+| **C7** | FD マウント ID とファイルシステムメタデータ整合性（`vfs_fdinfo_consistency`） | P1 | FD 情報・ファイルメタデータ・ファイルシステム識別子を三方照合し、パス単位の横取りを検出します。 |
+| **C8** | RO ディレクトリ位置決めの冪等性・カーソル列異常（`vfs_dir_lseek`） | P1 | 純正 RO ディレクトリの末尾シークは再現可能で、カーソルは物理オフセットです。仮想ディレクトリビューは増分カーソル列を露呈します。 |
+| **C9** | ファイルイベント監視の実デバイス番号・ハンドル異常（`vfs_inotify_fdinfo`） | P3 | ファイル監視ハンドルは実際のデバイス番号と inode を露呈します。通常の照会結果と食い違えばリダイレクトの存在を意味します。 |
+
+### 領域 D：カーネル基盤とセキュリティポリシー（8 項目）
+
+| 番号 | 検査項目（表示 ID） | フェーズ | 検査原理 |
+| :--- | :--- | :---: | :--- |
+| **D1** | 隔離 Zygote のセキュリティポリシー・ステータスページ整合性（`appzygote_selinux_status`） | P5 | 隔離 Zygote で SELinux アクセス判定の通番・強制状態・ステータスページの多次元挙動を照合し、偽装ステータスページとポリシーのホットリロードを検出します。 |
+| **D2** | マルチプロセス RO マウント・ディレクトリ視野差分異常（`tri_process_view_diff`） | P5 | メインプロセス・隔離 Zygote・隔離プロセスの三者で RO マウントと主要ディレクトリ／ファイルの指紋を比較し、プロセスごとの視野の違いを検出します。 |
+| **D2S** | セキュリティ強制モード・ポリシーインターフェースアクセス異常（`selinux_enforcing_audit`） | P3 | 通常アプリはポリシーインターフェースを読めないはずです。読めた場合はシステムが Permissive モードであることを意味します。 |
+| **D3** | システムプロパティ共有メモリ領域・RO プロパティ改ざん（`prop_area_integrity`） | P0 | プロパティ共有メモリのドメイン分割、RO プロパティの書込回数、削除後の墓標、物理割当順を監査します。 |
+| **D4** | プロセス入口アンカー・カーネルバージョン・チップ ID 整合性（`kernel_entry_anchor`） | P4 | プロセス入口アドレスの 3 つの取得元、vDSO 内のカーネルバージョン、CPU ハードウェア ID を照合します。 |
+| **D1A** | カーネルシステムコール ABI 優先順位・ガードページ検証（`kernel_abi_guard`） | P4 | 使い捨て子プロセスでガードページを用い、システムコールの引数検証順序が純正カーネルと一致するかを確認します。 |
+| **D5** | 負長 truncate システムコール境界挙動異常（`abi_truncate_boundary`） | P4 | 純正カーネルは負長の truncate 要求を即座に失敗させます。追加のメモリアクセス特徴が現れればシステムコールの横取りを意味します。 |
+| **D6** | ポリシーノード時刻断層・サービスソフトリブート世代（`policy_timestamp_chronometer`） | P0 | ポリシーノードの更新時刻と起動時刻の断層、およびコアサービスのソフトリブート世代カウンタを検出します。 |
 
 ---
 
 ## 3. クライアント体験と構造化 Markdown レポート
 
-- `HoneypotViewModel + StateFlow` による状態保持、全カード初期折り畳み・展開時ゼロ省略の全フィールド表示、EN/ZH バイリンガル（52 中立プローブ＋Android 13+ アプリ個別言語設定）、3 段階テーマ＋ダイナミックカラー、HTTPS ホワイトリスト手動 [update.json](update.json) 確認、非同期 `.md` レポート出力を備えています。
+- **コンパクトなカード・完全なフォレンジック**：カードは初期状態で折り畳まれ、任意の検査をタップすると結論サマリー・主要エビデンス・全生フィールドが省略なく表示されます。異常カードも初期折り畳みです。
+- **バイリンガル UI とテーマ**：UI と 52 項目の名称／サマリーはシステム言語（英語／中国語、Android 13+ のアプリ個別言語設定対応）に追従し、システム／ライト／ダークの 3 段階テーマと Material You ダイナミックカラーに対応します。
+- **構造化 `.md` レポート**：実行環境概要、領域別サマリー、ハードウェア鍵証明テレメトリ、生体認証ハードウェア鍵ヘルステレメトリ、先頭固定の異常詳細、52 項目マトリクス、領域別折り畳み生データ付録を含む Markdown をワンタップで出力でき、生 JSON のコピーも可能です。
+- **手動更新確認**：設定画面からリポジトリの [update.json](update.json) を取得して新バージョンを確認し、完全な SHA-256 をコピーできます。
 
 ---
 
-## 4. ビルド方法（Windows PowerShell）
+## 4. マルチベンダー実機キャリブレーション概要
+
+| ベンダー／プラットフォーム | 対応済みの量産機の正当な差異 | 誤検知ゼロ戦略 |
+| :--- | :--- | :--- |
+| **OnePlus / OPPO / Realme（OnePlus 15 · OPD2404 · RMX5060 など）** | ベンダー独自の RO オーバーレイ（`/my_*`、`/mnt/opex`）；TEE と StrongBox の世代差共存；MediaTek Trustonic は未認証署名にゼロ指紋 ID を返し、デバイス ID をテキスト形式で返す | 構造的 RO オーバーレイホワイトリスト；世代差を許容；Android 16+ でモジュールハッシュ API に自動切替；生体認証プロトコルは署名とハードウェア宣言で判定し、デバイス ID のエンコードを自動正規化 |
+| **Xiaomi / Redmi（Xiaomi 17 Pro Max · K80 Ultra · K60 · HyperOS 3/4）** | HyperOS 独自 RO オーバーレイ（`/mnt/vendor/mi_product/`）；中国版の StrongBox はリモートプロビジョニング未設定；MediaTek 証明鍵テンプレート差；SOTER サービスが `/product/app` にあり旧インターフェースが空値を返す | ベンダーオーバーレイホワイトリスト拡張；非証明生存確認で「未設定」を識別；正当なテンプレート差を免除；生体認証の生存判定は旧インターフェースに依存せず、`/product/app` を 3 プロセス視野差分に追加 |
+| **Samsung / vivo / Huawei / Pixel** | Samsung の拡張セキュリティ属性；パーティション間のベンダーパッチ遅延；非 GMS Huawei 端末の独自ルート；Google 旧ルート証明書の期限切れ | Samsung 属性を許可；同一パーティション内でのみパッチ比較；Huawei ルートを識別；Google 旧ルートの期限切れ免除に準拠 |
+| **LineageOS／SOTER 非搭載 ROM** | 生体認証ハードウェア鍵サービスなし；一部の鍵ストアが空の例外メッセージを返す | 生体認証検査は「利用不可」に安全降格；ネイティブ層で空文字列を防御しクラッシュを防止 |
+
+---
+
+## 5. ビルド方法（Windows PowerShell）
 
 ```powershell
-# Debug APK
+# Debug APK（ローカル署名ファイル不要）
 .\gradlew.bat :app:assembleDebug
 
 # Release APK（先に keystore.properties.example を keystore.properties にコピーして設定）
 .\gradlew.bat :app:assembleRelease
+
+# ADB から単項目または全項目スキャンを実行（結果はアプリ専用領域の latest_report.json / latest_report.md に出力）
+adb shell "am start -n com.scdetector.app/.MainActivity --ez auto_run true --es probe A9,D6 --ez raw true"
+adb shell "am start -n com.scdetector.app/.MainActivity --ez auto_run true"
 ```
 
 ---
 
-## 5. 参考文献・出典
+## 6. 参考文献・出典
 
-仕様書・カーネルソース・コミュニティ基準の詳細は [docs/REFERENCES_AND_SOURCES.ja.md](docs/REFERENCES_AND_SOURCES.ja.md) を参照してください。
+仕様書・カーネルソース・コミュニティへの謝辞の詳細は [docs/REFERENCES_AND_SOURCES.ja.md](docs/REFERENCES_AND_SOURCES.ja.md) を参照してください。

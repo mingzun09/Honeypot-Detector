@@ -27,79 +27,146 @@
 
 ## 專案亮點
 
-- **零特權沙盒邊界**：嚴格執行於一般 `u:r:untrusted_app_*`（`Seccomp=2`、零 Root、零特殊權限；全部 52 項探針全程離線零聯網，`INTERNET` 僅供設定頁手動拉取 `update.json` 且強制 HTTPS + GitHub 網域白名單），搭配 Android 12+ `dataExtractionRules` 防止哨兵跨機遷移，相容 Android 13–18（含 Android 17 QPR3 `ADB_ENABLED` 脫敏）、4KB / 16KB 頁大小與 ARMv8–v9（PAC/TBI/MTE/BTI）。
-- **52 項中性化蜜罐不變量**：捨棄脆弱的套件名／路徑黑名單與高雜訊全域計時側信道，涵蓋 **硬體證明與金鑰協議（含 `A10` 特徵閉環與包裝匯入差分、`A11` 離線整合官方 `Tencent/soter` `:soter-core` 協議 `S1–S11` 及跨 `C3`/`C5`/`D2` 聯合反隱藏閉環）**、**執行時、行程空間與系統服務（含 `B6` `SECCOMP_RET_USER_NOTIF` 主動切換鎖步、`B14` 1.5s 封頂與 `B15` 早期 `task_io_accounting`）**、**掛載拓撲與檔案系統（含 `C3 V1` EROFS 位元組記帳、EROFS/EXT4 `st_nlink` 與 `getdents64→statx(-ENOENT)`）**，以及 **內核底座與安全策略** 4 大技術域，全部 52 項探針標題與介面標識均採中性異常描述，每項均輸出完整 `rawEvidence` JSON。
-- **離線證書鏈、Keystore2 與生物認證協議深度校驗**：內建 2016–2026 Google 官方硬體根（含 PQC CA1）與行程快取 **1,822 筆 Google 官方 CRL**、嚴格邊界 CBOR 解碼 RKP `ProvisioningInfo (OID .30)`、API 36+ `KeyStoreManager MODULE_HASH` DER `Modules` ↔ `/apex/apex-info-list.xml` 閉環、**6 態 `NATIVE_GREEN / SPOOFED_GREEN (eGreen) / FORCED_OR_SPLIT_ORANGE (fOrange)`** 判別、直連 `libbinder_ndk` 的 **`A9+`** 與 **`A10`**（`getKeyEntry` + `SecureKeyWrapper` 差分），以及 **`A11`** 官方 `:soter-core` + 純大數 RSASSA-PSS 生物認證硬體金鑰協議與 TA/ATTK 存活性閉環。
-- **現代 Material 3 Expressive 用戶端**：導入 `HoneypotViewModel + StateFlow` 並發提速與旋轉狀態保留、蜜罐向量自適應圖示、精簡摺疊卡片展開零截斷取證表、自動跟隨系統中英雙語（52 項中性探針 + Android 13+ 單應用語言入口）、三檔深淺色與動態取色、設定頁手動 `update.json` 更新檢查（一鍵複製完整 SHA-256），以及背景執行緒經 `FileProvider` 匯出結構化 `.md` 分析報告。
+- **零特權沙盒邊界**：只執行於一般應用沙盒（無 Root、無特殊權限），全部 52 項檢測離線完成；網路權限僅用於設定頁手動檢查更新（強制 HTTPS、僅允許 GitHub 網域、64KB 上限）。相容 Android 13–18、4KB / 16KB 頁大小與 ARMv8–v9。
+- **確定性「蜜罐」不變量**：不依賴套件名／路徑黑名單，也不依賴高雜訊的全域計時；每項檢測都以原生系統中「不可能出現」的矛盾點設計，一旦出現即代表執行環境遭改寫。52 項檢測標題全部採用中性異常描述（如「掛載拓撲、掛載間隙與疊加掛載異常」），不綁定任何特定工具名稱。
+- **完整取證，結論可追溯**：每項檢測都輸出結論摘要、核心證據串與全部原始採樣欄位（`rawEvidence`），便於複核與二次分析。
+- **離線證書鏈與硬體金鑰校驗**：內建 Google 官方硬體根證書（2016–2026，含後量子根）與 1,822 筆官方吊銷紀錄離線快照；整合官方 SOTER SDK 校驗生物認證硬體金鑰；將啟動狀態細分為「原生綠／偽裝綠／強制橙」等 6 種。
+- **現代 Material 3 Expressive 用戶端**：卡片預設摺疊、展開即見完整取證；跟隨系統中英雙語、三檔深淺色與動態取色；一鍵匯出結構化 `.md` 分析報告。
 
 ---
 
 ## 一、整體架構與零污染流水線
 
-為避免探針之間互相擾動行程頁表、`smaps` CoW 髒頁、Bionic Linker 堆積、`atexit` 回呼表或硬體 KeyMint 操作槽位，`v2.4.8` 採用 **6 階段「歸攏式靜態快照 + 分段式隔離挑釁」流水線（Phase 0 → Phase 5）**，並於 Phase 0–1 快照完成後並發扇出獨立引擎大幅縮短總耗時：
+多項檢測若隨意混跑會互相干擾（例如提前 `fork()` 會改變記憶體頁狀態、提前載入函式庫會改變連結器狀態、並發佔用硬體金鑰槽位會互相驅逐）。因此 `v2.4.8` 依副作用大小將全部檢測排成 6 個階段：前兩階段先「凍結現場」唯讀採樣，後續階段再逐步執行有副作用的檢測，並把會改變行程狀態的操作放進一次性子行程或獨立行程中完成。
 
-- **Phase 0（歸攏式零污染快照）**：全走 ARM64 raw `svc #0` 凍結 `smaps`/`maps`/`auxv`/`mountinfo`/`fd`/`dl_iterate_phdr`/`property_info`，消費 `B1`、`B3`、`B4`、`B10`、`B12`、`C6+`（含 Zygote 零髒頁↔磁碟 `pread64`）、`D3+`、`D6 (J6/J7)`，隨後 Phase 0b 執行 32MB 核心庫 `.text` 比對與全量 GOT/`GLOB_DAT` 審計（`B5+`）。
-- **Phase 1（歸攏式有界只讀 VFS 遍歷）**：單次 `getdents64` + `statx(ALL|MNT_ID|MNT_ID_UNIQUE)` + 高危熱點檔／目錄 + `statfs` + `O_PATH fdinfo/statfs` 消費 `C1+`、`C3+`（含 `V1` EROFS 位元組記帳與 `statx(-ENOENT)`）、`C5`、`C7`、`C8`。
-- **Phase 2（歸攏式 KeyMint 矩陣與 ART/PMS 審計）**：消費 `A1`、`A2`、`A3`、`A7`、`A8+`、`B7`、`B8+`、`B8A`。
-- **Phase 3（分段式中低副作用單點挑釁）**：`A4`、`B11`、`C2`（零 `malloc`）、`C4`、`C9`（`inotify fdinfo`）、`B6`（含 `SECCOMP_RET_USER_NOTIF` 主動切換鎖步）、`D2S`。
-- **Phase 4（分段式高副作用強隔離）**：KeyMint 串行 `A6 → A5 → A9+ → A10`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（4 對 ABBA 階躍 + 1.5s 硬封頂）各自執行於獨立可拋棄 `fork()` 子行程。
-- **Phase 5（分段式跨行程隔離對照，非主執行緒 IPC）**：`A11` 生物認證硬體金鑰協議（官方 `:soter-core` + `S1–S11` + `C3/C5/D2` 聯合反隱藏）、短命無 UI `:probe_b2`（`B2`）、等長 46B 早期 `task_io_accounting`（`B15`）與 `AppZygote` + `IsolatedProcess`（`B9`、`B13`、`D1`、`D2+` 含 `/system_ext/app`）。
+```mermaid
+flowchart TD
+    P0["Phase 0 · 唯讀快照（歸攏式）<br/>最先凍結記憶體映射、掛載表、檔案句柄、已載入函式庫與系統屬性<br/>供記憶體完整性、退出回呼、訊號處理器、屬性與策略時間戳類檢測複用"]
+    P1["Phase 1 · 唯讀分區遍歷（歸攏式）<br/>一次有界遍歷系統唯讀分區與熱點檔案／目錄<br/>供中繼資料、目錄佈局、掛載拓撲、句柄一致性與目錄游標類檢測複用"]
+    P2["Phase 2 · 證書鏈與系統服務審計（歸攏式）<br/>一次產生標準金鑰矩陣，完成證書鏈、信任根、吊銷與啟動態判別<br/>並唯讀審計除錯設定、多服務可見性與執行時代理"]
+    P3["Phase 3 · 低副作用單點檢測（分段式）<br/>原生金鑰庫介面、編譯守護通訊端、唯讀映射寫入權限、跨掛載重新命名<br/>檔案事件監控、優先權雙向一致性、安全強制模式"]
+    P4["Phase 4 · 高副作用強隔離檢測（分段式）<br/>金鑰協議邊界、強安全晶片約束、操作句柄生命週期、金鑰特徵差分串行執行<br/>內核入口、系統呼叫 ABI、截斷邊界與閾值階躍各自於一次性子行程執行"]
+    P5["Phase 5 · 跨行程對照（分段式，背景並行）<br/>生物認證硬體金鑰協議、無介面行程連結器分配、早期讀寫記帳<br/>隔離孵化器策略審計、設定鏡像一致性與三行程視野差分"]
+
+    P0 --> P1 --> P2 --> P3 --> P4 --> P5
+```
 
 ---
 
 ## 二、4 大技術域與 52 項探針全景矩陣
 
-> 完整逐項原理與內核原始碼依據請參閱：[docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。
+> 各項檢測的完整原理、原始碼依據與降級邊界請參閱：[docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。下表「檢測項」與 App 內卡片標題、展示標識一致。
 
-### 域 A：TEE / KeyMint / Keystore2 證書鏈與硬體金鑰協議（`A1–A11`，14 項探針）
+### 域 A：硬體證明與金鑰鏈（14 項）
 
-| 編號 | 探針 ID | 階段 | 核心不變量與蜜罐原理 |
+| 編號 | 檢測項（展示標識） | 階段 | 檢測原理 |
 | :--- | :--- | :---: | :--- |
-| **A1** | `att_attest_key_split` | P2 | `PURPOSE_ATTEST_KEY` 同 TEE 雙引擎一致性、混合用途與跨級簽發負向校驗（相容聯發科 KeyMint 3.0 模板） |
-| **A2** | `att_chain_root` / `att_multikey_matrix` | P2 | Google 2016–2026 官方硬體根、逐級驗簽與 `AKI↔SKI`、Factory EC 簽 RSA、四維 StrongBox 聲明交叉與無證明活體探測 |
-| **A3** | `att_der_structure` / `att_device_props_gpu` | P2 | 規範 ASN.1 DER 嚴格升序、`Tag 709/724`、`Tag 710–717` 靜默剝離檢測與無頭 Vulkan 實體 GPU `vendorID` 交叉 |
-| **A4** | `att_binder_aidl` | P3 | `libbinder_ndk` 直連 `IKeystoreService/default` 與 TEE/StrongBox Stable AIDL 版本／雜湊同源與單例一致 |
-| **A5 / A6** | `att_strongbox_limits` / `att_keymint_bounds` | P4 | StrongBox 禁區演算法與並發槽位；`0B`/`128B`/`129B`/`512B`/`4096B` 邊界、`setMaxUsageCount(1)`、`OAEP`/`X25519`/`Ed25519`/`ORIGIN_IMPORTED` |
-| **A7** | `att_rot_vbmeta` / `att_sentinel_immutability` | P2 | `RootOfTrust` 雙向交叉、同分區 SPL、ROM 編譯時間因果律（`ro.build.date.utc` vs 證書補丁）、OMK 單空格屬性殘痕與持久哨兵金鑰 |
-| **A8 / A9** | `att_rkp_crl_egreen` / `att_binder_lifecycle` | P2/P4 | **`A8+`** RKP CBOR、快取 1,822 筆 CRL、API 36+ DER `Modules` ↔ APEX 閉環與 6 態判別；**`A9+`** 合成句柄、異源異常鏈、`TAG_EARLY_BOOT_ONLY` `createOperation(-73)` 與無 TA Binder RTT 基線歸一化 |
-| **A10 / A11** | `att_char_wrap_diff` / `biometric_key_protocol` | P4/P5 | **`A10`** 原生 `getKeyEntry()` 證書↔TEE 特徵閉環（`H1`/`H1b`）+ CTS `SecureKeyWrapper` 差分（`H3a`）+ `maxUsage=1` 差分（`H4a`）；**升級 `A11`** 整合官方 `Tencent/soter`（`:soter-core`，支援華為/榮耀 `CertSoterCore`、`BeforeTreble` 與 `Treble` `S9`）+ 純大數 RSASSA-PSS（`S1–S11`，含 Kinibi 零哨兵豁免、TA/ATTK 存活性 `S8`、HAL 重啟審計 `S10`、凍結／磁碟 APK 審計 `S11` 及 **聯合 `C3`/`C5`/`D2` 擊穿內核路徑屏蔽 + PMS 隱藏偽裝不支援**） |
+| **A1** | 證明金鑰雙引擎一致性與跨級隔離（`att_attest_key_split`） | P2 | 以同一 TEE 分別簽發一般金鑰與「證明金鑰」衍生金鑰，比對信任根、版本與安全級別，並確認混合用途與跨安全級簽發會被硬體拒絕。 |
+| **A2** | 硬體證書鏈簽章與信任根校驗（`att_chain_root`） | P2 | 逐級驗簽證書鏈與金鑰識別碼銜接，確認最終錨定於 Google 官方硬體根證書。 |
+| **A2** | 多金鑰矩陣與安全晶片聲明一致性（`att_multikey_matrix`） | P2 | 交叉比對 EC、RSA 與強安全晶片在系統特性、廠商設定與證書中的聲明；對未預置遠端設定的裝置做活體確認以避免誤報。 |
+| **A3** | 硬體證明 DER 結構與擴展欄位校驗（`att_der_structure`） | P2 | 依規範校驗證明擴展的編碼順序與關鍵欄位，識別遭軟體重新拼裝的證明結構。 |
+| **A3** | 裝置屬性證明與實體 GPU 一致性（`att_device_props_gpu`） | P2 | 比對證書中的品牌／型號與系統屬性、真實 GPU 廠商資訊，識別遭靜默剝離或竄改的裝置屬性。 |
+| **A4** | 原生金鑰庫 AIDL 中繼資料與句柄單例（`att_binder_aidl`） | P3 | 直接與系統金鑰庫服務通訊，校驗介面版本、介面雜湊與安全級別句柄是否同源且唯一。 |
+| **A5** | 強安全晶片演算法禁區與硬體約束（`att_strongbox_limits`） | P4 | 要求強安全晶片不支援的演算法並確認被硬體拒絕；軟體模擬實作常會錯誤放行。 |
+| **A6** | 金鑰證明協議邊界與單次使用約束（`att_keymint_bounds`） | P4 | 測試挑戰值長度邊界、單次使用次數、金鑰協商用途與匯入來源等協議約束是否被嚴格執行。 |
+| **A7** | 信任根摘要與同源安全補丁一致性（`att_rot_vbmeta`） | P2 | 比對信任根中的啟動金鑰／摘要與系統屬性、同分區補丁級別及 ROM 編譯時間的因果關係，並識別屬性遭改寫後的殘痕。 |
+| **A7** | 持久化哨兵金鑰鏈不可變性監測（`att_sentinel_immutability`） | P2 | 首次執行時保存一把哨兵金鑰，之後每次比對其證書鏈是否被靜默替換並即時驗簽。 |
+| **A8** | 遠端設定、證書吊銷與啟動態判別（`att_rkp_crl_egreen`） | P2 | 解析遠端金鑰設定中服務端簽署的啟動狀態，比對離線官方吊銷清單與模組雜湊，將啟動態細分為 6 種。 |
+| **A9** | 金鑰庫操作句柄生命週期與異常鏈一致性（`att_binder_lifecycle`） | P4 | 觀察金鑰操作的中止／完成流程、異常訊息格式、「僅限早期啟動」金鑰的拒絕行為與加密耗時下限，識別合成的代理金鑰庫。 |
+| **A10** | 金鑰特徵閉環與包裝匯入差分（`att_char_wrap_diff`） | P4 | 比對證書聲明與金鑰庫底層紀錄的硬體特徵，並透過包裝金鑰匯入、單次使用差分行為識別證明鏈竄改。 |
+| **A11** | 生物認證硬體金鑰協議與邊界校驗（`biometric_key_protocol`） | P5 | 整合官方 SOTER SDK，校驗生物認證硬體金鑰的簽章根、未認證簽章拒絕行為、參數邊界、裝置識別一致性與安全環境（TA）存活狀態；相容各廠商合法差異，並聯合 C3 / C5 / D2 識別「服務遭隱藏後偽裝為不支援」。 |
 
-### 域 B：執行時、行程空間與系統服務（`B1–B15`，19 項探針）
+### 域 B：執行時、行程空間與系統服務（21 項）
 
-| 編號 | 探針 ID | 階段 | 核心不變量與蜜罐原理 |
+| 編號 | 檢測項（展示標識） | 階段 | 檢測原理 |
 | :--- | :--- | :---: | :--- |
-| **B1–B5** | `zygisk_smaps` / `linker_lifo` / `atexit` / `anon_elf` / `elf_*` | P0/P5 | 核心 ELF `r-xp`／`RELRO` 零髒頁 + ZN-4 影子備份 VMA、`:probe_b2` LIFO、`atexit` 安全讀與重壓實代數、VMA↔Linker 閉環 + ZN-3/ZN-5 + LSP-A2、`B5+` 32MB `.text` + 256 庫 GOT/`GLOB_DAT` + `dladdr` 入口核驗 |
-| **B6–B8A** | `user_prio_consistency` / `debug_settings_install_src` / `multiservice_pkg_matrix` | P2/P3 | 無降權 `setpriority(-20)` + **新增 `SECCOMP_RET_USER_NOTIF` `voluntary_ctxt_switches` 1:1 鎖步不變量（`32/32` vs `0/0`）** + 錨點 UID、`Settings↔adbd` + `InstallSource`、`B8+` 跨服務可見性、`B8A` OEM `PackageManager` 父類鏈 + LSP-A1 `Resources()` 建構子突變 |
-| **B9–B15** | `sepolicy_neverallow_audit` / `cfi_shadow_integrity` / `dex2oat_socket_audit` / `sigaction_ownership` / `isolated_profile_cgroup` / `prio_threshold_step` / `early_io_accounting` | P0/3–5 | `AppZygote` 策略與 CTS `neverallow`、`CFI Shadow` 零殘影、`@lsp_dex2oat`、`B12` 訊號處理器歸屬、`B13` `cgroup.events populated=1` 雙聯、`B14` 零 `malloc` 4 對 ABBA 跨閾值階躍（**新增 64 次標定與 1.5s 硬封頂**），以及 **`B15` 早期 `task_io_accounting` 三層自檢** |
+| **B1** | 核心共享庫髒頁、RELRO 與 BTI 完整性（`elf_smaps_relro_bti`） | P0 | 預載的 6 個核心庫程式碼段應保持零髒頁、唯讀重定位區不應被私有改寫；並核對 ARMv9 BTI 標記與異常影子備份映射。 |
+| **B2** | 隔離行程連結器槽位分配與匿名頁校驗（`isolated_linker_alloc`） | P5 | 於無介面短命行程中先後載入兩個空函式庫，觀察連結器分配器的槽位回收規律與匿名可執行頁。 |
+| **B3** | 行程退出回呼表指標合法性與重壓實代數（`bionic_atexit_audit`） | P0 | 遍歷退出回呼表，確認每個回呼都指向已登記的系統庫程式碼，並校驗回呼表重壓實的數學規律。 |
+| **B4** | 記憶體映射與連結器閉環及隱身映像審計（`vma_linker_closure`） | P0 | 將記憶體映射與連結器已載入清單對帳，找出未登記可執行頁、抹除標頭的 ELF 映像、偽裝 JIT 快取與鎖定跳板頁。 |
+| **B5** | 核心共享庫程式碼段磁碟與記憶體一致性（`core_elf_text_audit`） | P0 | 將核心庫的記憶體程式碼段（最高 32MB）與磁碟檔案逐位元組比對。 |
+| **B5** | 全量符號跳轉表與全域偏移表歸屬審計（`full_elf_got_audit`） | P0 | 審計至多 256 個已載入函式庫的函式跳轉表項，確認全部指向合法函式入口。 |
+| **B5** | 行程句柄、匿名記憶體檔案與通訊端環境（`proc_fd_memfd_env`） | P0 | 檢查異常密封的匿名記憶體檔案、連向特權對端的通訊端與執行緒狀態（啟發式）。 |
+| **B6** | 使用者行程優先權系統呼叫雙向一致性（`user_prio_consistency`） | P3 | 比對依使用者查詢與設定優先權的雙向結果，並以「主動上下文切換計數 1:1 鎖步」識別遭使用者態通知機制攔截的系統呼叫。 |
+| **B6** | 核心存活系統錨點 UID 優先權查詢（`live_anchor_prio`） | P3 | 對必然執行中的系統元件 UID 查詢優先權，確認未被選擇性隱藏。 |
+| **B7** | 系統除錯設定一致性與安裝來源簽章閉環（`debug_settings_install_src`） | P2 | 交叉比對設定項、底層屬性與 USB 狀態中的除錯開關，並校驗系統套件安裝來源簽章閉環（相容 Android 17 原生脫敏）。 |
+| **B8** | 多系統服務套件可見性與清單單調性（`multiservice_pkg_matrix`） | P2 | 從套件管理、WebView、桌面、媒體等多個系統服務交叉查詢同一批應用，識別僅在部分通道被隱藏的情況。 |
+| **B8A** | 執行時核心方法標記與建構子完整性（`runtime_method_ctor`） | P2 | 檢查框架純 Java 方法是否被改為原生方法、核心建構子的存取級別是否遭竄改。 |
+| **B8A** | 系統服務 Binder 與管理器代理完整性（`service_binder_proxy`） | P2 | 確認套件管理器等系統服務代理物件仍為系統原生類別。 |
+| **B8A** | 類別載入器鏈與反射呼叫堆疊完整性（`classloader_stack_audit`） | P2 | 檢查類別載入器層級與呼叫堆疊中是否混入外來模組。 |
+| **B9** | 全域 SELinux 策略類型與越權規則審計（`sepolicy_neverallow_audit`） | P5 | 於隔離孵化器中查詢內核策略，識別非原廠注入的策略類型與違反 Android 相容性規範（CTS neverallow）的越權規則。 |
+| **B10** | 控制流完整性影子頁零殘影校驗（`cfi_shadow_integrity`） | P0 | 掃描已駐留的控制流完整性影子頁，找出與所有已載入函式庫都對不上的永久殘影——即使注入程式碼自行卸載也會留下。 |
+| **B11** | 編譯守護抽象通訊端與編譯參數異常（`dex2oat_socket_audit`） | P3 | 探測由編譯器檔案中繼資料推導出的異常抽象通訊端與編譯參數降級；系統禁止讀取中繼資料時自動降級為「不可用」。 |
+| **B12** | 訊號處理器歸屬與備用訊號堆疊閉環（`sigaction_ownership`） | P0 | 唯讀查詢致命訊號的處理器與備用堆疊，確認全部落於已登記系統庫程式碼段內。 |
+| **B13** | 隔離視角設定鏡像與活體行程一致性（`isolated_profile_cgroup`） | P5 | 於隔離行程中比對應用設定目錄與資料目錄、活體行程群組與優先權查詢結果，識別依應用的選擇性隱藏（應用卸載殘留不會誤報）。 |
+| **B14** | 使用者優先權查詢跨閾值響應階躍異常（`prio_threshold_step`） | P4 | 對不存在的 UID 在 10000 邊界兩側做對稱計時採樣，識別選擇性規則帶來的響應階躍（啟發式，含 1.5 秒逾時保護）。 |
+| **B15** | 行程早期讀寫記帳與通道自檢（`early_io_accounting`） | P5 | 比對名稱等長的一般行程與隔離行程在啟動最早時刻的內核讀寫計數，識別額外的二進位短寫通訊握手（啟發式，已過濾廠商日誌干擾）。 |
 
-### 域 C / D：VFS 元模組、Kasumi API 19、KernelSU 越獄模式與內核底座（`C1–C9` · `D1–D6`，19 項探針）
+### 域 C：掛載拓撲與檔案系統（9 項）
 
-| 編號 | 探針 ID | 階段 | 核心不變量與蜜罐原理 |
+| 編號 | 檢測項（展示標識） | 階段 | 檢測原理 |
 | :--- | :--- | :---: | :--- |
-| **C1–C9** | `vfs_ro_metadata` / `vfs_ro_dirent` / `vfs_ro_mmap_w_ok` / `vfs_rename_boundary` / `vfs_mount_topology` / `vfs_global_residue` / `vfs_fdinfo_consistency` / `vfs_dir_lseek` / `vfs_inotify_fdinfo` | P0–3 | **`C1+/C3+`** 13 項高危熱點 + 合成 `0xC0000000` inode 越界 + 虛目錄 xattr + **新增 `C3 V1` EROFS 位元組記帳（`I1/I2/I3`）與 `getdents64→statx(-ENOENT)` 裂腦**、**`C6+`** Zygote 零髒頁首 4KB↔磁碟 `pread64`、**`C7`** `O_PATH fdinfo+statfs`、**`C8`** 只讀目錄 `lseek(SEEK_END/12)` + 線性 `d_off`，以及 **`C9`** `inotify fdinfo` 揭示底層 `sdev:ino` 與 `fhandle-bytes` 缺失 |
-| **D1–D5** | `appzygote_selinux` / `cross_process_diff` / `selinux` / `prop_integrity` / `kernel_anchor` / `abi_oracle` / `apatch_truncate` | P0/3–5 | `J1` DAC `selinuxfs`、`J2` `AppZygote` 五維 `status` ABI、`D3+` 全量 150+ `prop_area` 空葉墓碑與物理偏移單調性、**`D2+` 三行程掛載 + 7 目錄 / 10 熱點檔案（含 `/system_ext/app`、`/product/app` 與雙分區 `SoterService.apk`）雜湊閉環**、`AT_ENTRY` + `[vdso]` + 綁核 `MIDR_EL1`、哨兵頁 + `execveat` 與零 `malloc` `__NR_truncate` |
-| **D6** | `ksu_jailbreak_chronometer` | P0 | **`J6 + J7`（穿透 KSU 3.3.1 `selinux_hide` 與 `soft_restart_fix`）**：raw `newfstatat` 檢測 `/sys/fs/selinux/enforce` VFS `i_mtime` 越獄時間斷層（`J6` Tier 1），聯合 Bionic `prop_area` 審計 `init.svc.zygote`/`surfaceflinger`/`boot_completed` 軟重啟代際寫計數（獨立 `J7` Tier 2） |
+| **C1** | 唯讀分區中繼資料屬性與合成節點異常（`vfs_ro_metadata`） | P1 | 唯讀分區檔案應保留檔案系統原生屬性標記、不可變位元與合法節點號範圍；並識別屬性自相矛盾的虛擬目錄。 |
+| **C2** | 隔離子行程唯讀映射與寫入權限異常（`vfs_ro_mmap_w_ok`） | P3 | 於一次性子行程中檢查唯讀檔案的寫入權限回傳值與映射後的裝置／節點資訊是否一致，識別遭重導至可寫分區的檔案。 |
+| **C3** | 唯讀目錄實體佈局與真實路徑異常（`vfs_ro_dirent`） | P1 | 校驗唯讀目錄的偏移、字典序、連結數與「目錄位元組帳本」，識別遭過濾隱藏的目錄項；即使目錄大小與連結數遭偽造也能發現。 |
+| **C4** | 跨掛載點重新命名邊界與暫時骨架目錄異常（`vfs_rename_boundary`） | P3 | 利用跨掛載點重新命名回傳的錯誤碼差異，識別隱藏的子掛載與暫時骨架目錄。 |
+| **C5** | 掛載拓撲、掛載間隙與疊加掛載異常（`vfs_mount_topology`） | P1 | 審計掛載表視圖一致性、孤立父掛載、掛載標識間隙、後置掛載與非廠商疊加掛載（內建廠商合法唯讀疊加白名單）。 |
+| **C6** | 全域異常掛載殘留與預載頁內容異常（`vfs_global_residue`） | P0 | 檢查非標準除錯檔案系統、系統目錄遮蔽，以及孵化器預載記憶體頁與磁碟內容是否一致。 |
+| **C7** | 句柄掛載標識與檔案系統中繼資料一致性（`vfs_fdinfo_consistency`） | P1 | 將檔案句柄資訊、檔案中繼資料與檔案系統標識三方比對，識別路徑級攔截。 |
+| **C8** | 唯讀目錄定位冪等性與游標序列異常（`vfs_dir_lseek`） | P1 | 原生唯讀目錄的末端定位應可重複、目錄游標應為實體偏移；虛擬目錄視圖會暴露遞增的游標序列。 |
+| **C9** | 檔案事件監控底層裝置號與句柄異常（`vfs_inotify_fdinfo`） | P3 | 檔案監控句柄會暴露真實底層裝置號與節點號，與一般查詢結果不一致即代表存在重導。 |
+
+### 域 D：內核底座與安全策略（8 項）
+
+| 編號 | 檢測項（展示標識） | 階段 | 檢測原理 |
+| :--- | :--- | :---: | :--- |
+| **D1** | 隔離孵化器安全策略與狀態頁一致性（`appzygote_selinux_status`） | P5 | 於隔離孵化器中交叉核對 SELinux 存取決策序號、強制狀態與狀態頁的多維介面行為，識別偽造狀態頁與策略熱重載。 |
+| **D2** | 多行程唯讀掛載與目錄視野差分異常（`tri_process_view_diff`） | P5 | 主行程、隔離孵化器與隔離行程三方比對唯讀掛載與關鍵目錄／檔案指紋，識別依行程分配的不同視野。 |
+| **D2S** | 安全強制模式與策略介面存取異常（`selinux_enforcing_audit`） | P3 | 一般應用本應無權讀取策略介面；一旦能讀取即代表系統處於寬容模式。 |
+| **D3** | 系統屬性共享記憶體域與唯讀屬性竄改（`prop_area_integrity`） | P0 | 審計屬性共享記憶體的域劃分、唯讀屬性寫入計數、刪除後留下的墓碑與實體分配順序。 |
+| **D4** | 行程入口錨點、內核版本與晶片標識一致（`kernel_entry_anchor`） | P4 | 比對行程入口位址的三個來源、vDSO 內核版本與處理器硬體標識。 |
+| **D1A** | 內核系統呼叫 ABI 優先序與哨兵頁校驗（`kernel_abi_guard`） | P4 | 於一次性子行程中以哨兵頁驗證系統呼叫參數校驗順序是否符合原生內核。 |
+| **D5** | 負長度截斷系統呼叫邊界行為異常（`abi_truncate_boundary`） | P4 | 原生內核對負長度截斷請求會直接失敗；若出現額外記憶體存取特徵即代表系統呼叫遭攔截。 |
+| **D6** | 策略節點時間戳斷層與服務軟重啟代際（`policy_timestamp_chronometer`） | P0 | 檢測策略節點修改時間與開機時間之間的斷層，以及核心服務的軟重啟代際計數。 |
 
 ---
 
 ## 三、用戶端體驗與結構化分析報告
 
-- `HoneypotViewModel + StateFlow` 託管旋轉不遺失狀態；預設精簡摺疊卡片，展開無截斷呈現完整 `rawEvidence` 欄位表；支援跟隨系統中英雙語（52 項中性探針 + Android 13+ 單應用語言設定）、三檔深淺色 + Material You 動態取色、HTTPS 白名單手動檢查 [update.json](update.json)，以及背景執行緒經 `FileProvider` 一鍵匯出 `.md` 報告。
+- **精簡卡片，完整取證**：主頁卡片預設摺疊保持清爽；點開任一檢測項即可看到完整結論摘要、核心證據串與全部原始欄位，無任何截斷。異常卡片同樣預設摺疊。
+- **雙語與深淺色**：介面與 52 項檢測標題／摘要自動跟隨系統中英文（Android 13+ 支援單應用語言設定）；支援「跟隨系統／淺色／深色」三檔與 Material You 動態取色。
+- **結構化 `.md` 報告**：一鍵匯出 Markdown 分析檔，包含執行環境總覽、分域彙總、硬體金鑰認證遙測、生物認證硬體金鑰健康遙測、置頂異常詳情、52 項總覽矩陣與依技術域摺疊的原始取證附錄；亦可一鍵複製原始 JSON。
+- **手動檢查更新**：設定頁可手動讀取倉庫 [update.json](update.json) 檢查新版本，並一鍵複製完整 SHA-256 校驗值。
 
 ---
 
-## 四、建置指令（Windows PowerShell）
+## 四、跨版本與多廠商（OEM）實機校準摘要
+
+| 廠商／平台 | 已適配的量產機合法差異 | 零誤報處理策略 |
+| :--- | :--- | :--- |
+| **OnePlus / OPPO / Realme（一加 15 · OPD2404 · RMX5060 等）** | 廠商專屬唯讀疊加掛載（`/my_*`、`/mnt/opex`）；TEE 與強安全晶片跨代版本共存；聯發科 Trustonic 安全環境對未認證簽章回傳零指紋標識，且裝置標識以文字形式回傳 | 結構化唯讀疊加白名單；允許跨代版本；Android 16+ 自動切換系統模組雜湊介面；生物認證協議依簽章與硬體聲明判定並自動正規化裝置標識編碼 |
+| **Xiaomi / Redmi（小米 17 Pro Max · K80 至尊版 · K60 · HyperOS 3/4）** | HyperOS 專屬唯讀疊加掛載（`/mnt/vendor/mi_product/`）；國行裝置強安全晶片未預置遠端設定；聯發科證明金鑰證書模板差異；SOTER 服務位於 `/product/app` 且舊介面回傳空值 | 擴充廠商唯讀疊加白名單；以無證明活體探測識別「未預置」；豁免合法模板差異；生物認證存活判定不依賴舊介面，並將 `/product/app` 納入三行程視野差分 |
+| **Samsung / vivo / Huawei / Pixel** | 三星擴展安全屬性；跨分區廠商補丁級別合法落後；華為無 GMS 裝置使用自有根證書；Google 舊根證書過期 | 放行三星擴展屬性；僅做同分區補丁比對；識別華為根證書；遵循 Google 舊根證書過期豁免規則 |
+| **LineageOS／原生無 SOTER 的 ROM** | 未整合生物認證硬體金鑰服務；部分 ROM 金鑰庫回傳空異常訊息 | 生物認證檢測安全降級為「不可用」；原生層對空字串做防護以避免閃退 |
+
+---
+
+## 五、建置指令（Windows PowerShell）
 
 ```powershell
-# Debug 建置
+# Debug 建置（無需本地簽章檔）
 .\gradlew.bat :app:assembleDebug
 
 # Release 建置（先複製 keystore.properties.example 為 keystore.properties）
 .\gradlew.bat :app:assembleRelease
+
+# 透過 ADB 觸發單項或全量掃描（結果匯出至應用私有目錄 latest_report.json / latest_report.md）
+adb shell "am start -n com.scdetector.app/.MainActivity --ez auto_run true --es probe A9,D6 --ez raw true"
+adb shell "am start -n com.scdetector.app/.MainActivity --ez auto_run true"
 ```
 
 ---
 
-## 五、參考規範與資料來源
+## 六、參考規範與資料來源
 
 詳見 [docs/REFERENCES_AND_SOURCES.zh-TW.md](docs/REFERENCES_AND_SOURCES.zh-TW.md)。
