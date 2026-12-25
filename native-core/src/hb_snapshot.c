@@ -605,8 +605,18 @@ static void load_mounts_snapshot(hb_proc_snap_t *snap) {
                 if (sep) {
                     /* Optional fields sit between opts and " - " */
                     *sep = '\0';
-                    if (strstr(line, " master:") != NULL) m->has_master = 1;
-                    if (strstr(line, " shared:") != NULL) m->has_shared = 1;
+                    const char *mp_tag = strstr(line, " master:");
+                    if (mp_tag != NULL) {
+                        m->has_master = 1;
+                        int mid = atoi(mp_tag + 8);
+                        if (mid > 0) m->master_id = mid;
+                    }
+                    const char *sp_tag = strstr(line, " shared:");
+                    if (sp_tag != NULL) {
+                        m->has_shared = 1;
+                        int sid = atoi(sp_tag + 8);
+                        if (sid > 0) m->shared_id = sid;
+                    }
                     sscanf(sep + 3, "%39s %159s %1023[^\n]", m->fs_type, m->source, m->super_opts);
                     /* Also check super_opts for ro if vfs opts omitted it */
                     if (!m->is_ro && (strncmp(m->super_opts, "ro,", 3) == 0 || strcmp(m->super_opts, "ro") == 0)) {

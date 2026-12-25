@@ -163,9 +163,10 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
     hb_vfs_walk_t *w = &ctx->vfs;
     hb_native_report_t *rep = ctx->rep;
 
-    int orphans = 0, holes = 0, dlkm_tampered = 0, ro_polluted = 0;
+    int orphans = 0, holes = 0, ida_gaps_skipped = 0, dlkm_tampered = 0, ro_polluted = 0;
     int oem_legit_overlays = 0, soter_mount_anom = 0;
     char ev[350] = "";
+    char hole_ev[160] = "";
 
     unsigned int data_maj = (unsigned int)major(snap->data_dev);
     unsigned int data_min = (unsigned int)minor(snap->data_dev);
@@ -189,13 +190,30 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
             }
         }
 
-        /* 2. Filtered mount_holes (Tier 2 ONLY, excluding APEX/OPEX/data/overlay) */
+        /* 2. Filtered RO mount_id gap telemetry ONLY (NEVER standalone verdict!):
+         * Linux fs/namespace.c allocates mnt_id from a single global mnt_id_ida pool shared
+         * across all namespaces; delayed_mntput() after force-stop or concurrent copy_mnt_ns()
+         * naturally introduces non-contiguous mnt_id gaps anywhere in mountinfo.
+         * Exempt whitelisted OEM overlays & strictly consecutive master:<N> propagation groups
+         * to keep telemetry clean, while relying strictly on Tier-1 invariants for verdicts. */
         if (i > 0) {
-            int gap = m->mnt_id - snap->mnts[i - 1].mnt_id;
-            if (gap >= 2 && hb_is_ro_system_partition(snap->mnts[i - 1].mp) &&
-                !is_mount_hole_noise_mp(snap->mnts[i - 1].mp) &&
+            const hb_mnt_t *prev = &snap->mnts[i - 1];
+            int gap = m->mnt_id - prev->mnt_id;
+            if (gap >= 2 && hb_is_ro_system_partition(prev->mp) &&
+                !is_mount_hole_noise_mp(prev->mp) &&
                 !is_mount_hole_noise_mp(m->mp)) {
-                holes++;
+                int consecutive_master = (prev->master_id > 0 && m->master_id > 0 &&
+                                          m->master_id == prev->master_id + 1);
+                if (prev->is_oem_legit_ovl || m->is_oem_legit_ovl || consecutive_master) {
+                    ida_gaps_skipped++;
+                } else {
+                    holes++;
+                    if (hole_ev[0] == '\0') {
+                        snprintf(hole_ev, sizeof(hole_ev), "%s(%d,m:%d)->%s(%d,m:%d)",
+                                 prev->mp, prev->mnt_id, prev->master_id,
+                                 m->mp, m->mnt_id, m->master_id);
+                    }
+                }
             }
         }
 
@@ -257,16 +275,21 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
     if (statx_hidden > 0 && ev[0] == '\0') snprintf(ev, sizeof(ev), "%s", w->c5_first_ev);
     if (mountstats_enoent && ev[0] == '\0') snprintf(ev, sizeof(ev), "mountstats open returned ENOENT(2) while mountinfo=%d", snap->mountinfo_lines);
 
-    char raw[576] = "";
+    char esc_hole[224] = "";
+    if (hole_ev[0]) hb_json_escape_str(hole_ev, esc_hole, sizeof(esc_hole));
+
+    char raw[768] = "";
     if (ctx->opts.flags & HB_OPT_RAW_EVIDENCE) {
         snprintf(raw, sizeof(raw),
                  "{\"mountinfo\":%d,\"mounts\":%d,\"mountstats\":%d,\"mountstatsErrno\":%d,"
-                 "\"orphans\":%d,\"holes\":%d,\"dlkmTampered\":%d,\"roPolluted\":%d,"
+                 "\"orphans\":%d,\"holes\":%d,\"idaGapsSkipped\":%d,\"holeSample\":\"%s\","
+                 "\"dlkmTampered\":%d,\"roPolluted\":%d,"
                  "\"soterMountAnom\":%s,\"oemLegitOverlays\":%d,\"statxUniqueSupported\":%s,"
                  "\"dataMntIdUnique\":%llu,\"lateMountInv\":%d,\"hiddenDev\":%d,\"ghostMntId\":%d,"
                  "\"split32vs64\":%d,\"starburstDirs\":%d,\"hiddenMntRoot\":%d}",
                  snap->mountinfo_lines, snap->mounts_lines, snap->mountstats_lines, snap->mountstats_errno,
-                 orphans, holes, dlkm_tampered, ro_polluted,
+                 orphans, holes, ida_gaps_skipped, esc_hole,
+                 dlkm_tampered, ro_polluted,
                  soter_mount_anom ? "true" : "false", oem_legit_overlays,
                  w->c5_statx_unique_supported ? "true" : "false",
                  (unsigned long long)snap->data_mnt_id_unique, w->c5_late_mount_inv_hits,
@@ -286,25 +309,19 @@ void hb_probe_c5_mount_matrix(hb_ctx_t *ctx) {
                           "挂载拓扑、挂载间隙与叠加挂载异常",
                           1, 65, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_DETECTED,
                           sum, ev[0] ? ev : "mount matrix contradiction", raw[0] ? raw : NULL);
-    } else if (holes > 0) {
-        char sum[220];
-        snprintf(sum, sizeof(sum),
-                 "RO mount_id gaps detected (holes=%d, %d mounts, %d OEM overlays whitelisted)",
-                 holes, snap->mnt_count, oem_legit_overlays);
-        hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
-                          "挂载拓扑、挂载间隙与叠加挂载异常",
-                          2, 20, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_SUSPICIOUS,
-                          sum, "non-contiguous RO partition mnt_id sequence", raw[0] ? raw : NULL);
     } else {
         char sum[220];
+        char clean_ev[220];
         snprintf(sum, sizeof(sum),
                  "Mount matrix & statx MNT_ID intact (%d mounts, %d OEM RO overlays, 64b_uniq=%s)",
                  snap->mnt_count, oem_legit_overlays, w->c5_statx_unique_supported ? "on" : "off");
+        snprintf(clean_ev, sizeof(clean_ev),
+                 "views consistent, 0 ghost/starburst mnt_ids, 0 non-OEM overlays (ida_gaps=%d, skipped=%d)",
+                 holes, ida_gaps_skipped);
         hb_add_finding_ex(rep, "C5", "ksu_mount_topo", "ksu_vfs",
                           "挂载拓扑、挂载间隙与叠加挂载异常",
                           1, 0, 1, HB_ISO_IN_PROC, dur, HB_VERDICT_CLEAN, sum,
-                          "views consistent, 0 ghost/starburst mnt_ids, 0 non-OEM overlays",
-                          raw[0] ? raw : NULL);
+                          clean_ev, raw[0] ? raw : NULL);
     }
 }
 

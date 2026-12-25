@@ -308,7 +308,7 @@ int hb_run_native_scan_ex(const hb_scan_options_t *opts, hb_native_report_t *out
     } else if (out->ksu_score >= 15) {
         out->ksu_verdict = HB_VERDICT_SUSPICIOUS;
         snprintf(out->ksu_summary, sizeof(out->ksu_summary),
-                 "SUSPICIOUS (score=%d/100): mnt_holes=%d", out->ksu_score, out->mount_holes);
+                 "SUSPICIOUS (score=%d/100): heuristic kernel/mount anomaly", out->ksu_score);
     } else {
         out->ksu_verdict = HB_VERDICT_CLEAN;
         snprintf(out->ksu_summary, sizeof(out->ksu_summary),

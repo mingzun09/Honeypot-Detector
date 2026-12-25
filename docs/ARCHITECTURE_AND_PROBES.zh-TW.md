@@ -17,7 +17,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規金鑰證明執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.4.8` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 先凍結現場，再並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
+因此 `v2.4.9` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（Phase 0–1 先凍結現場，再並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速）：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費的檢測項 |
 | :--- | :--- | :--- | :--- |
@@ -80,7 +80,7 @@
 - **`C2` 隔離子行程唯讀映射與寫入權限異常（`vfs_ro_mmap_w_ok`）**：`faccessat(W_OK)` 必返 `-EROFS`（重導時為 `-EACCES`），並比對映射後 `(dev, ino, path)`、`mincore`、`fstatfs` 與 `security.selinux`。
 - **`C3` 唯讀目錄實體佈局與真實路徑異常（`vfs_ro_dirent`）**：`d_off` 上界與游標簽名、ASCII 字典序、`st_nlink == 2 + 子目錄數`（含唯讀 EXT4）、`d_ino == stx_ino`；**目錄位元組帳本**（`I1` 終偏移 `== st_size`、`I2` 塊內 `+12` 步進、`I3` 尾塊 `12 × n + Σlen(name)` 閉合）可抵抗大小與連結數偽造；`getdents64` 已列出卻 `statx` 回傳 `-ENOENT` 即為查找路徑遭隱藏；輸出 `soterAppDirAnom` 供 `A11` 聯合判定。
 - **`C4` 跨掛載點重新命名邊界與暫時骨架目錄異常（`vfs_rename_boundary`）**：`renameat2 (276)` 同掛載恆返 `-EROFS`、隱藏子掛載返回 `-EXDEV`；並檢查 `tmpfs` 骨架目錄。
-- **`C5` 掛載拓撲、掛載間隙與疊加掛載異常（`vfs_mount_topology`）**：四條件廠商唯讀疊加白名單、`STATX_MNT_ID` 與 `STATX_MNT_ID_UNIQUE` 後置掛載倒置、`mountstats` 僅 `ENOENT` 告警；記錄系統 `app` / SOTER 路徑遮蔽掛載（`soterMountAnom`）。
+- **`C5` 掛載拓撲、掛載間隙與疊加掛載異常（`vfs_mount_topology`）**：四條件廠商唯讀疊加白名單、`STATX_MNT_ID` 與 `STATX_MNT_ID_UNIQUE` 後置掛載倒置、`mountstats` 僅 `ENOENT` 告警；記錄系統 `app` / SOTER 路徑遮蔽掛載（`soterMountAnom`）；`mnt_id` 間隔經廠商疊加與相鄰 `master:<N>` 傳播組豁免後僅作取證遙測（`holes` / `idaGapsSkipped` / `holeSample`），不單獨判疑。
 - **`C6` 全域異常掛載殘留與預載頁內容異常（`vfs_global_residue`）**：非標準 `debugfs`、`/proc` 與 `/sys` 下的 `tmpfs` 遮蔽、Zygote 映射設備分裂、`loop` 差集，以及至多 32 個零髒頁 Zygote 映射首 4KB 與磁碟 `pread64` 比對。
 - **`C7` 句柄掛載標識與檔案系統中繼資料一致性（`vfs_fdinfo_consistency`）**：`/proc/self/fdinfo/<fd>` 的 `mnt_id` / `ino` 與 `statfs("/proc/self/fd/<fd>")` 及 `statx` 三方比對。
 - **`C8` 唯讀目錄定位冪等性與游標序列異常（`vfs_dir_lseek`）**：連續 `lseek(SEEK_END)` 必須冪等、新開目錄 `lseek(12)` 不應為 `-EINVAL`、`d_off` 不應為線性 `1, 2, 3, 4`；即使呼叫方處於「偽裝視圖」作用域也會暴露。

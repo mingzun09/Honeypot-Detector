@@ -1,22 +1,22 @@
 {
-  "version": "2.4.8",
-  "versionCode": 248,
-  "tag": "v2.4.8",
+  "version": "2.4.9",
+  "versionCode": 249,
+  "tag": "v2.4.9",
   "releaseDate": "2026-12-25",
   "minSdk": 28,
   "abi": "arm64-v8a",
-  "apkName": "HoneypotDetector-v2.4.8-arm64-v8a.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.8/HoneypotDetector-v2.4.8-arm64-v8a.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.8",
-  "sha256": "9a8cfbf26c02b1dca08ec04913364f0f8b313a1ead9dd80d7ab611f46c818c9a",
+  "apkName": "HoneypotDetector-v2.4.9-arm64-v8a.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.4.9/HoneypotDetector-v2.4.9-arm64-v8a.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.4.9",
+  "sha256": "1c3587a19ac43d4bd4e22bb587053a5190f5369ceea6362ab6d0a42f8f991126",
   "changelog": {
     "zh": [
-      "修复 Issue #1 后续反馈（realme RMX5060 / Trustonic Kinibi）：[A11] S4 在比对 getDeviceId() 与 askCpuId/authCpuId 时新增跨厂商编码归一化（自动兼容 Trustonic Kinibi 返回的 33 字节 ASCII 十六进制串 + 尾部 \\0 以及通用可打印 ASCII 串，同时保留原始 hex 取证并新增 norm 字段），彻底消除 s4CpuIdMismatch 误报",
-      "继承 v2.4.7 全部修复：修复小米 HyperOS 4 (ISoterService v2) 旧槽位 code=11 空数组触发的 A11 S8 误报，并扩展 D2 三进程只读视野指纹与 A11 联合反隐藏覆盖至 /product/app 及 /product/app/SoterService/SoterService.apk"
+      "修复强制停止 App 后立即冷启动时 [C5] 偶发 `RO mount_id gaps detected (holes=1)` 误报（如 ColorOS Android 17 / 一加 Ace 6 PLQ110）：在 mountinfo 解析中新增 master:<N> / shared:<N> 传播组编号，计算挂载间隙时豁免已过白名单的厂商只读 overlay 与严格相邻传播组，并将 holes / idaGapsSkipped / holeSample 调整为纯取证遥测（不再单凭全局 mnt_id_ida 碎片跳号判疑，保留全部 12 项 Tier 1 挂载与 statx 硬不变量）",
+      "同步翻新全部多语言自述文件与架构文档为中性易读的检测项描述"
     ],
     "en": [
-      "Fixed Issue #1 follow-up (realme RMX5060 / Trustonic Kinibi): [A11] S4 now normalizes cross-vendor getDeviceId() encodings (handling Trustonic Kinibi's 33-byte ASCII hex string + trailing NUL as well as generic printable ASCII while preserving raw hex and adding a norm field), eliminating the s4CpuIdMismatch false positive",
-      "Includes all v2.4.7 updates: fixed Xiaomi HyperOS 4 (ISoterService v2) A11 S8 false positive on empty legacy code=11 responses and extended D2 tri-process roScope & A11 joint anti-hiding to /product/app and /product/app/SoterService/SoterService.apk"
+      "Fixed intermittent [C5] `RO mount_id gaps detected (holes=1)` false positive on immediate cold start after force-stop (e.g. ColorOS Android 17 / OnePlus Ace 6 PLQ110): parsed master:<N> / shared:<N> propagation group IDs in mountinfo, exempted whitelisted vendor read-only overlays and strictly consecutive propagation groups, and converted standalone mnt_id_ida fragmentation gaps (holes / idaGapsSkipped / holeSample) to pure forensic telemetry while keeping all 12 deterministic Tier-1 mount & statx invariants",
+      "Refreshed all multilingual READMEs and architecture docs with neutral, reader-friendly probe descriptions"
     ]
   }
 }

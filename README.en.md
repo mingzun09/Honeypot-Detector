@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🍯 Honeypot Detector (`v2.4.8`)
+# 🍯 Honeypot Detector (`v2.4.9`)
 
 **Deterministic Honeypot Probe & System Integrity Research Framework for Non-Root Android 13–18 Sandboxes**
 
@@ -37,7 +37,7 @@
 
 ## 1. Architecture & Zero-Pollution 6-Phase Pipeline
 
-Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.4.8` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process.
+Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.4.9` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process.
 
 ```mermaid
 flowchart TD
@@ -110,7 +110,7 @@ flowchart TD
 | **C2** | Isolated Fork Read-Only Mapping & Write-Check Audit (`vfs_ro_mmap_w_ok`) | P3 | In a disposable child, checks that read-only files report the right write-permission error and consistent device/inode after mapping, catching redirection to writable storage. |
 | **C3** | Read-Only Directory Layout & Real Path Audit (`vfs_ro_dirent`) | P1 | Validates offsets, lexical order, link counts and a "directory byte ledger" of read-only directories to catch filtered entries — even when size and link counts are forged. |
 | **C4** | Cross-Mount Rename Boundary & tmpfs Skeleton Audit (`vfs_rename_boundary`) | P3 | Uses error code differences from cross-mount renames to reveal hidden sub-mounts and temporary skeleton directories. |
-| **C5** | Mount Topology, Mount-ID Gaps & Overlay Audit (`vfs_mount_topology`) | P1 | Audits mount table view consistency, orphaned parent mounts, mount-ID gaps, late mounts and non-vendor overlays (with a vendor read-only overlay whitelist). |
+| **C5** | Mount Topology, Mount-ID Gaps & Overlay Audit (`vfs_mount_topology`) | P1 | Audits mount table view consistency, orphaned parent mounts, late mounts and non-vendor overlays (with a vendor read-only overlay whitelist), while recording propagation-group-filtered mount-ID gap telemetry (immune to kernel ID-pool fragmentation after force-stop). |
 | **C6** | Global Mount Residue & Preloaded Page Content Audit (`vfs_global_residue`) | P0 | Checks for non-standard debug file systems, masked system directories, and whether zygote-preloaded pages match disk content. |
 | **C7** | FD Mount-ID/Inode & Filesystem Metadata Consistency (`vfs_fdinfo_consistency`) | P1 | Three-way comparison of file descriptor info, file metadata and file system identity to catch path-level interception. |
 | **C8** | Read-Only Directory Seek Idempotency & Cursor Audit (`vfs_dir_lseek`) | P1 | Seeking to the end of a native read-only directory is repeatable and cursors are physical offsets; virtual directory views expose incrementing cursor sequences. |

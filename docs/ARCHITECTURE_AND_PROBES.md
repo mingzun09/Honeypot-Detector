@@ -17,7 +17,7 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用的等效观测）；
 4. 并发 `Signature.initSign()` 的硬件槽位压测若先于常规密钥证明运行，会触发安全芯片 LRU 驱逐，干扰正常密钥操作。
 
-因此 `v2.4.8` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序：Phase 0–1 先冻结现场，再由 `HoneypotViewModel` 并发扇出独立的 Binder / 隔离进程引擎，兼顾零自污染与 50%–70% 提速。
+因此 `v2.4.9` 在 [hb_engine.c](../native-core/src/hb_engine.c)、[hb_snapshot.c](../native-core/src/hb_snapshot.c) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序：Phase 0–1 先冻结现场，再由 `HoneypotViewModel` 并发扇出独立的 Binder / 隔离进程引擎，兼顾零自污染与 50%–70% 提速。
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费的检测项 |
 | :--- | :--- | :--- | :--- |
@@ -146,7 +146,7 @@
 - **`C5` 挂载拓扑、挂载间隙与叠加挂载异常（`vfs_mount_topology`）**
   - 合法厂商只读叠加挂载需同时满足四个结构条件：`ro`、无 `upperdir/workdir`、全部 `lowerdir` 锚定只读系统 / 厂商前缀（或 HyperOS 安全相对路径）、不含 `/data/` / `/cache/` / `/debug_ramdisk`。
   - 分别查询 `statx(STATX_MNT_ID)`（32 位，对照 `mountinfo`）与 Linux 6.8+ 的 `statx(STATX_MNT_ID_UNIQUE)`（64 位单调 ID），以 `/data` 为时间基线识别核心只读分区的后置挂载；`mountstats` 仅在返回 `ENOENT` 时告警（Release 包的 `EACCES` 为正常）。
-  - 记录系统 `app` 目录或 SOTER 路径上的非厂商叠加 / `tmpfs` / `/data` 绑定挂载（`soterMountAnom`）。
+  - 记录系统 `app` 目录或 SOTER 路径上的非厂商叠加 / `tmpfs` / `/data` 绑定挂载（`soterMountAnom`）；`mnt_id` 间隔在解析 `master:<N>` 传播组并豁免厂商合法只读叠加及严格相邻传播组后仅作原始取证遥测（`holes` / `idaGapsSkipped` / `holeSample`），不单独判疑，以免疫强停冷启时的全局 `mnt_id_ida` 号池碎片。
 - **`C6` 全局异常挂载残留与预加载页内容异常（`vfs_global_residue`）**：审计非 `/sys/kernel/debug` 的 `debugfs`、`/proc` 与 `/sys` 下的 `tmpfs` 遮蔽（排除 `/sys/fs/cgroup`）、Zygote 继承映射的设备分裂（64 位 `major()` / `minor()`）、带阴性哨兵的 `/sys/fs/ext4/loop*` 差集与根挂载传播组；并抽取至多 32 个已驻留、零脏页的只读 Zygote 映射，经安全管道读取内存首 4KB 与重新打开磁盘的 `pread64(0, 4096)` 逐字节比对。
 - **`C7` 句柄挂载标识与文件系统元数据一致性（`vfs_fdinfo_consistency`）**：复用 Phase 1 的 `O_PATH` 句柄，读取独立实现路径 `/proc/self/fdinfo/<fd>` 的 `mnt_id` / `ino`，并经 `statfs("/proc/self/fd/<fd>")` 绕过路径名拦截获取 `f_type` / `f_fsid`，与 `statx` 及父目录基线三方比对（覆盖 EROFS 与 EXT4）。
 - **`C8` 只读目录定位幂等性与游标序列异常（`vfs_dir_lseek`）**：对 20+ 个高频只读系统目录核验三项不变量——① 连续 3 次 `lseek(fd, 0, SEEK_END)` 应幂等（虚拟目录视图会返回递增的 `1, 2, 3`）；② 新打开的目录 `lseek(fd, 12, SEEK_SET)` 不应返回 `-EINVAL`；③ EROFS / EXT4 目录 `getdents64` 前 4 项 `d_off` 不应呈现反物理的线性 `1, 2, 3, 4`。这些特征即使调用方被分配到「伪装视图」作用域仍会暴露。

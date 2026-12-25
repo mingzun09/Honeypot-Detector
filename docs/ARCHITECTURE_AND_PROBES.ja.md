@@ -17,7 +17,7 @@
 3. 自 UID への `setpriority(PRIO_USER, my_uid, +10)` は優先度を恒久的に下げます（代わりに `-20` を渡すと `find_user()` 通過後に `-EACCES` となり、副作用ゼロで同等の観測ができます）；
 4. 並列 `Signature.initSign()` のスロット負荷試験を通常の鍵証明より先に実行すると、セキュアエレメントの LRU 追い出しが発生します。
 
-そのため `v2.4.8` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し、Phase 0–1 で現場を凍結した後に独立エンジンを並列実行します（自己汚染ゼロで 50%–70% 高速化）：
+そのため `v2.4.9` では [hb_engine.c](../native-core/src/hb_engine.c)・[hb_snapshot.c](../native-core/src/hb_snapshot.c)・[HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し、Phase 0–1 で現場を凍結した後に独立エンジンを並列実行します（自己汚染ゼロで 50%–70% 高速化）：
 
 | フェーズ | モード | 実行内容と隔離機構 | 対象の検査 |
 | :--- | :--- | :--- | :--- |
@@ -80,7 +80,7 @@
 - **`C2` 隔離子プロセスの RO マッピング・書込権限異常（`vfs_ro_mmap_w_ok`）**：`faccessat(W_OK)` は `-EROFS` 必須（リダイレクト時は `-EACCES`）。マッピング後の `(dev, ino, path)`・`mincore`・`fstatfs`・`security.selinux` を照合します。
 - **`C3` RO ディレクトリの物理レイアウト・実パス異常（`vfs_ro_dirent`）**：`d_off` 上限とカーソル署名、ASCII 辞書順、`st_nlink == 2 + サブディレクトリ数`（RO EXT4 含む）、`d_ino == stx_ino` を検証。**ディレクトリバイト台帳**（`I1` 終端オフセット `== st_size`、`I2` ブロック内 `+12` ステップ、`I3` 末尾ブロック `12 × n + Σlen(name)` 閉合）はサイズ・リンク数の偽装にも耐えます。`getdents64` に現れたのに `statx` が `-ENOENT` ならルックアップ経路の隠蔽です。`soterAppDirAnom` を `A11` に提供します。
 - **`C4` クロスマウント名前変更境界・一時スケルトンディレクトリ異常（`vfs_rename_boundary`）**：`renameat2 (276)` は同一マウントで常に `-EROFS`、隠しサブマウントでは `-EXDEV`。`tmpfs` スケルトンも確認します。
-- **`C5` マウントトポロジ・マウント ID 欠番・オーバーレイ異常（`vfs_mount_topology`）**：4 条件のベンダー RO オーバーレイホワイトリスト、`STATX_MNT_ID` / `STATX_MNT_ID_UNIQUE` による後発マウント検出、`mountstats` は `ENOENT` のみ警告。システム `app` / SOTER パスの遮蔽マウントを記録します（`soterMountAnom`）。
+- **`C5` マウントトポロジ・マウント ID 欠番・オーバーレイ異常（`vfs_mount_topology`）**：4 条件のベンダー RO オーバーレイホワイトリスト、`STATX_MNT_ID` / `STATX_MNT_ID_UNIQUE` による後発マウント検出、`mountstats` は `ENOENT` のみ警告。システム `app` / SOTER パスの遮蔽マウントを記録し（`soterMountAnom`）、`mnt_id` 欠番はベンダーオーバーレイと連続する `master:<N>` 伝播グループを除外した上で純粋なテレメトリ（`holes` / `idaGapsSkipped` / `holeSample`）として保持し、単独では警告しません。
 - **`C6` グローバル異常マウント残骸・プリロードページ内容異常（`vfs_global_residue`）**：非標準 `debugfs`、`/proc` と `/sys` の `tmpfs` 遮蔽、Zygote マップのデバイス分裂、`loop` 差集合、最大 32 個のゼロダーティ Zygote マップ先頭 4KB とディスク `pread64` の比較。
 - **`C7` FD マウント ID とファイルシステムメタデータ整合性（`vfs_fdinfo_consistency`）**：`/proc/self/fdinfo/<fd>` の `mnt_id` / `ino` と `statfs("/proc/self/fd/<fd>")`・`statx` を三方照合します。
 - **`C8` RO ディレクトリ位置決めの冪等性・カーソル列異常（`vfs_dir_lseek`）**：連続 `lseek(SEEK_END)` は冪等、新規オープンの `lseek(12)` は `-EINVAL` にならず、`d_off` は線形 `1, 2, 3, 4` にならないはずです。呼出元が「偽装ビュー」スコープでも露呈します。

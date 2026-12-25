@@ -141,6 +141,8 @@ typedef struct {
     int is_ro;
     int has_master;       /* optional fields contain "master:" */
     int has_shared;       /* optional fields contain "shared:" */
+    int master_id;        /* parsed master:<N> peer group ID (0 if absent) */
+    int shared_id;        /* parsed shared:<N> peer group ID (0 if absent) */
     int is_oem_legit_ovl; /* structural OEM read-only overlay whitelist */
     char root[160];
     char mp[224];
