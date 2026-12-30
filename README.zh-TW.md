@@ -13,10 +13,10 @@
 [![Native](https://img.shields.io/badge/Core-Zero--STL%20C%2B%2B20%20%C2%B7%20Kotlin-00599C?style=flat-square)](#一多語言核心架構與零污染流水線)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%C2%B7%20armeabi--v7a%20%C2%B7%20x86__64-0091BD?style=flat-square)](https://developer.android.com/ndk/guides/abis)
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
-[![Probes](https://img.shields.io/badge/Probes-53%20Deterministic%20Checks-126B56?style=flat-square)](#二4-大技術域與-53-項探針全景矩陣)
+[![Probes](https://img.shields.io/badge/Probes-54%20Deterministic%20Checks-126B56?style=flat-square)](#二4-大技術域與-54-項探針全景矩陣)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 
-[下載最新版 APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [架構與流水線](#一多語言核心架構與零污染流水線) · [53 項探針矩陣](#二4-大技術域與-53-項探針全景矩陣) · [用戶端與報告](#三用戶端體驗與結構化分析報告) · [多廠商校準](#四跨版本與多廠商oem實機校準摘要) · [建置與測試](#五建置測試與驗證指南windows-powershell) · [架構詳解](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)
+[下載最新版 APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [架構與流水線](#一多語言核心架構與零污染流水線) · [54 項探針矩陣](#二4-大技術域與-54-項探針全景矩陣) · [用戶端與報告](#三用戶端體驗與結構化分析報告) · [多廠商校準](#四跨版本與多廠商oem實機校準摘要) · [建置與測試](#五建置測試與驗證指南windows-powershell) · [架構詳解](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)
 
 </div>
 
@@ -29,13 +29,13 @@
 
 ## 核心特性一覽
 
-| 維度 | `v2.6.1` 設計指標 |
+| 維度 | `v2.6.3` 設計指標 |
 | :--- | :--- |
-| **執行邊界** | 一般無特權應用沙盒（無特殊權限、`Seccomp=2`），53 項檢測 100% 離線執行；網路權限僅用於設定頁手動檢查更新（強制 HTTPS、限定 GitHub 網域、64KB 回應上限）。 |
+| **執行邊界** | 一般無特權應用沙盒（無特殊權限、`Seccomp=2`），54 項檢測 100% 離線執行；網路權限僅用於設定頁手動檢查更新（強制 HTTPS、限定 GitHub 網域、64KB 回應上限）。 |
 | **原生底座** | 零 STL C++20（`-DANDROID_STL=none -fno-exceptions -fno-rtti -fno-use-cxa-atexit`）+ RAII 原語 + ARM64 / ARM32 / x86_64 最小系統呼叫抽象層，64 位元支援 16KB 頁對齊，零 `libc++` / `__cxa_atexit` 自污染。 |
-| **確定性不變量** | 全部 53 項檢測基於 AOSP 與 Linux 內核原始碼級行為不變量與自校準通道，標題皆採用中性異常表述，每項輸出完整結論摘要、核心證據串與全量 `rawEvidence` 原始欄位。 |
+| **確定性不變量** | 全部 54 項檢測基於 AOSP 與 Linux 內核原始碼級行為不變量與自校準通道，標題皆採用中性異常表述，每項輸出完整結論摘要、核心證據串與全量 `rawEvidence` 原始欄位。 |
 | **金鑰與生物認證** | 內建 Google 官方硬體證明根證書（2016–2026，含後量子根）與 **1,828** 筆官方離線吊銷快照；整合官方 SOTER SDK（BSD-3-Clause）；支援 6 態啟動狀態判別與離線純 RKP 安全降級。 |
-| **用戶端與驗證** | Material 3 Expressive（預設摺疊卡片、中英雙語、三檔深淺色、動態取色、一鍵匯出 `.md` / JSON）；通過 34 項 JVM 單測、95 項原生雙架構（`x86_64` / `arm64-v8a`）單測與 Release Lint 0 錯誤校驗。 |
+| **用戶端與驗證** | Material 3 Expressive（預設摺疊卡片、中英雙語、三檔深淺色、動態取色、一鍵匯出 `.md` / JSON）；通過 39 項 JVM 單測、95 項原生雙架構（`x86_64` / `arm64-v8a`）單測與 Release Lint 0 錯誤校驗。 |
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 1.2 6 階段零自污染流水線
 
-多項檢測若隨意混跑會互相干擾（例如提前 `fork()` 會改變記憶體頁狀態、提前載入函式庫會改變連結器狀態、並發佔用硬體金鑰槽位會互相驅逐）。因此 `v2.6.1` 依副作用大小將全部檢測排成 6 個階段：前兩階段先「凍結現場」唯讀採樣，後續階段再逐步執行有副作用的檢測，並把會改變行程狀態的操作放進一次性子行程或獨立行程中完成。
+多項檢測若隨意混跑會互相干擾（例如提前 `fork()` 會改變記憶體頁狀態、提前載入函式庫會改變連結器狀態、並發佔用硬體金鑰槽位會互相驅逐）。因此 `v2.6.3` 依副作用大小將全部檢測排成 6 個階段：前兩階段先「凍結現場」唯讀採樣，後續階段再逐步執行有副作用的檢測，並把會改變行程狀態的操作放進一次性子行程或獨立行程中完成。
 
 ```mermaid
 flowchart TD
@@ -67,15 +67,15 @@ flowchart TD
 
 ---
 
-## 二、4 大技術域與 53 項探針全景矩陣
+## 二、4 大技術域與 54 項探針全景矩陣
 
 > [!TIP]
-> 各項檢測的完整原理、AOSP / Linux 內核原始碼依據與降級邊界請參閱 [docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。點擊下方任一技術域即可展開與 App 卡片一致的 53 項檢測清單。
+> 各項檢測的完整原理、AOSP / Linux 內核原始碼依據與降級邊界請參閱 [docs/ARCHITECTURE_AND_PROBES.zh-TW.md](docs/ARCHITECTURE_AND_PROBES.zh-TW.md)。點擊下方任一技術域即可展開與 App 卡片一致的 54 項檢測清單。
 
 | 技術域 | 數量 | 核心覆蓋範圍 | 執行階段 |
 | :--- | :---: | :--- | :---: |
 | **域 A · 硬體證明與金鑰鏈** | **14** | 證書鏈與官方硬體根、DER / CBOR 解析、RKP 與 1,828 筆離線 CRL、KeyMint / StrongBox 協議邊界、原生 Keystore2 Binder、SOTER 生物認證硬體金鑰 | P2 · P3 · P4 · P5 |
-| **域 B · 執行時、行程空間與系統服務** | **22** | 核心 ELF 髒頁 / RELRO / BTI / 程式碼段與 2,048 庫 GOT 審計、Bionic `atexit`、CFI 影子頁、雙層 `rt_sigaction`、SELinux 策略審計、跨服務可見性與安裝會話校驗 | P0 · P2 · P3 · P4 · P5 |
+| **域 B · 執行時、行程空間與系統服務** | **23** | 核心 ELF 髒頁 / RELRO / BTI / 程式碼段與 2,048 庫 GOT 審計、Bionic `atexit`、CFI 影子頁、雙層 `rt_sigaction`、SELinux 策略審計、跨服務可見性、安裝會話與套件可見性時序／儲存聯合審計 | P0 · P2 · P3 · P4 · P5 |
 | **域 C · 掛載拓撲與檔案系統** | **9** | 唯讀分區中繼資料與目錄實體佈局、8 KiB 串流唯讀映射校驗、跨掛載重新命名邊界、掛載拓撲與傳播組過濾、句柄與 `inotify` 底層一致性 | P0 · P1 · P3 |
 | **域 D · 內核底座與安全策略** | **8** | 隔離孵化器安全狀態頁、三行程掛載與目錄視野差分、屬性共享記憶體域、行程入口與 vDSO / CPU 標識、系統呼叫 ABI 哨兵頁與策略時間戳斷層 | P0 · P3 · P4 · P5 |
 
@@ -102,7 +102,7 @@ flowchart TD
 </details>
 
 <details>
-<summary><strong>域 B：執行時、行程空間與系統服務（22 項）</strong></summary>
+<summary><strong>域 B：執行時、行程空間與系統服務（23 項）</strong></summary>
 
 | 編號 | 檢測項（展示標識） | 階段 | 檢測原理 |
 | :--- | :--- | :---: | :--- |
@@ -128,6 +128,7 @@ flowchart TD
 | **B14** | 使用者優先權查詢跨閾值響應階躍異常（`prio_threshold_step`） | P4 | 對不存在的 UID 在 10000 邊界兩側做對稱計時採樣，識別選擇性規則帶來的響應階躍（啟發式，含 1.5 秒逾時保護）。 |
 | **B15** | 行程早期讀寫記帳與通道自檢（`early_io_accounting`） | P5 | 比對名稱等長的一般行程與隔離行程在啟動最早時刻的內核讀寫計數，識別額外的二進位短寫通訊握手（啟發式，已過濾廠商日誌干擾）。 |
 | **B16** | 安裝會話套件存在性與側載紀錄閉環審計（`pkg_installer_oracle`） | P5 | 零權限結合增量安裝會話校驗短路差異（三點正負自校準 + 命中近鄰複核，零彈窗）、合規深鏈與打包結構多訊號審計（穿透改包名／重打包）及廠商唯讀側載紀錄，核驗高風險特權／注入管理套件並聯動 A11 反隱藏。 |
+| **B17** | 應用可見性時序與儲存中繼資料聯合審計（`pkg_visibility_correlator`） | P5 | 繞過用戶端快取直調無快取套件查詢 Binder（定向高危包交錯 ABBA 漏斗 + 活體第三方 UID 單峰右尾離群檢驗），並聯合 `/data/app` 檔案系統中繼資料物理下界與自校準外部儲存目錄殘留交叉核驗（同包雙通道命中升級 Tier 1）。 |
 
 </details>
 
@@ -169,8 +170,8 @@ flowchart TD
 ## 三、用戶端體驗與結構化分析報告
 
 - **精簡卡片，完整取證**：主頁卡片預設摺疊保持清爽；點開任一檢測項即可看到完整結論摘要、核心證據串與全部原始欄位，無任何截斷。異常卡片同樣預設摺疊。
-- **雙語與深淺色**：介面與 53 項檢測標題／摘要自動跟隨系統中英文（Android 13+ 支援單應用語言設定）；支援「跟隨系統／淺色／深色」三檔與 Material You 動態取色。
-- **結構化 `.md` 報告**：一鍵匯出 Markdown 分析檔，包含執行環境總覽、分域彙總、硬體金鑰認證遙測、生物認證硬體金鑰健康遙測、置頂異常詳情、53 項總覽矩陣與依技術域摺疊的原始取證附錄；亦可一鍵複製原始 JSON。
+- **雙語與深淺色**：介面與 54 項檢測標題／摘要自動跟隨系統中英文（Android 13+ 支援單應用語言設定）；支援「跟隨系統／淺色／深色」三檔與 Material You 動態取色。
+- **結構化 `.md` 報告**：一鍵匯出 Markdown 分析檔，包含執行環境總覽、分域彙總、硬體金鑰認證遙測、生物認證硬體金鑰健康遙測、置頂異常詳情、54 項總覽矩陣與依技術域摺疊的原始取證附錄；亦可一鍵複製原始 JSON。
 - **手動檢查更新**：設定頁可手動讀取倉庫 [update.json](update.json) 檢查新版本，並一鍵複製完整 SHA-256 校驗值。
 
 ---
@@ -189,7 +190,7 @@ flowchart TD
 ## 五、建置、測試與驗證指南（Windows PowerShell）
 
 ```powershell
-# 執行全部 Kotlin JVM 單元測試（34 項）
+# 執行全部 Kotlin JVM 單元測試（39 項）
 .\gradlew.bat :app:testDebugUnitTest
 
 # 執行完整 Release Lint 靜態檢查（0 錯誤門禁）

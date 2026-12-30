@@ -72,7 +72,7 @@ object PackageInstallerSideChannelProbe {
     private val INVALID_PAYLOAD = "not an apk".toByteArray(Charsets.US_ASCII)
 
     /** Tier-1 strict root / hook / app-hiding / patcher managers (0% benign use on stock devices). */
-    private val TIER1_HIGH_RISK_PKGS: List<String> = listOf(
+    internal val TIER1_HIGH_RISK_PKGS: List<String> = listOf(
         // Root managers
         "me.weishu.kernelsu",
         "com.rifsxd.ksunext",
@@ -164,9 +164,9 @@ object PackageInstallerSideChannelProbe {
     }
 
     internal fun isRepack1980Epoch(entryTimeMs: Long, referenceTimeMs: Long): Boolean {
-        // Python ZipInfo default 1980-01-01 00:00 (with +/-24h timezone tolerance) vs modern Gradle 1981+
+        // Python ZipInfo default 1980-01-01 00:00 vs modern Gradle 1981-01-01 01:01 (both with +/-24h TZ tolerance)
         val is1980 = entryTimeMs in 315446400000L..315662400000L
-        val refModern = referenceTimeMs >= 347155200000L
+        val refModern = referenceTimeMs >= 347068800000L
         return is1980 && refModern
     }
 

@@ -174,13 +174,18 @@ class HoneypotViewModel @JvmOverloads constructor(
             if (plan.shouldRunB16) PackageInstallerSideChannelProbe.run(appCtx) else null
         }
 
+        // Run B17 strictly AFTER HMA (B8) and B16 finish so system_server PMS Binder has zero self-contention!
+        val hmaFindings = hmaDeferred.await()
+        val b16Res = b16Deferred.await()
+        val b17Deferred = async(Dispatchers.IO) {
+            if (plan.shouldRunB17) listOf(PackageVisibilityAuditProbe.run(appCtx, gateway)) else emptyList()
+        }
+
         val (attTel, attFindings) = attDeferred.await()
         val rawSoterFindings = soterDeferred.await()
         val artFindings = artDeferred.await()
-        val hmaFindings = hmaDeferred.await()
-        val b16Res = b16Deferred.await()
         val batch2Findings = b2Deferred.await() + d1d2Deferred.await() + b15Deferred.await() +
-            listOfNotNull(b16Res?.finding)
+            listOfNotNull(b16Res?.finding) + b17Deferred.await()
 
         val soterSignals = ProbePipelinePlanner.extractSoterSignals(
             natObj = natObj,

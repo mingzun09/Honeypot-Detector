@@ -1,24 +1,24 @@
 {
-  "version": "2.6.1",
-  "versionCode": 261,
-  "tag": "v2.6.1",
-  "releaseDate": "2026-12-29",
+  "version": "2.6.3",
+  "versionCode": 263,
+  "tag": "v2.6.3",
+  "releaseDate": "2026-12-30",
   "minSdk": 28,
   "abi": "arm64-v8a,armeabi-v7a,x86_64",
-  "apkName": "HoneypotDetector-v2.6.1-multiabi.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.1/HoneypotDetector-v2.6.1-multiabi.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.1",
-  "sha256": "e519d50e3e85b6f6c584842670c4ceba6c58c4da2c7736d7c78e64d29eb89a5e",
+  "apkName": "HoneypotDetector-v2.6.3-multiabi.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.3/HoneypotDetector-v2.6.3-multiabi.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.3",
+  "sha256": "4375f53f2718f3812097b25e8cd77bff45c910d9b17fed360c820d605eaea063",
   "changelog": {
     "zh": [
-      "新增 6 项非侧信道确定性内核/VFS/属性/包结构审计升级：[C6] 增加只读系统分区孤立 VMA 设备号审计（识别懒卸载后脱离 mountinfo 的映射）；[B5] 增加匿名包装句柄（fstatfs==ANON_INODE_FS_MAGIC 且 readlink 伪装为真实路径、字符设备 st_rdev==0）及内核驱动匿名 FD 检测",
-      "增强属性与软重启交叉验证：[D3] 增加 user 构建下 ro.force.debuggable=1、/dev/__properties__/* 映射 (deleted)/inode 替换及经冷启 RTC 校准的 properties_serial 相对 property_info ctime 滞后校验；[D6] 联合 crashrecovery.rescue_boot_count=0 与启动代际确证软重启；[D1A] 在 Seccomp 放行 __NR_reboot 时追加异步信号安全子进程探测驱动 FD 注入",
-      "增强隔离孵化器与包结构闭环：[D1] 在 AppZygote 中新增次级 selinuxfs 控参校验、sidtab 统计与 NETLINK_SELINUX 绑定遥测；[B16] 新增合规 <queries> 深链协议与原生打包结构审计通道（穿透改包名/分支/重打包管理包，需多项独立结构特征并存以保持零误报），通过 34 项 JVM 单测、95 项 ARM64 原生单测与 Release Lint 0 错误门禁"
+      "新增 Phase-5 探针 [B17] 应用可见性时序与存储元数据联合审计（总探针数升至 54 项，致谢社区 Issue #3 @QiuVQ67）：采用 AOSP 无客户端缓存公开 API（getPackageUid / getNameForUid）绕过 PropertyInvalidatedCache，结合 1A 定向高危包交错 ABBA 漏斗（MAD 自校准 + 2x40 对 75%+ 胜率复核）与 1B 活体第三方 UID 单峰右尾离群检验（免疫 Android 11+ 原生 AppsFilter 固有开销，总耗时 ~260ms）",
+      "[B17] 同步集成 /data/app 文件系统元数据下界校验（兼容 Android 9-10 与 11-18 目录布局，无 QUERY_ALL_PACKAGES 零误报）与外部存储 Android/{data,obb} 双阴性 ENOENT 自校准探测（单通道降级 Tier-2 防卸载残留误报，与 1A 命中同包时联合升级 Tier-1），并按序排布在 B8/B16 之后消除 PMS 自竞争",
+      "修复 [B16] 通道 3 重打包 ZIP 1980/1981 时间戳判定在 UTC+8 等时区的边界偏移；通过全部 39 项 JVM 单元测试、95 项 ARM64 原生单测与 Release Lint 0 错误校验"
     ],
     "en": [
-      "Added 6 non-side-channel deterministic native/VFS/property/package upgrades: [C6] detects read-only system VMAs whose backing device is absent from mountinfo after lazy unmount; [B5] detects wrapped anon-inode FDs spoofing real paths (ANON_INODE_FS_MAGIC, S_ISCHR with st_rdev==0) and kernel driver anon-inode FDs",
-      "Hardened property, soft-reboot & syscall audits: [D3] flags ro.force.debuggable=1 on user builds, unlinked/replaced /dev/__properties__/* mappings, and RTC-calibrated properties_serial ctime lag relative to property_info; [D6] corroborates crashrecovery.rescue_boot_count=0 with boot generation counters; [D1A] runs an async-signal-safe child check for kernel FD injection whenever Seccomp permits __NR_reboot",
-      "Expanded AppZygote & package structural checks: [D1] adds controlled secondary selinuxfs endpoint probes plus sidtab and NETLINK_SELINUX telemetry; [B16] adds a compliant <queries> deep-link and APK structural audit channel (multi-signal Tier-1 gate for zero FP across renamed/repacked packages), passing 34 JVM unit tests, 95 native ARM64 tests, and 0 Release Lint errors"
+      "Added Phase-5 probe [B17] Package Visibility Timing & Storage Metadata Audit (54 total probes; community Issue #3 contribution by @QiuVQ67): uses uncached public PackageManager APIs (getPackageUid / getNameForUid) to bypass PropertyInvalidatedCache, combining 1A targeted high-risk ABBA funnel (MAD self-calibration + 2x40-pair >=75% win-rate confirmation) with 1B unimodal live third-party UID right-tail outlier detection (immune to stock Android 11+ AppsFilter overhead; ~260ms total)",
+      "[B17] integrates zero-permission /data/app VFS metadata lower-bound invariants (supporting Android 9-10 and 11-18 layouts with 0% FP without QUERY_ALL_PACKAGES) and self-calibrated external storage Android/{data,obb} ENOENT checks (standalone Tier-2 for uninstall-residue safety; joint escalation to Tier-1 when corroborated with 1A on the same package), scheduled strictly after B8/B16 to prevent PMS contention",
+      "Fixed timezone boundary handling in [B16] Channel 3 1980/1981 repack ZIP epoch detection across UTC+8 and global offsets; passes 39 JVM unit tests, 95 native ARM64 tests, and 0 Release Lint errors"
     ]
   }
 }

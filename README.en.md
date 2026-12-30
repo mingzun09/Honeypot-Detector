@@ -13,10 +13,10 @@
 [![Native](https://img.shields.io/badge/Core-Zero--STL%20C%2B%2B20%20%C2%B7%20Kotlin-00599C?style=flat-square)](#1-multi-language-core-architecture--6-phase-pipeline)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%C2%B7%20armeabi--v7a%20%C2%B7%20x86__64-0091BD?style=flat-square)](https://developer.android.com/ndk/guides/abis)
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
-[![Probes](https://img.shields.io/badge/Probes-53%20Deterministic%20Checks-126B56?style=flat-square)](#2-four-technical-domains--53-probe-matrix)
+[![Probes](https://img.shields.io/badge/Probes-54%20Deterministic%20Checks-126B56?style=flat-square)](#2-four-technical-domains--54-probe-matrix)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 
-[Latest APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [Architecture](#1-multi-language-core-architecture--6-phase-pipeline) · [53-Probe Matrix](#2-four-technical-domains--53-probe-matrix) · [Client & Reports](#3-client-experience--structured-markdown-reports) · [OEM Calibration](#4-multi-oem-real-device-calibration-summary) · [Build & Tests](#5-build-test--verification-guide-windows-powershell) · [Deep-Dive Docs](docs/ARCHITECTURE_AND_PROBES.en.md)
+[Latest APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [Architecture](#1-multi-language-core-architecture--6-phase-pipeline) · [54-Probe Matrix](#2-four-technical-domains--54-probe-matrix) · [Client & Reports](#3-client-experience--structured-markdown-reports) · [OEM Calibration](#4-multi-oem-real-device-calibration-summary) · [Build & Tests](#5-build-test--verification-guide-windows-powershell) · [Deep-Dive Docs](docs/ARCHITECTURE_AND_PROBES.en.md)
 
 </div>
 
@@ -29,13 +29,13 @@
 
 ## Key Highlights at a Glance
 
-| Dimension | `v2.6.1` Design Baseline |
+| Dimension | `v2.6.3` Design Baseline |
 | :--- | :--- |
-| **Sandbox Boundary** | Standard unprivileged app sandbox (no special permissions, `Seccomp=2`), all 53 checks run 100% offline; network permission is used solely for manual *Check Updates* in Settings (HTTPS only, GitHub hosts only, 64KB cap). |
+| **Sandbox Boundary** | Standard unprivileged app sandbox (no special permissions, `Seccomp=2`), all 54 checks run 100% offline; network permission is used solely for manual *Check Updates* in Settings (HTTPS only, GitHub hosts only, 64KB cap). |
 | **Native Core** | Zero-STL C++20 (`-DANDROID_STL=none -fno-exceptions -fno-rtti -fno-use-cxa-atexit`) + RAII primitives + minimal ARM64 / ARM32 / x86_64 syscall abstraction; 16KB ELF page-aligned on 64-bit with zero `libc++` / `__cxa_atexit` self-pollution. |
-| **Deterministic Invariants** | All 53 checks are anchored to AOSP and Linux kernel source-verified invariants and self-calibrated channels, with neutral anomaly titles, full summaries, core evidence strings, and complete `rawEvidence` telemetry. |
+| **Deterministic Invariants** | All 54 checks are anchored to AOSP and Linux kernel source-verified invariants and self-calibrated channels, with neutral anomaly titles, full summaries, core evidence strings, and complete `rawEvidence` telemetry. |
 | **Key & Biometric Verification** | Bundles Google official hardware attestation roots (2016–2026, including the post-quantum root) and **1,828** official offline revocation entries; integrates the official SOTER SDK (BSD-3-Clause); classifies 6 boot states and gracefully handles offline RKP. |
-| **Client & Verification** | Material 3 Expressive (collapsed cards, EN/ZH UI, 3 theme modes, dynamic color, one-tap `.md` / JSON export); verified with 34 JVM unit tests, 95 native unit tests across `x86_64` & `arm64-v8a`, and 0 Release Lint errors. |
+| **Client & Verification** | Material 3 Expressive (collapsed cards, EN/ZH UI, 3 theme modes, dynamic color, one-tap `.md` / JSON export); verified with 39 JVM unit tests, 95 native unit tests across `x86_64` & `arm64-v8a`, and 0 Release Lint errors. |
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 1.2 Zero-Pollution 6-Phase Pipeline
 
-Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.6.1` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process.
+Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.6.3` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process.
 
 ```mermaid
 flowchart TD
@@ -67,15 +67,15 @@ flowchart TD
 
 ---
 
-## 2. Four Technical Domains & 53-Probe Matrix
+## 2. Four Technical Domains & 54-Probe Matrix
 
 > [!TIP]
-> Full principles, AOSP / Linux kernel source references, and fallback boundaries: [docs/ARCHITECTURE_AND_PROBES.en.md](docs/ARCHITECTURE_AND_PROBES.en.md). Expand any domain below to inspect the exact 53 checks shown in the app.
+> Full principles, AOSP / Linux kernel source references, and fallback boundaries: [docs/ARCHITECTURE_AND_PROBES.en.md](docs/ARCHITECTURE_AND_PROBES.en.md). Expand any domain below to inspect the exact 54 checks shown in the app.
 
 | Domain | Count | Coverage | Phases |
 | :--- | :---: | :--- | :---: |
 | **Domain A · Hardware Attestation & Key Chain** | **14** | Hardware cert chains & Google roots, DER / CBOR parsing, RKP & 1,828 offline CRL entries, KeyMint / StrongBox bounds, native Keystore2 Binder, SOTER biometric keys | P2 · P3 · P4 · P5 |
-| **Domain B · Runtime, Process Memory & Services** | **22** | Core ELF dirty pages / RELRO / BTI / `.text` & 2,048-lib GOT audit, Bionic `atexit`, CFI shadow, dual-layer `rt_sigaction`, SELinux policy audit, cross-service & install-session checks | P0 · P2 · P3 · P4 · P5 |
+| **Domain B · Runtime, Process Memory & Services** | **23** | Core ELF dirty pages / RELRO / BTI / `.text` & 2,048-lib GOT audit, Bionic `atexit`, CFI shadow, dual-layer `rt_sigaction`, SELinux policy audit, cross-service, install-session & visibility timing/storage correlation | P0 · P2 · P3 · P4 · P5 |
 | **Domain C · Mount Topology & File System** | **9** | Read-only metadata & dirent layout, 8 KiB streaming RO map check, cross-mount rename boundary, mount topology & propagation-group filtering, FD & `inotify` backing identity | P0 · P1 · P3 |
 | **Domain D · Kernel Base & Security Policy** | **8** | Isolated zygote SELinux status page, tri-process mount/dir view diff, property shared-memory trie, entry anchor & vDSO / CPU-ID, syscall ABI guard pages & policy timestamp cliffs | P0 · P3 · P4 · P5 |
 
@@ -102,7 +102,7 @@ flowchart TD
 </details>
 
 <details>
-<summary><strong>Domain B: Runtime, Process Memory & System Services (22 checks)</strong></summary>
+<summary><strong>Domain B: Runtime, Process Memory & System Services (23 checks)</strong></summary>
 
 | Code | Check (Display ID) | Phase | How It Works |
 | :--- | :--- | :---: | :--- |
@@ -128,6 +128,7 @@ flowchart TD
 | **B14** | User Priority Threshold Boundary Step Anomaly (`prio_threshold_step`) | P4 | Symmetric timing samples for absent UIDs on both sides of the 10000 boundary reveal response steps caused by selective rules (heuristic, with a 1.5s timeout guard). |
 | **B15** | Early Process I/O Accounting & Channel Audit (`early_io_accounting`) | P5 | Compares kernel I/O counters at the earliest startup moment between equal-name-length normal and isolated processes to reveal extra binary short-write handshakes (heuristic, vendor log noise filtered). |
 | **B16** | Package Installer Session & Sideload Ledger Audit (`pkg_installer_oracle`) | P5 | Combines a zero-permission incremental install-session validation oracle (3-point calibration + near-miss confirmation, zero UI), a compliant deep-link and APK structural multi-signal audit (penetrating renamed/repacked managers), and vendor read-only sideload records to verify high-risk privileged/hooking managers and corroborate A11 anti-hiding. |
+| **B17** | Package Visibility Timing & Storage Metadata Audit (`pkg_visibility_correlator`) | P5 | Bypasses client-side caches via uncached public Binder APIs (`getPackageUid` / `getNameForUid`) for MAD-calibrated ABBA package timing and unimodal live-UID right-tail outlier checks, correlated with `/data/app` VFS metadata lower bounds and self-calibrated external storage `Android/{data,obb}` probes. |
 
 </details>
 
@@ -169,8 +170,8 @@ flowchart TD
 ## 3. Client Experience & Structured Markdown Reports
 
 - **Compact cards, full forensics**: Cards start collapsed for a clean overview; tapping any check reveals its full summary, core evidence and every raw field with no truncation. Anomaly cards also start collapsed.
-- **Bilingual UI & themes**: The UI and all 53 check titles/summaries follow the system language (EN/ZH, with Android 13+ per-app language support); System / Light / Dark themes plus Material You dynamic color.
-- **Structured `.md` reports**: One-tap Markdown export with environment overview, per-domain summary, hardware key attestation telemetry, biometric hardware key health telemetry, pinned anomaly details, the 53-check matrix and a collapsible raw-evidence appendix; raw JSON can also be copied.
+- **Bilingual UI & themes**: The UI and all 54 check titles/summaries follow the system language (EN/ZH, with Android 13+ per-app language support); System / Light / Dark themes plus Material You dynamic color.
+- **Structured `.md` reports**: One-tap Markdown export with environment overview, per-domain summary, hardware key attestation telemetry, biometric hardware key health telemetry, pinned anomaly details, the 54-check matrix and a collapsible raw-evidence appendix; raw JSON can also be copied.
 - **Manual update check**: Settings can fetch the repository [update.json](update.json) to check for new versions and copy the full SHA-256 checksum.
 
 ---
@@ -189,7 +190,7 @@ flowchart TD
 ## 5. Build, Test & Verification Guide (Windows PowerShell)
 
 ```powershell
-# Run all Kotlin JVM unit tests (34 tests)
+# Run all Kotlin JVM unit tests (39 tests)
 .\gradlew.bat :app:testDebugUnitTest
 
 # Run full Release Lint checks (0-error gate)

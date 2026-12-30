@@ -17,7 +17,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規金鑰證明執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.6.1` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（相容 `arm64-v8a`/`armeabi-v7a`/`x86_64`，零自污染）：Phase 0–1 先凍結現場，再並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速：
+因此 `v2.6.3` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（相容 `arm64-v8a`/`armeabi-v7a`/`x86_64`，零自污染）：Phase 0–1 先凍結現場，再並發扇出獨立引擎，兼顧零自污染與 50%–70% 提速：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費的檢測項 |
 | :--- | :--- | :--- | :--- |
@@ -27,7 +27,7 @@
 | **Phase 2** | 歸攏式 | 一次產生標準金鑰矩陣並執行唯讀的執行時、套件管理與設定審計（吊銷清單與 VINTF 行程級快取） | `A1`, `A2`, `A3`, `A7`, `A8`, `B7`, `B8`, `B8A` |
 | **Phase 3** | 分段式 | 低副作用單點檢測：`A4`、`B11`、`C2`（零 `malloc` 一次性子行程）、`C4`、`C9`、`B6`（含主動上下文切換鎖步）、`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
 | **Phase 4** | 分段式 | 金鑰檢測串行 `A6 → A5 → A9 → A10`；`D4`、`D1A`、`D5`（零 `malloc`）、`B14`（綁 `CPU 0` ABBA + 64 次標定與 1.5s 硬封頂）各自於獨立一次性 `fork()` 子行程執行 | `A6`, `A5`, `A9`, `A10`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | 分段式 | 跨行程隔離與非同步通道（背景執行緒 IPC）：`A11`（主行程與隔離行程雙視角）、`:probe_b2`（`B2`）、名稱等長 46 位元組的早期行程（`B15`）、安裝會話與側載紀錄審計（`B16`），以及隔離孵化器 + 隔離行程（`B9` / `B13` / `D1` / `D2`） | `A11`, `B2`, `B9`, `B13`, `B15`, `B16`, `D1`, `D2` |
+| **Phase 5** | 分段式 | 跨行程隔離與非同步通道（背景執行緒 IPC）：`A11`（主行程與隔離行程雙視角）、`:probe_b2`（`B2`）、名稱等長 46 位元組的早期行程（`B15`）、安裝會話與側載紀錄審計（`B16`）、於 `B8`/`B16` 後執行的無快取 Binder 時序／`/data/app` 中繼資料／外存聯合審計（`B17`），以及隔離孵化器 + 隔離行程（`B9` / `B13` / `D1` / `D2`） | `A11`, `B2`, `B9`, `B13`, `B15`, `B16`, `B17`, `D1`, `D2` |
 
 ---
 
@@ -50,7 +50,7 @@
 - **`A10` 金鑰特徵閉環與包裝匯入差分（`att_char_wrap_diff`）**：`H1` / `H1b` 以 `getKeyEntry()` 解析底層硬體特徵並與證書及 EC / AES 特徵比對；`H3a` 執行 CTS `SecureKeyWrapper` 匯入差分；`H4a` 比較兩條路徑上 `setMaxUsageCount(1)` 的一致性。
 - **`A11` 生物認證硬體金鑰協議與邊界校驗（`biometric_key_protocol`）**：離線整合官方 `Tencent/soter`（`:soter-core`，BSD-3-Clause），涵蓋證書模式、Treble 前與 Treble 實作；`S1` / `S1b` 純大數 RSASSA-PSS 驗簽與偽造特徵；`S2` 依固定優先序 VINTF HAL（含 `vendor.xiaomi.hardware.soterservice`）、AuthKey 驗簽與 challenge / UID 判定（高通拒簽 `-26`、聯發科 Trustonic 零指紋 `fid='0'` 及非高通原廠 `ut_TEE` 已驗簽快取數值 `fid` 均為正常，同時雙向攔截 HAL 與 `tee_n` 矛盾及高通未認證出簽）；`S3a` / `S3b` 參數邊界；`S4` 三端 `cpu_id` 閉環並自動正規化二進位與「ASCII 十六進位 + `\0`」編碼；`S5`–`S7` UID、簽章鏈與可見性閉環；`S8` TA 存活判定（舊介面回傳空值不計入）；`S9`–`S11` SDK 交叉核驗、HAL 服務狀態與凍結／磁碟 APK 審計；並與 `C3` / `C5` / `D2` / `B16` 四路聯合，在服務遭隱藏偽裝「不支援」時升級為 Tier 1（`FROZEN_OR_HIDDEN`）。
 
-### 域 B：執行時、行程空間與系統服務（22 項）
+### 域 B：執行時、行程空間與系統服務（23 項）
 
 - **`B1` 核心共享庫髒頁、RELRO 與 BTI 完整性（`elf_smaps_relro_bti`）**：6 個 Zygote 預載核心庫 `r-xp` 零髒頁、`PT_GNU_RELRO` 零私有髒頁、ARMv9 BTI 與 `VmFlags: bt` 一致；並偵測 RELRO 匿名化伴隨同 inode 孤立 `---p` 影子備份映射。
 - **`B2` 隔離行程連結器槽位分配與匿名頁校驗（`isolated_linker_alloc`）**：於無介面短命行程先後載入兩枚 16KB 空庫，觀察 `solist` 計數、LIFO 槽位回彈與匿名可執行頁。
@@ -74,6 +74,7 @@
 - **`B14` 使用者優先權查詢跨閾值響應階躍異常（`prio_threshold_step`，Tier 2）**：零 `malloc` 子行程綁 `CPU 0`，64 次延遲標定與 1.5 秒硬超時，對 5 個不存在 UID 做 3 輪 4 對對稱 ABBA 採樣。
 - **`B15` 行程早期讀寫記帳與通道自檢（`early_io_accounting`，Tier 2）**：於 `instantiateClassLoader()` 採樣 `task_io_accounting`（Release 包臨時 `PR_SET_DUMPABLE` 並還原），結合純 `ioctl` 零增量自校準、`signal->ioac` 守恆差與名稱等長行程的二進位短寫密度（平均 `<= 28` 位元組／次，2/2 輪冷啟複核）。
 - **`B16` 安裝會話套件存在性與側載紀錄閉環審計（`pkg_installer_oracle`）**：零權限結合 `PackageInstaller` `MODE_INHERIT_EXISTING` 10 位元組無效負載校驗短路差異（三點自校準、單接收器 3 路並發、4.0s 預算、命中近鄰複核與系統錨點校準聯動 `A11`，零彈窗）、合規 `<queries>` 深鏈與打包結構多訊號審計（穿透改包名／重打包管理包，零誤報）及歐加系 `Settings.Secure.debug_package` 側載紀錄（致謝社群 Issue `#2`）。
+- **`B17` 應用可見性時序與儲存中繼資料聯合審計（`pkg_visibility_correlator`，致謝社群 Issue `#3`）**：採無用戶端快取之公開 API `getPackageUid` / `getNameForUid` 繞過 `PropertyInvalidatedCache`（於 `B8`/`B16` 後執行消除 PMS 自競爭），結合 1A 定向高危包 MAD 自校準與 2×40 對交錯 ABBA 複核、1B 最多 96 個活體第三方 UID 單峰右尾離群檢驗（免疫原生 `AppsFilter` 誤報）、`/data/app` 檔案系統物理下界校驗及自校準外部儲存 `Android/{data,obb}` 交叉核驗（同包雙通道命中升級 Tier 1）。
 
 ### 域 C：掛載拓撲與檔案系統（9 項）
 

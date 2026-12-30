@@ -107,6 +107,7 @@ data class ProbeExecutionPlan(
     val shouldRunD1D2: Boolean,
     val shouldRunB15: Boolean,
     val shouldRunB16: Boolean,
+    val shouldRunB17: Boolean = false,
     val isFullScan: Boolean = probeTokens.isEmpty() && phaseMask == 0,
     val nativeProbeCsv: String = probeCsv,
 )
@@ -134,7 +135,7 @@ object ProbePipelinePlanner {
     private val SOTER_CODES = setOf("A11")
     private val HMA_CODES = setOf("B6", "B6A", "B7", "B8")
     private val ART_CODES = setOf("B8A")
-    private val BATCH2_CODES = setOf("B2", "B9", "B13", "B15", "B16", "D1", "D2")
+    private val BATCH2_CODES = setOf("B2", "B9", "B13", "B15", "B16", "B17", "D1", "D2")
     // "B6" is dual-engine (Native ksu_priority_inline + HMA hma_prio_anchors), so exclude it from JAVA_ONLY_CODES!
     private val JAVA_ONLY_CODES = ATT_CODES + SOTER_CODES + setOf("B6A", "B7", "B8") + ART_CODES + BATCH2_CODES
 
@@ -190,6 +191,7 @@ object ProbePipelinePlanner {
             )
         val shouldRunB15 = isFullScan || "B15" in batch2Tokens
         val shouldRunB16 = isFullScan || "B16" in batch2Tokens
+        val shouldRunB17 = isFullScan || "B17" in batch2Tokens
 
         return ProbeExecutionPlan(
             probeCsv = probeCsv,
@@ -213,6 +215,7 @@ object ProbePipelinePlanner {
             shouldRunD1D2 = shouldRunD1D2,
             shouldRunB15 = shouldRunB15,
             shouldRunB16 = shouldRunB16,
+            shouldRunB17 = shouldRunB17,
             isFullScan = isFullScan,
             nativeProbeCsv = nativeProbeCsv,
         )

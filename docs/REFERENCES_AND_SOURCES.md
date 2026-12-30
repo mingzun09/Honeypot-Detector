@@ -52,6 +52,7 @@
   - 在 `app/src/main/assets/attestation_status_snapshot.json` 内置公开离线 CRL 快照（1,828 条吊销序列号，同步自 2026-12 官方接口），并依据 Android 16/17 公开规范集成 `getSupplementaryAttestationInfo(MODULE_HASH)` 校验。
 - **社区贡献与 Issue 提案致谢**：
   - 感谢 **[@QiuVQ67](https://github.com/QiuVQ67)** 在 [Issue #2](https://github.com/mingzun09/Honeypot-Detector/issues/2) 中提出并详尽分析的 Oplus/ColorOS `Settings.Secure.debug_package` 零权限侧载包名记录通道，该通道已于 `v2.5.0` 集成至 `[B16]` 双通道包可见性与侧载审计探针。
+- 感谢 **[@QiuVQ67](https://github.com/QiuVQ67)** 在 [Issue #3](https://github.com/mingzun09/Honeypot-Detector/issues/3) 中整理的面向应用列表隐藏模块的三大检测思路（Binder 查询时序分布、`/data/app` 文件系统元数据交叉与外部存储目录残留），经绕过 `PropertyInvalidatedCache` 无缓存优化与反误报自校准后已于 `v2.6.3` 集成至独立探针 `[B17]`（`pkg_visibility_correlator`）。
 
 ---
 

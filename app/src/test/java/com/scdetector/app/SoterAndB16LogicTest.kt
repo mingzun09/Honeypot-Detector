@@ -441,7 +441,9 @@ class SoterAndB16LogicTest {
         assertEquals(3, forkedRepacked.nativeLibCount)
         assertTrue(forkedRepacked.isTier1Confirmed)
         assertTrue(PackageInstallerSideChannelProbe.isRepack1980Epoch(315532800000L, 347158860000L))
-        assertFalse(PackageInstallerSideChannelProbe.isRepack1980Epoch(347158860000L, 347158860000L))
+        // UTC+8 1980-01-01 00:00 (315504000000L) vs UTC+8 1981-01-01 01:01 (347130060000L)
+        assertTrue(PackageInstallerSideChannelProbe.isRepack1980Epoch(315504000000L, 347130060000L))
+        assertFalse(PackageInstallerSideChannelProbe.isRepack1980Epoch(347130060000L, 347130060000L))
 
         // 2. Renamed manager with preload + dual scheme even when APK is unreadable
         val preloadOnly = PackageInstallerSideChannelProbe.DeepLinkInspection(
