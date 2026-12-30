@@ -796,7 +796,11 @@ object SoterProtocolProbes {
             override fun onNullBinding(name: ComponentName?) = latch.countDown()
         }
         val bound = runCatching {
-            appCtx.bindService(Intent(appCtx, ProbeIsolatedService::class.java), conn, Context.BIND_AUTO_CREATE)
+            appCtx.bindService(
+                Intent(appCtx, ProbeIsolatedService::class.java),
+                conn,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
         }.getOrDefault(false)
         if (!bound) {
             runCatching { appCtx.unbindService(conn) }
@@ -1132,7 +1136,11 @@ object SoterProtocolProbes {
         }
 
         val bindAttempt = runCatching {
-            appCtx.bindService(Intent(DESC).setPackage(PKG), conn, Context.BIND_AUTO_CREATE)
+            appCtx.bindService(
+                Intent(DESC).setPackage(PKG),
+                conn,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
         }.getOrDefault(false)
 
         if (!bindAttempt) {

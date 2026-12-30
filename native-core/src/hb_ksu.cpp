@@ -2187,7 +2187,7 @@ void hb_probe_c2_vfs_mmap_w_ok(hb_ctx_t *ctx) {
     }
 
     int wst = 0;
-    pid_t wr = hb::sys::waitpid_eintr(pid, &wst, 0);
+    pid_t wr = hb::sys::waitpid_timeout_ms(pid, &wst, 4000u);
     uint64_t dur = hb_monotonic_us() - t0;
 
     if (wr < 0 || !WIFEXITED(wst) || !shm->child_done) {
@@ -3421,7 +3421,7 @@ void hb_probe_d4_kernel_anchor(hb_ctx_t *ctx) {
             __builtin_unreachable();
         } else if (pid > 0) {
             int wst = 0;
-            (void)hb::sys::waitpid_eintr(pid, &wst, 0);
+            (void)hb::sys::waitpid_timeout_ms(pid, &wst, 2000u);
             midr_cpu0 = mshm[0];
         }
     }
@@ -3644,9 +3644,9 @@ void hb_probe_d1a_abi_oracle(hb_ctx_t *ctx) {
                     _exit(0);
                 } else if (cpid > 0) {
                     pw.reset();
-                    ssize_t nr = hb::sys::read_full_eintr(pr.get(), &pkt, sizeof(pkt));
+                    ssize_t nr = hb::sys::read_full_timeout_ms(pr.get(), &pkt, sizeof(pkt), 2000u);
                     int wst = 0;
-                    while (waitpid(cpid, &wst, 0) < 0 && errno == EINTR) {}
+                    (void)hb::sys::waitpid_timeout_ms(cpid, &wst, 1000u);
                     if (nr == static_cast<ssize_t>(sizeof(pkt)) && pkt.fd >= 0) {
                         rb_fd_injected = 1;
                         rb_fd_val = pkt.fd;
@@ -3918,7 +3918,7 @@ void hb_probe_d5_apatch_truncate(hb_ctx_t *ctx) {
     }
 
     int wst = 0;
-    pid_t wr = hb::sys::waitpid_eintr(pid, &wst, 0);
+    pid_t wr = hb::sys::waitpid_timeout_ms(pid, &wst, 5000u);
     hb::arch::mem_barrier();
     if (wr == pid && WIFSIGNALED(wst) && WTERMSIG(wst) == SIGSYS) {
         shm->sigsys = 1;
@@ -4357,9 +4357,9 @@ void hb_probe_b14_tosya_find_user_step(hb_ctx_t *ctx) {
     memset(&res, 0, sizeof(res));
     ssize_t got = 0;
     if (pid > 0) {
-        got = hb::sys::read_full_eintr(read_fd.get(), &res, sizeof(res));
+        got = hb::sys::read_full_timeout_ms(read_fd.get(), &res, sizeof(res), 3500u);
         int st = 0;
-        (void)hb::sys::waitpid_eintr(pid, &st, 0);
+        (void)hb::sys::waitpid_timeout_ms(pid, &st, 1000u);
     }
     read_fd.reset();
     uint64_t dur = hb_monotonic_us() - t0;

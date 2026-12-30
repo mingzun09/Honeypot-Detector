@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -516,6 +517,72 @@ static inline pid_t hb_sys_waitpid_eintr(pid_t pid, int *status, int options) {
     return r;
 }
 
+static inline uint64_t hb_sys_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0ULL;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static inline pid_t hb_sys_waitpid_timeout_ms(pid_t pid, int *status, uint32_t timeout_ms) {
+    if (pid <= 0) return -1;
+    uint64_t start_ms = hb_sys_mono_ms();
+    long sleep_ns = 100000L; /* 0.1ms -> 0.5ms -> 2ms backoff */
+    for (;;) {
+        int st = 0;
+        pid_t r = hb_sys_waitpid_eintr(pid, &st, WNOHANG);
+        if (r == pid) {
+            if (status) *status = st;
+            return pid;
+        }
+        if (r < 0) {
+            return r;
+        }
+        uint64_t now_ms = hb_sys_mono_ms();
+        if (start_ms > 0ULL && now_ms >= start_ms && (now_ms - start_ms) >= (uint64_t)timeout_ms) {
+            (void)kill(pid, SIGKILL);
+            int kst = 0;
+            (void)hb_sys_waitpid_eintr(pid, &kst, 0);
+            if (status) *status = kst;
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        struct timespec req;
+        req.tv_sec = 0;
+        req.tv_nsec = sleep_ns;
+        (void)nanosleep(&req, NULL);
+        if (sleep_ns < 2000000L) sleep_ns = (sleep_ns < 500000L) ? 500000L : 2000000L;
+    }
+}
+
+static inline ssize_t hb_sys_read_full_timeout_ms(int fd, void *buf, size_t len, uint32_t timeout_ms) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    uint64_t start_ms = hb_sys_mono_ms();
+    while (got < len) {
+        uint64_t now_ms = hb_sys_mono_ms();
+        int rem = (int)timeout_ms;
+        if (start_ms > 0ULL && now_ms >= start_ms) {
+            uint64_t elapsed = now_ms - start_ms;
+            if (elapsed >= (uint64_t)timeout_ms) break;
+            rem = (int)((uint64_t)timeout_ms - elapsed);
+        }
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN | POLLHUP | POLLERR;
+        pfd.revents = 0;
+        int pr;
+        do {
+            pr = poll(&pfd, 1, rem);
+        } while (pr < 0 && errno == EINTR);
+        if (pr <= 0) break;
+        long nr = hb_sys_read(fd, p + got, len - got);
+        if (nr == -EINTR) continue;
+        if (nr <= 0) break;
+        got += (size_t)nr;
+    }
+    return (ssize_t)got;
+}
+
 static inline ssize_t hb_sys_read_full_eintr(int fd, void *buf, size_t len) {
     uint8_t *p = (uint8_t *)buf;
     size_t got = 0;
@@ -610,8 +677,14 @@ namespace sys {
     inline pid_t waitpid_eintr(pid_t pid, int *st, int opts = 0) noexcept {
         return hb_sys_waitpid_eintr(pid, st, opts);
     }
+    inline pid_t waitpid_timeout_ms(pid_t pid, int *st, uint32_t timeout_ms) noexcept {
+        return hb_sys_waitpid_timeout_ms(pid, st, timeout_ms);
+    }
     inline ssize_t read_full_eintr(int fd, void *buf, size_t n) noexcept {
         return hb_sys_read_full_eintr(fd, buf, n);
+    }
+    inline ssize_t read_full_timeout_ms(int fd, void *buf, size_t n, uint32_t timeout_ms) noexcept {
+        return hb_sys_read_full_timeout_ms(fd, buf, n, timeout_ms);
     }
     inline ssize_t write_full_eintr(int fd, const void *buf, size_t n) noexcept {
         return hb_sys_write_full_eintr(fd, buf, n);

@@ -6,9 +6,11 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,15 +18,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class HoneypotUiState(
     val isRunning: Boolean = false,
+    val scanStageKey: String = "",
+    val scanElapsedSec: Int = 0,
     val report: UnifiedHoneyBadgerReport? = null,
     val errorMsg: String? = null,
     val elapsedMs: Long = 0L,
@@ -35,6 +42,57 @@ class HoneypotViewModel @JvmOverloads constructor(
     application: Application,
     private val gateway: NativeProbeGateway = ProbeBridge,
 ) : AndroidViewModel(application) {
+
+    companion object {
+        private const val ENGINE_TIMEOUT_ATTESTATION_MS = 45_000L
+        private const val ENGINE_TIMEOUT_IPC_MS = 18_000L
+        private val watchdogThreadIdx = AtomicInteger(1)
+        private val watchdogExecutor = Executors.newCachedThreadPool { r ->
+            Thread(r, "hb-watchdog-${watchdogThreadIdx.getAndIncrement()}").apply { isDaemon = true }
+        }
+    }
+
+    /**
+     * Runs a blocking Binder/JNI probe outside structured coroutineScope cancellation blocking:
+     * if an uncancellable remote IBinder.transact() hangs beyond [timeoutMs], this returns
+     * [onTimeout] immediately so the pipeline and UI NEVER lock up indefinitely.
+     */
+    private suspend fun <T> runGuardedBlocking(
+        timeoutMs: Long,
+        onTimeout: () -> T,
+        block: () -> T,
+    ): T {
+        val done = CompletableDeferred<T>()
+        watchdogExecutor.execute {
+            try {
+                done.complete(block())
+            } catch (t: Throwable) {
+                done.completeExceptionally(t)
+            }
+        }
+        return withTimeoutOrNull(timeoutMs) { done.await() } ?: onTimeout()
+    }
+
+    private fun timeoutFinding(
+        id: String,
+        code: String,
+        domain: String,
+        title: String,
+        stageLabel: String,
+        timeoutMs: Long,
+    ): HoneyBadgerFinding = HoneyBadgerFinding(
+        id = id,
+        domain = domain,
+        title = title,
+        tier = 2,
+        score = 0,
+        verdict = "UNAVAILABLE",
+        summary = "$stageLabel 执行超时 (${timeoutMs / 1000L}s)，已触发看门狗保护并安全降级跳过",
+        evidence = "watchdogTimeoutMs=$timeoutMs stage=$stageLabel",
+        code = code,
+        phase = 5,
+        isolation = "watchdog",
+    )
 
     private val _uiState = MutableStateFlow(HoneypotUiState())
     val uiState: StateFlow<HoneypotUiState> = _uiState.asStateFlow()
@@ -61,27 +119,57 @@ class HoneypotViewModel @JvmOverloads constructor(
 
         viewModelScope.launch {
             if (!scanMutex.tryLock()) return@launch
+            val t0 = System.currentTimeMillis()
+            val ticker = launch {
+                while (true) {
+                    delay(1000L)
+                    val sec = ((System.currentTimeMillis() - t0) / 1000L).toInt().coerceAtLeast(1)
+                    _uiState.update { cur -> if (cur.isRunning) cur.copy(scanElapsedSec = sec) else cur }
+                }
+            }
             try {
-                _uiState.update { it.copy(isRunning = true, errorMsg = null) }
-                val t0 = System.currentTimeMillis()
+                _uiState.update {
+                    it.copy(
+                        isRunning = true,
+                        scanStageKey = "native",
+                        scanElapsedSec = 0,
+                        errorMsg = null,
+                    )
+                }
                 try {
                     val rep = withContext(Dispatchers.Default) {
-                        executePipeline(appCtx, plan)
+                        executePipeline(appCtx, plan) { stage ->
+                            _uiState.update { cur -> if (cur.isRunning) cur.copy(scanStageKey = stage) else cur }
+                        }
                     }
                     val dt = System.currentTimeMillis() - t0
                     _uiState.update { cur ->
-                        cur.copy(isRunning = false, report = rep, errorMsg = null, elapsedMs = dt)
+                        cur.copy(
+                            isRunning = false,
+                            scanStageKey = "",
+                            scanElapsedSec = 0,
+                            report = rep,
+                            errorMsg = null,
+                            elapsedMs = dt,
+                        )
                     }
                 } catch (ce: CancellationException) {
-                    _uiState.update { cur -> cur.copy(isRunning = false) }
+                    _uiState.update { cur -> cur.copy(isRunning = false, scanStageKey = "", scanElapsedSec = 0) }
                     throw ce
                 } catch (t: Throwable) {
                     val dt = System.currentTimeMillis() - t0
                     _uiState.update { cur ->
-                        cur.copy(isRunning = false, errorMsg = t.message ?: "Scan failed", elapsedMs = dt)
+                        cur.copy(
+                            isRunning = false,
+                            scanStageKey = "",
+                            scanElapsedSec = 0,
+                            errorMsg = t.message ?: "Scan failed",
+                            elapsedMs = dt,
+                        )
                     }
                 }
             } finally {
+                ticker.cancel()
                 scanMutex.unlock()
             }
         }
@@ -90,16 +178,24 @@ class HoneypotViewModel @JvmOverloads constructor(
     private suspend fun executePipeline(
         appCtx: Application,
         plan: ProbeExecutionPlan,
+        onStage: (String) -> Unit = {},
     ): UnifiedHoneyBadgerReport = coroutineScope {
         val probeCsv = plan.probeCsv
         val phaseMask = plan.phaseMask
 
         // Stage 1: Native C probes run FIRST so Phase 0a smaps/VMA/FD snapshot stays 100% unpolluted
         // (before KeyAttestation loads libvulkan.so or Java engines allocate/bind).
+        onStage("native")
         val nativeJson = when {
             !plan.shouldRunNative -> "{\"process\":{},\"metrics\":{},\"findings\":[]}"
-            !plan.isFullScan -> gateway.runScanEx(plan.nativeProbeCsv, phaseMask, plan.flags)
-            else -> gateway.runHoneyBadger()
+            !plan.isFullScan -> runGuardedBlocking(
+                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                onTimeout = { "{\"error\":\"native_engine_timeout_${ENGINE_TIMEOUT_IPC_MS}ms\",\"process\":{},\"metrics\":{},\"findings\":[]}" },
+            ) { gateway.runScanEx(plan.nativeProbeCsv, phaseMask, plan.flags) }
+            else -> runGuardedBlocking(
+                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                onTimeout = { "{\"error\":\"native_engine_timeout_${ENGINE_TIMEOUT_IPC_MS}ms\",\"process\":{},\"metrics\":{},\"findings\":[]}" },
+            ) { gateway.runHoneyBadger() }
         }
         val natObj = runCatching { JSONObject(nativeJson) }.getOrNull()
         val nativeHasError = natObj == null || natObj.has("error")
@@ -119,66 +215,196 @@ class HoneypotViewModel @JvmOverloads constructor(
         )
 
         // Stage 2: Fan out independent Binder/IPC & isolated-process engines concurrently (~50-70% speedup!)
+        onStage("fanout")
         val attDeferred = async(Dispatchers.IO) {
             if (plan.shouldRunAttestation) {
-                KeyAttestationHoneyBadger.run(appCtx, onlyCodes = plan.attestationOnlyCodes)
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_ATTESTATION_MS,
+                    onTimeout = {
+                        skippedTelemetry.copy(rootClassification = "TIMEOUT") to listOf(
+                            timeoutFinding(
+                                id = "att_chain_root",
+                                code = "A2",
+                                domain = "attestation",
+                                title = "硬件证书链签名与信任根校验",
+                                stageLabel = "Keystore2/KeyMint 证明引擎",
+                                timeoutMs = ENGINE_TIMEOUT_ATTESTATION_MS,
+                            ),
+                        )
+                    },
+                ) {
+                    KeyAttestationHoneyBadger.run(
+                        context = appCtx,
+                        onlyCodes = plan.attestationOnlyCodes,
+                        onStatusHint = { hint -> onStage(hint) },
+                    )
+                }
             } else {
                 skippedTelemetry to emptyList()
             }
         }
         val soterDeferred = async(Dispatchers.IO) {
-            if (plan.shouldRunSoter) listOf(SoterProtocolProbes.run(appCtx)) else emptyList()
+            if (plan.shouldRunSoter) {
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = {
+                        listOf(
+                            timeoutFinding(
+                                id = "att_soter_protocol_audit",
+                                code = "A11",
+                                domain = "attestation",
+                                title = "生物认证硬件密钥协议与边界校验",
+                                stageLabel = "SOTER 跨进程服务",
+                                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                            ),
+                        )
+                    },
+                ) { listOf(SoterProtocolProbes.run(appCtx)) }
+            } else {
+                emptyList()
+            }
         }
         val artDeferred = async(Dispatchers.Default) {
             if (plan.shouldRunArt) ZygiskArtHoneyBadger.run(appCtx) else emptyList()
         }
         val hmaDeferred = async(Dispatchers.IO) {
-            if (plan.shouldRunHma) HmaRemoteHoneyBadger.run(appCtx, onlyCodes = plan.hmaOnlyCodes) else emptyList()
+            if (plan.shouldRunHma) {
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = { emptyList() },
+                ) { HmaRemoteHoneyBadger.run(appCtx, onlyCodes = plan.hmaOnlyCodes) }
+            } else {
+                emptyList()
+            }
         }
         val b2Deferred = async(Dispatchers.IO) {
             if (plan.shouldRunB2) {
-                Batch2IsolatedRunner.run(
-                    context = appCtx,
-                    mainMountinfoLines = mainMiLines,
-                    mainRoMountLines = mainRoLines,
-                    mainRoMountHash = mainRoHash,
-                    runB2 = true,
-                    runD1D2 = false,
-                )
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = {
+                        listOf(
+                            timeoutFinding(
+                                id = "zygisk_linker_lifo",
+                                code = "B2",
+                                domain = "zygisk_mem",
+                                title = "隔离进程链接器槽位分配与匿名页校验",
+                                stageLabel = ":probe_b2 隔离进程",
+                                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                            ),
+                        )
+                    },
+                ) {
+                    Batch2IsolatedRunner.run(
+                        context = appCtx,
+                        mainMountinfoLines = mainMiLines,
+                        mainRoMountLines = mainRoLines,
+                        mainRoMountHash = mainRoHash,
+                        runB2 = true,
+                        runD1D2 = false,
+                    )
+                }
             } else {
                 emptyList()
             }
         }
         val d1d2Deferred = async(Dispatchers.IO) {
             if (plan.shouldRunD1D2) {
-                val mainRoScopeJson = runCatching { gateway.runMainRoScopeFp() }.getOrDefault("{}")
-                Batch2IsolatedRunner.run(
-                    context = appCtx,
-                    mainMountinfoLines = mainMiLines,
-                    mainRoMountLines = mainRoLines,
-                    mainRoMountHash = mainRoHash,
-                    mainRoScopeJson = mainRoScopeJson,
-                    runB2 = false,
-                    runD1D2 = true,
-                )
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = {
+                        listOf(
+                            timeoutFinding(
+                                id = "ksu_appzygote_selinux",
+                                code = "D1",
+                                domain = "ksu_abi",
+                                title = "隔离孵化器安全策略与状态页一致性",
+                                stageLabel = "AppZygote 隔离服务",
+                                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                            ),
+                        )
+                    },
+                ) {
+                    val mainRoScopeJson = runCatching { gateway.runMainRoScopeFp() }.getOrDefault("{}")
+                    Batch2IsolatedRunner.run(
+                        context = appCtx,
+                        mainMountinfoLines = mainMiLines,
+                        mainRoMountLines = mainRoLines,
+                        mainRoMountHash = mainRoHash,
+                        mainRoScopeJson = mainRoScopeJson,
+                        runB2 = false,
+                        runD1D2 = true,
+                    )
+                }
             } else {
                 emptyList()
             }
         }
 
         val b15Deferred = async(Dispatchers.IO) {
-            if (plan.shouldRunB15) listOf(EarlyIoProbeRunner.run(appCtx)) else emptyList()
+            if (plan.shouldRunB15) {
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = {
+                        listOf(
+                            timeoutFinding(
+                                id = "early_io_accounting",
+                                code = "B15",
+                                domain = "zygisk_mem",
+                                title = "进程早期读写记账与通道自检",
+                                stageLabel = "早期 I/O 对比进程",
+                                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                            ),
+                        )
+                    },
+                ) { listOf(EarlyIoProbeRunner.run(appCtx)) }
+            } else {
+                emptyList()
+            }
         }
 
         val b16Deferred = async(Dispatchers.IO) {
-            if (plan.shouldRunB16) PackageInstallerSideChannelProbe.run(appCtx) else null
+            if (plan.shouldRunB16) {
+                withTimeoutOrNull(ENGINE_TIMEOUT_IPC_MS) {
+                    PackageInstallerSideChannelProbe.run(appCtx)
+                } ?: PackageInstallerSideChannelProbe.AuditResult(
+                    finding = timeoutFinding(
+                        id = "pkg_installer_oracle",
+                        code = "B16",
+                        domain = "zygisk_art",
+                        title = "安装会话包存在性与侧载记录闭环审计",
+                        stageLabel = "PackageInstaller 会话通道",
+                        timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    ),
+                    piSoterInstalled = false,
+                )
+            } else {
+                null
+            }
         }
 
         // Run B17 strictly AFTER HMA (B8) and B16 finish so system_server PMS Binder has zero self-contention!
         val hmaFindings = hmaDeferred.await()
         val b16Res = b16Deferred.await()
         val b17Deferred = async(Dispatchers.IO) {
-            if (plan.shouldRunB17) listOf(PackageVisibilityAuditProbe.run(appCtx, gateway)) else emptyList()
+            if (plan.shouldRunB17) {
+                runGuardedBlocking(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = {
+                        listOf(
+                            timeoutFinding(
+                                id = "pkg_visibility_correlator",
+                                code = "B17",
+                                domain = "zygisk_art",
+                                title = "应用可见性时序与存储元数据联合审计",
+                                stageLabel = "可见性时序审计",
+                                timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                            ),
+                        )
+                    },
+                ) { listOf(PackageVisibilityAuditProbe.run(appCtx, gateway)) }
+            } else {
+                emptyList()
+            }
         }
 
         val (attTel, attFindings) = attDeferred.await()

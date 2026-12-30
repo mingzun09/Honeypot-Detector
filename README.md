@@ -29,13 +29,13 @@
 
 ## 核心特性一览
 
-| 维度 | `v2.6.3` 设计指标 |
+| 维度 | `v2.6.4` 设计指标 |
 | :--- | :--- |
 | **运行边界** | 普通无特权应用沙盒（无特殊权限、`Seccomp=2`），54 项检测 100% 离线执行；网络权限仅用于设置页手动检查更新（强制 HTTPS、限定 GitHub 域名、64KB 响应上限）。 |
 | **原生底座** | 零 STL C++20（`-DANDROID_STL=none -fno-exceptions -fno-rtti -fno-use-cxa-atexit`）+ RAII 原语 + ARM64 / ARM32 / x86_64 最小系统调用抽象层，64 位支持 16KB 页对齐，零 `libc++` / `__cxa_atexit` 自污染。 |
 | **确定性不变量** | 全部 54 项检测基于 AOSP 与 Linux 内核源码级行为不变量及自校准通道，标题均采用中性异常表述，每项输出完整结论摘要、核心证据串与全量 `rawEvidence` 原始字段。 |
 | **密钥与生物认证** | 内置 Google 官方硬件证明根证书（2016–2026，含后量子根）与 **1,828** 条官方离线吊销快照；集成官方 SOTER SDK（BSD-3-Clause）；支持 6 态启动状态判别与离线纯 RKP 安全降级。 |
-| **客户端与验证** | Material 3 Expressive（默认折叠卡片、中英双语、三档深浅色、动态取色、一键导出 `.md` / JSON）；通过 39 项 JVM 单测、95 项原生双架构（`x86_64` / `arm64-v8a`）单测与 Release Lint 0 错误校验。 |
+| **客户端与验证** | Material 3 Expressive（默认折叠卡片、实时阶段进度与秒级计时、中英双语、三档深浅色、动态取色、一键导出 `.md` / JSON）；通过 40 项 JVM 单测、95 项原生双架构（`x86_64` / `arm64-v8a`）单测与 Release Lint 0 错误校验。 |
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 1.2 6 阶段零自污染流水线
 
-多项检测若无序混跑会互相干扰（例如提前 `fork()` 会改变内存页写时复制状态、提前加载库会改变链接器空闲槽位、并发占用硬件密钥槽位会互相驱逐）。因此 `v2.6.3` 按副作用大小将全部检测排成 6 个阶段：前两阶段先只读冻结现场，后续阶段再逐步执行有副作用的检测，并将改变进程状态的操作放入一次性子进程或独立进程中完成。
+多项检测若无序混跑会互相干扰（例如提前 `fork()` 会改变内存页写时复制状态、提前加载库会改变链接器空闲槽位、并发占用硬件密钥槽位会互相驱逐）。因此 `v2.6.4` 按副作用大小将全部检测排成 6 个阶段：前两阶段先只读冻结现场，后续阶段再逐步执行有副作用的检测，并将改变进程状态的操作放入一次性子进程或独立进程中完成（配备全链路引擎看门狗、Native `fork()` 超时回收与 RKP 网络超时自适应硬件加速）。
 
 ```mermaid
 flowchart TD
@@ -216,7 +216,7 @@ SideChannelDetector/
 │   │   ├── cpp/                     # CMakeLists.txt、JNI 桥接、早期读写记账（hb_io_early.cpp）与 16KB 纯 C 空库
 │   │   ├── res/                     # 矢量蜜罐图标、中英双语资源、深浅色主题与 FileProvider
 │   │   └── java/com/scdetector/app/ # NativeProbeGateway、ProbePipelinePlanner、证明/SOTER 引擎、报告与 MD3E UI
-│   └── src/test/java/com/scdetector/app/  # 5 组 Kotlin JVM 单元测试（39 项测试）
+│   └── src/test/java/com/scdetector/app/  # 5 组 Kotlin JVM 单元测试（40 项测试）
 ├── soter-core/                      # 离线集成的官方 Tencent/soter SDK（BSD-3-Clause，见 soter-core/LICENSE）
 ├── soter-stubs/                     # 仅编译期使用的兼容存根（不打入 APK）
 ├── docs/
@@ -232,7 +232,7 @@ SideChannelDetector/
 ### 1. 构建 Android APK 与质量校验
 
 ```powershell
-# 运行全部 JVM 单元测试（39 项）
+# 运行全部 JVM 单元测试（40 项）
 .\gradlew.bat :app:testDebugUnitTest
 
 # 运行完整 Release Lint 静态检查（0 错误门禁）

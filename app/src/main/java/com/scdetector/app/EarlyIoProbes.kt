@@ -151,7 +151,11 @@ object EarlyIoProbeRunner {
         }
 
         val bound = runCatching {
-            appCtx.bindService(Intent(appCtx, serviceCls), conn, Context.BIND_AUTO_CREATE)
+            appCtx.bindService(
+                Intent(appCtx, serviceCls),
+                conn,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
+            )
         }.getOrDefault(false)
 
         var raw: String? = null

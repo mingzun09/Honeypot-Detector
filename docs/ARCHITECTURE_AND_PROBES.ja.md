@@ -17,7 +17,7 @@
 3. 自 UID への `setpriority(PRIO_USER, my_uid, +10)` は優先度を恒久的に下げます（代わりに `-20` を渡すと `find_user()` 通過後に `-EACCES` となり、副作用ゼロで同等の観測ができます）；
 4. 並列 `Signature.initSign()` のスロット負荷試験を通常の鍵証明より先に実行すると、セキュアエレメントの LRU 追い出しが発生します。
 
-そのため `v2.6.3` ではゼロ STL C++20 ネイティブコア [hb_engine.cpp](../native-core/src/hb_engine.cpp)・[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)・[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) と [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し（`arm64-v8a`/`armeabi-v7a`/`x86_64` 対応）、Phase 0–1 で現場を凍結した後に独立エンジンを並列実行します（自己汚染ゼロで 50%–70% 高速化）：
+そのため `v2.6.4` ではゼロ STL C++20 ネイティブコア [hb_engine.cpp](../native-core/src/hb_engine.cpp)・[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)・[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) と [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し（`arm64-v8a`/`armeabi-v7a`/`x86_64` 対応）、Phase 0–1 で現場を凍結した後にエンジン単位のウォッチドッグ保護下で独立エンジンを並列実行するとともに、ネイティブ `fork()` タイムアウト回収と RKP ネットワークタイムアウト時の `setAttestKeyAlias` 適応高速化を行います：
 
 | フェーズ | モード | 実行内容と隔離機構 | 対象の検査 |
 | :--- | :--- | :--- | :--- |

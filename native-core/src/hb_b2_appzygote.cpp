@@ -864,8 +864,11 @@ static void probe_az_cgroup_prio_split(
     long u_start = user_id * 100000L + 10000L;
     long u_end   = u_start + 999L;
     size_t ll = 0;
+    const uint64_t cg_start_us = hb_monotonic_us();
+    int recheck_sleeps = 0;
 
     for (long u = u_start; u <= u_end; ++u) {
+        if ((u & 31L) == 0 && (hb_monotonic_us() - cg_start_us) > 400000ULL) break;
         if (u == static_cast<long>(my_uid)) continue;
         char evp[128];
         snprintf(evp, sizeof(evp), "%s/uid_%ld/cgroup.events", base, u);
@@ -876,8 +879,11 @@ static void probe_az_cgroup_prio_split(
         if (gp1 >= 0) {
             (*out_prio_visible_other)++;
         } else if (gp1 == -ESRCH) {
-            struct timespec ts = { 0, 5000000L };
-            nanosleep(&ts, nullptr);
+            if (recheck_sleeps < 24 && (hb_monotonic_us() - cg_start_us) <= 350000ULL) {
+                struct timespec ts = { 0, 5000000L };
+                nanosleep(&ts, nullptr);
+                recheck_sleeps++;
+            }
             long gp2 = hb::sys::getpriority(PRIO_USER, static_cast<int>(u));
             if (gp2 == -ESRCH && read_cgroup_populated(evp, nullptr) == 1) {
                 (*out_split_hits)++;

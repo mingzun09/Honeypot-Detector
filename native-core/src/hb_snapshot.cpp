@@ -2276,7 +2276,7 @@ int hb_fork_safe_syscall(size_t page_size, long nr, long a0, long a1, long a2,
     }
 
     int wst = 0;
-    pid_t wr = hb::sys::waitpid_eintr(pid, &wst, 0);
+    pid_t wr = hb::sys::waitpid_timeout_ms(pid, &wst, 2000u);
     hb::arch::mem_barrier();
     if (shm->sigsys || (wr == pid && WIFSIGNALED(wst) && WTERMSIG(wst) == SIGSYS)) {
         return 1;

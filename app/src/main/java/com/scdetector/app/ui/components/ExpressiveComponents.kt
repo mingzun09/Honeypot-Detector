@@ -148,7 +148,22 @@ fun StatusPill(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ExpressiveScanningCard(modifier: Modifier = Modifier) {
+fun ExpressiveScanningCard(
+    stageKey: String = "",
+    elapsedSec: Int = 0,
+    modifier: Modifier = Modifier,
+) {
+    val titleText = if (elapsedSec > 0) {
+        stringResource(R.string.scanning_title_elapsed_fmt, elapsedSec)
+    } else {
+        stringResource(R.string.scanning_title)
+    }
+    val subText = when (stageKey) {
+        "native" -> stringResource(R.string.scanning_stage_native)
+        "rkpd_fallback" -> stringResource(R.string.scanning_stage_rkpd_fallback)
+        "fanout" -> stringResource(R.string.scanning_stage_fanout)
+        else -> stringResource(R.string.scanning_subtitle)
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -163,12 +178,12 @@ fun ExpressiveScanningCard(modifier: Modifier = Modifier) {
             ContainedLoadingIndicator(modifier = Modifier.size(38.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = stringResource(R.string.scanning_title),
+                    text = titleText,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = stringResource(R.string.scanning_subtitle),
+                    text = subText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                 )

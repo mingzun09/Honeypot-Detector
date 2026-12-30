@@ -27,6 +27,8 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.RSAKeyGenParameterSpec
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -56,6 +58,9 @@ object KeyAttestationHoneyBadger {
     private const val OID_SKI = "2.5.29.14"
     private const val OID_AKI = "2.5.29.35"
     private const val SENTINEL_ALIAS = "hb_sentinel_v2"
+    private const val SHARED_ATTEST_KEY_ALIAS = "hb_a1_attest_key"
+    private const val SHARED_USE1_ALIAS = "hb_a6_use1"
+    private const val RKPD_SLOW_THRESHOLD_MS = 1500L
     private const val LEGACY_RSA_ROOT_SHA256 = "e8fa196314d2fa180a015007655712a8e43c92412c7e04f3e07134e11755f988"
 
     // Official Google Hardware Attestation Root Certificate DER SHA-256 hashes (2016-2026, incl. PQC CA1)
@@ -186,11 +191,25 @@ object KeyAttestationHoneyBadger {
         val keyInfoPurposes: Int = 0,
         val genStartMs: Long = 0L,
         val genEndMs: Long = 0L,
+        val keystoreCharsJson: String = "",
     )
+
+    private data class PreGeneratedUse1(
+        val ok: Boolean,
+        val challenge: ByteArray,
+        val keyDesc: ParsedKeyDescription?,
+        val privateKey: PrivateKey?,
+    )
+
+    internal fun shouldUseRkpdBypassAttestKey(
+        teeEc1GenMs: Long,
+        sharedAttestReady: Boolean,
+    ): Boolean = sharedAttestReady && teeEc1GenMs >= RKPD_SLOW_THRESHOLD_MS
 
     fun run(
         context: Context,
         onlyCodes: Set<String>? = null,
+        onStatusHint: ((String) -> Unit)? = null,
     ): Pair<AttestationTelemetry, List<HoneyBadgerFinding>> {
         val findings = mutableListOf<HoneyBadgerFinding>()
         val rng = SecureRandom()
@@ -201,6 +220,8 @@ object KeyAttestationHoneyBadger {
         val teeFeatVer = detectFeatureVersion(pm, PackageManager.FEATURE_HARDWARE_KEYSTORE)
         val hasSbFeature = pm.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         val sbFeatVer = if (hasSbFeature) detectFeatureVersion(pm, PackageManager.FEATURE_STRONGBOX_KEYSTORE) else 0
+        val hasAppAttestKey = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            pm.hasSystemFeature(PackageManager.FEATURE_KEYSTORE_APP_ATTEST_KEY)
         val vendorSbXml = hasVendorStrongBoxXml()
         val vintfInfo = scanVintfKeyMint()
         val firstApiLevel = readSysProp("ro.product.first_api_level").toIntOrNull()
@@ -213,35 +234,159 @@ object KeyAttestationHoneyBadger {
         val binderRaw = if (needBinder) runCatching { ProbeBridge.nativeRunKeystoreBinderProbe() }.getOrElse { "{}" } else "{}"
         val binderJson = runCatching { JSONObject(binderRaw) }.getOrElse { JSONObject() }
 
-        // Reuse single loaded AndroidKeyStore instance across Phase 2A/4A
+        // Reuse single loaded AndroidKeyStore instance across sequential Phase 2A/4A checks
         val sharedKs = runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
 
         // Phase 2A Consolidated Standard Key Matrix (skip entirely if only A4 or A9 was requested!)
-        val needKeyMatrix = onlyCodes == null || listOf("A1", "A2", "A3", "A5", "A7", "A8").any { it in onlyCodes }
+        val needKeyMatrix = onlyCodes == null || listOf("A1", "A2", "A3", "A5", "A7", "A8", "A10").any { it in onlyCodes }
         val needSecondEc = needKeyMatrix && (onlyCodes == null || want("A2") || want("A3"))
         val needRsa = needKeyMatrix && (onlyCodes == null || want("A2") || want("A7") || want("A8"))
         val needSb = needKeyMatrix && (onlyCodes == null || want("A1") || want("A2") || want("A5") || want("A7") || want("A8"))
+        val needSharedAttestKey = hasAppAttestKey && (onlyCodes == null || want("A1") || want("A10") || want("A6") || want("A3"))
+        val needPreUse1 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (onlyCodes == null || want("A6"))
+        val needPreSentinel = (onlyCodes == null || want("A7")) &&
+            sharedKs != null && !runCatching { sharedKs.containsAlias(SENTINEL_ALIAS) }.getOrDefault(true)
 
         val emptyAttempt = ProbeAttempt(false, emptyList(), null, false, ByteArray(0), "skipped")
         val c1 = ByteArray(32).also { rng.nextBytes(it) }
         val c2 = ByteArray(32).also { rng.nextBytes(it) }
         val c3 = ByteArray(32).also { rng.nextBytes(it) }
         val c4 = ByteArray(32).also { rng.nextBytes(it) }
+        val chAttestShared = ByteArray(32).also { rng.nextBytes(it) }
+        val chUse1Pre = ByteArray(16).also { rng.nextBytes(it) }
 
-        val teeEc1 = if (needKeyMatrix) runKeyProbe("hb_tee_ec_1", isRsa = false, strongBox = false, challenge = c1, sharedKs = sharedKs) else emptyAttempt
-        val teeEc2 = if (needSecondEc) {
-            runCatching { Thread.sleep(6L) }
-            runKeyProbe("hb_tee_ec_2", isRsa = false, strongBox = false, challenge = c2, sharedKs = sharedKs)
-        } else {
-            emptyAttempt
-        }
-        val teeRsa = if (needRsa) runKeyProbe("hb_tee_rsa_1", isRsa = true, strongBox = false, challenge = c3, sharedKs = sharedKs) else emptyAttempt
-        val sbAttempt = if (needSb) {
-            // Even when StrongBox is NOT declared, probe once to catch CustomMyKeymint fallback ("StrongBox KeyMint 4")!
-            runKeyProbe("hb_sb_ec_1", isRsa = false, strongBox = true, challenge = c4, sharedKs = sharedKs)
-        } else {
-            emptyAttempt
-        }
+        var sharedAttestCreated = false
+        var preUse1Consumed = false
+        val keygenPool = Executors.newFixedThreadPool(5)
+
+        try {
+            // Overlap independent direct-attested keygens (no open op handles, zero TEE slot contention).
+            // Eliminates 100%-duplicate A10 keys and overlaps rkpd network fallback timeouts on restricted networks!
+            val ec1Future = if (needKeyMatrix) {
+                keygenPool.submit(Callable {
+                    runKeyProbe(
+                        alias = "hb_tee_ec_1",
+                        isRsa = false,
+                        strongBox = false,
+                        challenge = c1,
+                        sharedKs = null,
+                        captureKeyChars = (onlyCodes == null || want("A10")),
+                    )
+                })
+            } else {
+                null
+            }
+            val rsaFuture = if (needRsa) {
+                keygenPool.submit(Callable {
+                    runKeyProbe("hb_tee_rsa_1", isRsa = true, strongBox = false, challenge = c3, sharedKs = null)
+                })
+            } else {
+                null
+            }
+            val sbFuture = if (needSb) {
+                keygenPool.submit(Callable {
+                    // Even when StrongBox is NOT declared, probe once to catch CustomMyKeymint fallback!
+                    runKeyProbe("hb_sb_ec_1", isRsa = false, strongBox = true, challenge = c4, sharedKs = null)
+                })
+            } else {
+                null
+            }
+            val attestKeyFuture = if (needSharedAttestKey) {
+                keygenPool.submit(Callable {
+                    runCatching {
+                        val ksLocal = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        if (ksLocal.containsAlias(SHARED_ATTEST_KEY_ALIAS)) {
+                            ksLocal.deleteEntry(SHARED_ATTEST_KEY_ALIAS)
+                        }
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(SHARED_ATTEST_KEY_ALIAS, KeyProperties.PURPOSE_ATTEST_KEY)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setAttestationChallenge(chAttestShared)
+                                .build(),
+                        )
+                        kpg.generateKeyPair()
+                        ksLocal.containsAlias(SHARED_ATTEST_KEY_ALIAS)
+                    }.getOrDefault(false)
+                })
+            } else {
+                null
+            }
+            val use1Future = if (needPreUse1) {
+                keygenPool.submit(Callable {
+                    runCatching {
+                        val ksLocal = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        if (ksLocal.containsAlias(SHARED_USE1_ALIAS)) {
+                            ksLocal.deleteEntry(SHARED_USE1_ALIAS)
+                        }
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(SHARED_USE1_ALIAS, KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(chUse1Pre)
+                                .setMaxUsageCount(1)
+                                .build(),
+                        )
+                        val kp = kpg.generateKeyPair()
+                        val cert = ksLocal.getCertificateChain(SHARED_USE1_ALIAS)?.firstOrNull() as? X509Certificate
+                        val uKd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                        PreGeneratedUse1(ok = true, challenge = chUse1Pre, keyDesc = uKd, privateKey = kp.private)
+                    }.getOrNull()
+                })
+            } else {
+                null
+            }
+            val sentinelPreFuture = if (needPreSentinel) {
+                keygenPool.submit(Callable {
+                    runCatching {
+                        val fixedChallenge = "HoneyBadger-Sentinel-v2-Immutability".toByteArray(Charsets.UTF_8)
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(SENTINEL_ALIAS, KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(fixedChallenge)
+                                .build(),
+                        )
+                        kpg.generateKeyPair()
+                        true
+                    }.getOrDefault(false)
+                })
+            } else {
+                null
+            }
+
+            val teeEc1 = ec1Future?.let { runCatching { it.get() }.getOrElse { emptyAttempt } } ?: emptyAttempt
+            val teeRsa = rsaFuture?.let { runCatching { it.get() }.getOrElse { emptyAttempt } } ?: emptyAttempt
+            val sbAttempt = sbFuture?.let { runCatching { it.get() }.getOrElse { emptyAttempt } } ?: emptyAttempt
+            sharedAttestCreated = attestKeyFuture?.let { runCatching { it.get() }.getOrDefault(false) } ?: false
+            val preUse1 = use1Future?.let { runCatching { it.get() }.getOrNull() }
+            val preSentinelCreated = sentinelPreFuture?.let { runCatching { it.get() }.getOrDefault(false) } ?: false
+            keygenPool.shutdown()
+
+            val teeEc1GenMs = (teeEc1.genEndMs - teeEc1.genStartMs).coerceAtLeast(0L)
+            val sbGenMs = (sbAttempt.genEndMs - sbAttempt.genStartMs).coerceAtLeast(0L)
+            val rkpdSlowFallback = shouldUseRkpdBypassAttestKey(teeEc1GenMs, sharedAttestCreated)
+            val sbRkpdSlowFallback = sbAttempt.ok && sbGenMs >= RKPD_SLOW_THRESHOLD_MS
+            val rkpdBypassAttestAlias = if (rkpdSlowFallback) SHARED_ATTEST_KEY_ALIAS else null
+            if (rkpdSlowFallback) {
+                onStatusHint?.invoke("rkpd_fallback")
+            }
+
+            val teeEc2 = if (needSecondEc) {
+                runCatching { Thread.sleep(6L) }
+                runKeyProbe(
+                    alias = "hb_tee_ec_2",
+                    isRsa = false,
+                    strongBox = false,
+                    challenge = c2,
+                    sharedKs = sharedKs,
+                    attestKeyAlias = rkpdBypassAttestAlias,
+                )
+            } else {
+                emptyAttempt
+            }
 
         val primary = if (teeEc1.ok) teeEc1 else if (sbAttempt.ok) sbAttempt else teeRsa
         val kd = primary.keyDesc
@@ -626,9 +771,14 @@ object KeyAttestationHoneyBadger {
         // [A1] PURPOSE_ATTEST_KEY + setAttestKeyAlias Dual-Engine Split-Brain & Cross-Level
         // =====================================================================
         if (want("A1")) {
-            val hasAppAttestKey = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                pm.hasSystemFeature(PackageManager.FEATURE_KEYSTORE_APP_ATTEST_KEY)
-            findings += runProbeA1AttestKeySplit(teeEc1, teeKmVer, sbAttempt.ok, hasAppAttestKey, sharedKs)
+            findings += runProbeA1AttestKeySplit(
+                teeNorm = teeEc1,
+                teeKmVer = teeKmVer,
+                sbOk = sbAttempt.ok,
+                hasAppAttestKey = hasAppAttestKey,
+                sharedKs = sharedKs,
+                preCreatedAttestAlias = if (sharedAttestCreated) SHARED_ATTEST_KEY_ALIAS else null,
+            )
         }
 
         // =====================================================================
@@ -638,7 +788,18 @@ object KeyAttestationHoneyBadger {
             kd.teeEnforced.derStrictlyAscending && kd.swEnforced.derStrictlyAscending &&
             !kd.teeEnforced.nonCanonicalDer && !kd.swEnforced.nonCanonicalDer
         if (want("A3")) {
-            findings += evaluateA3DerAndDeviceProps(context, primary, teeEc1, teeEc2, kd, teeKmVer, firstApiLevel, binderJson, sharedKs)
+            findings += evaluateA3DerAndDeviceProps(
+                context = context,
+                primary = primary,
+                teeEc1 = teeEc1,
+                teeEc2 = teeEc2,
+                kd = kd,
+                teeKmVer = teeKmVer,
+                firstApiLevel = firstApiLevel,
+                binderJson = binderJson,
+                sharedKs = sharedKs,
+                rkpdBypassAttestAlias = rkpdBypassAttestAlias,
+            )
         }
 
         // =====================================================================
@@ -664,21 +825,34 @@ object KeyAttestationHoneyBadger {
                 primaryUnprovOrOffline = (!primary.ok && primary.chain.isEmpty() && isUnprovisionedOrOfflineRkpError(primary.error)),
                 primaryErr = primary.error,
             )
-            findings += runProbeA7SentinelWatchdog(context, sharedKs)
+            findings += runProbeA7SentinelWatchdog(context, sharedKs, preCreatedFreshly = preSentinelCreated)
         }
 
         // =====================================================================
         // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129B + maxUsage=1 + X25519 + Imported)
         // =====================================================================
+        var a6DirectUse1Kd: ParsedKeyDescription? = null
         if (want("A6")) {
-            findings += runProbeA6KeyMintBounds(teeKmVer, sharedKs)
+            val (a6Finding, u1Kd) = runProbeA6KeyMintBounds(
+                teeKmVer = teeKmVer,
+                sharedKs = sharedKs,
+                rkpdBypassAttestAlias = rkpdBypassAttestAlias,
+                preUse1 = preUse1,
+            )
+            preUse1Consumed = true
+            a6DirectUse1Kd = u1Kd
+            findings += a6Finding
         }
 
         // =====================================================================
         // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms
         // =====================================================================
         if (want("A5")) {
-            findings += runProbeA5StrongBoxLimits(hasSbFeature && sbAttempt.ok, sharedKs)
+            findings += runProbeA5StrongBoxLimits(
+                sbActive = hasSbFeature && sbAttempt.ok,
+                sharedKs = sharedKs,
+                sbRkpdSlowFallback = sbRkpdSlowFallback,
+            )
         }
 
         // =====================================================================
@@ -694,7 +868,13 @@ object KeyAttestationHoneyBadger {
         //       (H1 cert==chars, H1b EC==AES chars, H3a importWrappedKey diff, H4a maxUsage=1 diff)
         // =====================================================================
         if (want("A10")) {
-            findings += runProbeA10CharAndWrapDiff(context, sharedKs)
+            findings += runProbeA10CharAndWrapDiff(
+                context = context,
+                sharedKs = sharedKs,
+                primaryEc = if (teeEc1.ok && teeEc1.keystoreCharsJson.isNotEmpty()) teeEc1 else null,
+                sharedAttestAlias = if (sharedAttestCreated) SHARED_ATTEST_KEY_ALIAS else null,
+                a6DirectUse1Kd = a6DirectUse1Kd,
+            )
         }
 
         // =====================================================================
@@ -791,6 +971,15 @@ object KeyAttestationHoneyBadger {
         )
 
         return telemetry to findings
+        } finally {
+            keygenPool.shutdownNow()
+            if (sharedAttestCreated && sharedKs != null) {
+                runCatching { if (sharedKs.containsAlias(SHARED_ATTEST_KEY_ALIAS)) sharedKs.deleteEntry(SHARED_ATTEST_KEY_ALIAS) }
+            }
+            if (!preUse1Consumed && sharedKs != null) {
+                runCatching { if (sharedKs.containsAlias(SHARED_USE1_ALIAS)) sharedKs.deleteEntry(SHARED_USE1_ALIAS) }
+            }
+        }
     }
 
     // =========================================================================
@@ -802,6 +991,7 @@ object KeyAttestationHoneyBadger {
         sbOk: Boolean,
         hasAppAttestKey: Boolean,
         sharedKs: KeyStore?,
+        preCreatedAttestAlias: String? = null,
     ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || teeKmVer < 100 || !teeNorm.ok) {
@@ -859,7 +1049,8 @@ object KeyAttestationHoneyBadger {
         val rng = SecureRandom()
         val chAttest = ByteArray(32).also { rng.nextBytes(it) }
         val chChild = ByteArray(32).also { rng.nextBytes(it) }
-        val aliasAtt = "hb_a1_attest_key"
+        val aliasAtt = preCreatedAttestAlias ?: SHARED_ATTEST_KEY_ALIAS
+        val ownsAttestKey = (preCreatedAttestAlias == null)
         val aliasChild = "hb_a1_child_key"
         val aliasMix = "hb_a1_mixed_bad"
         val aliasCrossSb = "hb_a1_cross_sb"
@@ -881,19 +1072,22 @@ object KeyAttestationHoneyBadger {
         var oemX509Quirk = false
 
         try {
-            listOf(aliasAtt, aliasChild, aliasMix, aliasCrossSb).forEach {
+            val preClean = if (ownsAttestKey) listOf(aliasAtt, aliasChild, aliasMix, aliasCrossSb) else listOf(aliasChild, aliasMix, aliasCrossSb)
+            preClean.forEach {
                 runCatching { if (ks.containsAlias(it)) ks.deleteEntry(it) }
             }
 
-            // 1. Generate K_attest (PURPOSE_ATTEST_KEY ONLY)
-            val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-            kpg.initialize(
-                KeyGenParameterSpec.Builder(aliasAtt, KeyProperties.PURPOSE_ATTEST_KEY)
-                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setAttestationChallenge(chAttest)
-                    .build(),
-            )
-            kpg.generateKeyPair()
+            // 1. Generate K_attest (PURPOSE_ATTEST_KEY ONLY) unless pre-created in Phase 2A parallel batch
+            if (ownsAttestKey || !ks.containsAlias(aliasAtt)) {
+                val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                kpg.initialize(
+                    KeyGenParameterSpec.Builder(aliasAtt, KeyProperties.PURPOSE_ATTEST_KEY)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                        .setAttestationChallenge(chAttest)
+                        .build(),
+                )
+                kpg.generateKeyPair()
+            }
             val attChain = ks.getCertificateChain(aliasAtt)?.mapNotNull { it as? X509Certificate }.orEmpty()
             val attLeaf = attChain.firstOrNull()
             val attKd = attLeaf?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
@@ -1116,7 +1310,8 @@ object KeyAttestationHoneyBadger {
                 durationUs = (System.nanoTime() - t0) / 1000L,
             )
         } finally {
-            listOf(aliasAtt, aliasChild, aliasMix, aliasCrossSb).forEach {
+            val postClean = if (ownsAttestKey) listOf(aliasAtt, aliasChild, aliasMix, aliasCrossSb) else listOf(aliasChild, aliasMix, aliasCrossSb)
+            postClean.forEach {
                 runCatching { if (ks.containsAlias(it)) ks.deleteEntry(it) }
             }
         }
@@ -1135,6 +1330,7 @@ object KeyAttestationHoneyBadger {
         firstApiLevel: Int,
         binderJson: JSONObject,
         sharedKs: KeyStore?,
+        rkpdBypassAttestAlias: String? = null,
     ): List<HoneyBadgerFinding> {
         val out = mutableListOf<HoneyBadgerFinding>()
         val t0 = System.nanoTime()
@@ -1360,20 +1556,37 @@ object KeyAttestationHoneyBadger {
 
             if (ks != null) {
                 try {
-                    runCatching { if (ks.containsAlias(aliasDp)) ks.deleteEntry(aliasDp) }
-                    val ch = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                    val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpg.initialize(
-                        KeyGenParameterSpec.Builder(aliasDp, KeyProperties.PURPOSE_SIGN)
+                    fun runDevPropsKeygen(useAttestAlias: String?): ParsedKeyDescription? {
+                        runCatching { if (ks.containsAlias(aliasDp)) ks.deleteEntry(aliasDp) }
+                        val ch = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        val b = KeyGenParameterSpec.Builder(aliasDp, KeyProperties.PURPOSE_SIGN)
                             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                             .setDigests(KeyProperties.DIGEST_SHA256)
                             .setAttestationChallenge(ch)
                             .setDevicePropertiesAttestationIncluded(true)
-                            .build(),
-                    )
-                    kpg.generateKeyPair()
-                    val cert = ks.getCertificateChain(aliasDp)?.firstOrNull() as? X509Certificate
-                    dpKd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                        if (useAttestAlias != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            b.setAttestKeyAlias(useAttestAlias)
+                        }
+                        kpg.initialize(b.build())
+                        kpg.generateKeyPair()
+                        val cert = ks.getCertificateChain(aliasDp)?.firstOrNull() as? X509Certificate
+                        return cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                    }
+
+                    dpKd = if (rkpdBypassAttestAlias != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            runDevPropsKeygen(rkpdBypassAttestAlias)
+                        } catch (t: Throwable) {
+                            val msg = "${t.message}${formatThrowableCause(t)}"
+                            val isCannotAttestIds = msg.contains("-66") ||
+                                msg.contains("CANNOT_ATTEST_IDS", ignoreCase = true) ||
+                                msg.contains("device properties", ignoreCase = true)
+                            if (isCannotAttestIds) throw t else runDevPropsKeygen(null)
+                        }
+                    } else {
+                        runDevPropsKeygen(null)
+                    }
                     dpOk = (dpKd != null)
                 } catch (t: Throwable) {
                     dpErr = "${t.javaClass.simpleName}: ${t.message}"
@@ -1985,7 +2198,11 @@ object KeyAttestationHoneyBadger {
         }
     }
 
-    private fun runProbeA7SentinelWatchdog(context: Context, sharedKs: KeyStore?): HoneyBadgerFinding {
+    private fun runProbeA7SentinelWatchdog(
+        context: Context,
+        sharedKs: KeyStore?,
+        preCreatedFreshly: Boolean = false,
+    ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         val anchorFile = File(context.filesDir, "sentinel_anchor.json")
         val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
@@ -2005,7 +2222,7 @@ object KeyAttestationHoneyBadger {
 
         return try {
             val fixedChallenge = "HoneyBadger-Sentinel-v2-Immutability".toByteArray(Charsets.UTF_8)
-            var freshlyCreated = false
+            var freshlyCreated = preCreatedFreshly
             if (!ks.containsAlias(SENTINEL_ALIAS)) {
                 val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
                 kpg.initialize(
@@ -2185,7 +2402,12 @@ object KeyAttestationHoneyBadger {
     // =========================================================================
     // [A6] Phase 4A FIRST: KeyMint Protocol Bounds (0/128/129B + maxUsage=1 + X25519 + Imported)
     // =========================================================================
-    private fun runProbeA6KeyMintBounds(teeKmVer: Int, sharedKs: KeyStore?): HoneyBadgerFinding {
+    private fun runProbeA6KeyMintBounds(
+        teeKmVer: Int,
+        sharedKs: KeyStore?,
+        rkpdBypassAttestAlias: String? = null,
+        preUse1: PreGeneratedUse1? = null,
+    ): Pair<HoneyBadgerFinding, ParsedKeyDescription?> {
         val t0 = System.nanoTime()
         val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
@@ -2200,12 +2422,12 @@ object KeyAttestationHoneyBadger {
                 code = "A6",
                 phase = 4,
                 durationUs = (System.nanoTime() - t0) / 1000L,
-            )
+            ) to null
 
         val rng = SecureRandom()
         val aliases = listOf(
             "hb_a6_ch0", "hb_a6_ch128", "hb_a6_ch129", "hb_a6_ch512", "hb_a6_ch4096",
-            "hb_a6_use1", "hb_a6_x25519", "hb_a6_imp_aes",
+            SHARED_USE1_ALIAS, "hb_a6_x25519", "hb_a6_imp_aes",
         )
         val hard = mutableListOf<String>()
 
@@ -2217,6 +2439,7 @@ object KeyAttestationHoneyBadger {
         var use1Sign1Ok = false
         var use1Sign2Rejected = false
         var use1TagInTee = false
+        var use1KdOut: ParsedKeyDescription? = null
         var x25519Ok = false
         var x25519KuBad = false
         var importedOrigin = -1
@@ -2224,26 +2447,41 @@ object KeyAttestationHoneyBadger {
 
         try {
             // 1. Challenge length exact bounds: 0B, 128B must succeed; >=129B MUST be rejected on KeyMint>=100!
-            val p0 = runKeyProbe("hb_a6_ch0", isRsa = false, strongBox = false, challenge = ByteArray(0), sharedKs = ks)
+            val p0 = runKeyProbe(
+                "hb_a6_ch0", isRsa = false, strongBox = false, challenge = ByteArray(0),
+                sharedKs = ks, attestKeyAlias = rkpdBypassAttestAlias,
+            )
             ch0Ok = p0.ok && p0.keyDesc?.challenge?.isEmpty() == true
             val b128 = ByteArray(128).also { rng.nextBytes(it) }
-            val p128 = runKeyProbe("hb_a6_ch128", isRsa = false, strongBox = false, challenge = b128, sharedKs = ks)
+            val p128 = runKeyProbe(
+                "hb_a6_ch128", isRsa = false, strongBox = false, challenge = b128,
+                sharedKs = ks, attestKeyAlias = rkpdBypassAttestAlias,
+            )
             ch128Ok = p128.ok && p128.keyDesc?.challenge?.contentEquals(b128) == true
             if (teeKmVer >= 100) {
                 val b129 = ByteArray(129).also { rng.nextBytes(it) }
-                val p129 = runKeyProbe("hb_a6_ch129", isRsa = false, strongBox = false, challenge = b129, sharedKs = ks)
+                val p129 = runKeyProbe(
+                    "hb_a6_ch129", isRsa = false, strongBox = false, challenge = b129,
+                    sharedKs = ks, attestKeyAlias = rkpdBypassAttestAlias,
+                )
                 ch129Rejected = !p129.ok
                 if (!ch129Rejected) {
                     hard += "129B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B hard limit!)"
                     // Only probe 512B/4096B when 129B leaked (short-circuit saves 2 KeyMint ops on clean hardware!)
                     val b512 = ByteArray(512).also { rng.nextBytes(it) }
-                    val p512 = runKeyProbe("hb_a6_ch512", isRsa = false, strongBox = false, challenge = b512, sharedKs = ks)
+                    val p512 = runKeyProbe(
+                        "hb_a6_ch512", isRsa = false, strongBox = false, challenge = b512,
+                        sharedKs = ks, attestKeyAlias = rkpdBypassAttestAlias,
+                    )
                     ch512Rejected = !p512.ok
                     if (!ch512Rejected) {
                         hard += "512B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
                     }
                     val b4096 = ByteArray(4096).also { rng.nextBytes(it) }
-                    val p4096 = runKeyProbe("hb_a6_ch4096", isRsa = false, strongBox = false, challenge = b4096, sharedKs = ks)
+                    val p4096 = runKeyProbe(
+                        "hb_a6_ch4096", isRsa = false, strongBox = false, challenge = b4096,
+                        sharedKs = ks, attestKeyAlias = rkpdBypassAttestAlias,
+                    )
                     ch4096Rejected = !p4096.ok
                     if (!ch4096Rejected) {
                         hard += "4096B attestation challenge unexpectedly ACCEPTED (violates KeyMint 128B limit!)"
@@ -2254,42 +2492,55 @@ object KeyAttestationHoneyBadger {
                 }
             }
 
-            // 2. Single-use key: setMaxUsageCount(1) (API 31+)
+            // 2. Single-use key: setMaxUsageCount(1) (API 31+, reuses pre-generated direct key if available!)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 runCatching {
-                    val ch = ByteArray(16).also { rng.nextBytes(it) }
-                    val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpg.initialize(
-                        KeyGenParameterSpec.Builder("hb_a6_use1", KeyProperties.PURPOSE_SIGN)
-                            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                            .setDigests(KeyProperties.DIGEST_SHA256)
-                            .setAttestationChallenge(ch)
-                            .setMaxUsageCount(1)
-                            .build(),
-                    )
-                    val kp = kpg.generateKeyPair()
-                    val cert = ks.getCertificateChain("hb_a6_use1")?.firstOrNull() as? X509Certificate
-                    val uKd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                    val ch: ByteArray
+                    val uKd: ParsedKeyDescription?
+                    val fallbackPriv: PrivateKey?
+                    if (preUse1 != null && preUse1.ok && ks.containsAlias(SHARED_USE1_ALIAS)) {
+                        ch = preUse1.challenge
+                        uKd = preUse1.keyDesc
+                        fallbackPriv = preUse1.privateKey
+                    } else {
+                        ch = ByteArray(16).also { rng.nextBytes(it) }
+                        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpg.initialize(
+                            KeyGenParameterSpec.Builder(SHARED_USE1_ALIAS, KeyProperties.PURPOSE_SIGN)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setDigests(KeyProperties.DIGEST_SHA256)
+                                .setAttestationChallenge(ch)
+                                .setMaxUsageCount(1)
+                                .build(),
+                        )
+                        val kp = kpg.generateKeyPair()
+                        val cert = ks.getCertificateChain(SHARED_USE1_ALIAS)?.firstOrNull() as? X509Certificate
+                        uKd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                        fallbackPriv = kp.private
+                    }
+                    use1KdOut = uKd
                     use1TagInTee = (uKd?.teeEnforced?.usageCountLimit == 1)
-                    val priv = (ks.getKey("hb_a6_use1", null) as? PrivateKey) ?: kp.private
-                    use1Sign1Ok = runCatching {
-                        Signature.getInstance("SHA256withECDSA").run {
-                            initSign(priv)
-                            update(ch)
-                            sign().isNotEmpty()
+                    val priv = (ks.getKey(SHARED_USE1_ALIAS, null) as? PrivateKey) ?: fallbackPriv
+                    if (priv != null) {
+                        use1Sign1Ok = runCatching {
+                            Signature.getInstance("SHA256withECDSA").run {
+                                initSign(priv)
+                                update(ch)
+                                sign().isNotEmpty()
+                            }
+                        }.getOrDefault(false)
+                        val sign2Ok = runCatching {
+                            val p2 = (ks.getKey(SHARED_USE1_ALIAS, null) as? PrivateKey) ?: fallbackPriv
+                            Signature.getInstance("SHA256withECDSA").run {
+                                initSign(p2)
+                                update(ch)
+                                sign().isNotEmpty()
+                            }
+                        }.getOrDefault(false)
+                        use1Sign2Rejected = !sign2Ok
+                        if (use1Sign1Ok && !use1Sign2Rejected) {
+                            hard += "setMaxUsageCount(1) key signed TWICE without invalidation!"
                         }
-                    }.getOrDefault(false)
-                    val sign2Ok = runCatching {
-                        val p2 = (ks.getKey("hb_a6_use1", null) as? PrivateKey) ?: kp.private
-                        Signature.getInstance("SHA256withECDSA").run {
-                            initSign(p2)
-                            update(ch)
-                            sign().isNotEmpty()
-                        }
-                    }.getOrDefault(false)
-                    use1Sign2Rejected = !sign2Ok
-                    if (use1Sign1Ok && !use1Sign2Rejected) {
-                        hard += "setMaxUsageCount(1) key signed TWICE without invalidation!"
                     }
                 }
             }
@@ -2299,12 +2550,13 @@ object KeyAttestationHoneyBadger {
                 runCatching {
                     val ch = ByteArray(16).also { rng.nextBytes(it) }
                     val kpgX = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpgX.initialize(
-                        KeyGenParameterSpec.Builder("hb_a6_x25519", KeyProperties.PURPOSE_AGREE_KEY)
-                            .setAlgorithmParameterSpec(ECGenParameterSpec("x25519"))
-                            .setAttestationChallenge(ch)
-                            .build(),
-                    )
+                    val xBuilder = KeyGenParameterSpec.Builder("hb_a6_x25519", KeyProperties.PURPOSE_AGREE_KEY)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("x25519"))
+                        .setAttestationChallenge(ch)
+                    if (rkpdBypassAttestAlias != null) {
+                        xBuilder.setAttestKeyAlias(rkpdBypassAttestAlias)
+                    }
+                    kpgX.initialize(xBuilder.build())
                     kpgX.generateKeyPair()
                     val cert = ks.getCertificateChain("hb_a6_x25519")?.firstOrNull() as? X509Certificate
                     if (cert != null) {
@@ -2416,13 +2668,17 @@ object KeyAttestationHoneyBadger {
                 durationUs = dur,
                 rawEvidence = raw,
             )
-        }
+        } to use1KdOut
     }
 
     // =========================================================================
     // [A5] Phase 4A LAST: StrongBox Prohibited Algorithms
     // =========================================================================
-    private fun runProbeA5StrongBoxLimits(sbActive: Boolean, sharedKs: KeyStore?): HoneyBadgerFinding {
+    private fun runProbeA5StrongBoxLimits(
+        sbActive: Boolean,
+        sharedKs: KeyStore?,
+        sbRkpdSlowFallback: Boolean = false,
+    ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         if (!sbActive || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             return HoneyBadgerFinding(
@@ -2470,14 +2726,12 @@ object KeyAttestationHoneyBadger {
             //    P-384 is Tier-2 heuristic to stay forward-compatible with future StrongBox SE profiles)
             p384Accepted = runCatching {
                 val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                kpg.initialize(
-                    KeyGenParameterSpec.Builder("hb_a5_sb_p384", KeyProperties.PURPOSE_SIGN)
-                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp384r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA384)
-                        .setAttestationChallenge(ch)
-                        .setIsStrongBoxBacked(true)
-                        .build(),
-                )
+                val b = KeyGenParameterSpec.Builder("hb_a5_sb_p384", KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp384r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA384)
+                    .setIsStrongBoxBacked(true)
+                if (!sbRkpdSlowFallback) b.setAttestationChallenge(ch)
+                kpg.initialize(b.build())
                 kpg.generateKeyPair()
                 true
             }.getOrDefault(false)
@@ -2485,15 +2739,13 @@ object KeyAttestationHoneyBadger {
 
             rsa4096Accepted = runCatching {
                 val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
-                kpg.initialize(
-                    KeyGenParameterSpec.Builder("hb_a5_sb_rsa4096", KeyProperties.PURPOSE_SIGN)
-                        .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(4096, RSAKeyGenParameterSpec.F4))
-                        .setDigests(KeyProperties.DIGEST_SHA256)
-                        .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
-                        .setAttestationChallenge(ch)
-                        .setIsStrongBoxBacked(true)
-                        .build(),
-                )
+                val b = KeyGenParameterSpec.Builder("hb_a5_sb_rsa4096", KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(RSAKeyGenParameterSpec(4096, RSAKeyGenParameterSpec.F4))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1)
+                    .setIsStrongBoxBacked(true)
+                if (!sbRkpdSlowFallback) b.setAttestationChallenge(ch)
+                kpg.initialize(b.build())
                 kpg.generateKeyPair()
                 true
             }.getOrDefault(false)
@@ -2502,13 +2754,11 @@ object KeyAttestationHoneyBadger {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 x25519Accepted = runCatching {
                     val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpg.initialize(
-                        KeyGenParameterSpec.Builder("hb_a5_sb_x25519", KeyProperties.PURPOSE_AGREE_KEY)
-                            .setAlgorithmParameterSpec(ECGenParameterSpec("x25519"))
-                            .setAttestationChallenge(ch)
-                            .setIsStrongBoxBacked(true)
-                            .build(),
-                    )
+                    val b = KeyGenParameterSpec.Builder("hb_a5_sb_x25519", KeyProperties.PURPOSE_AGREE_KEY)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("x25519"))
+                        .setIsStrongBoxBacked(true)
+                    if (!sbRkpdSlowFallback) b.setAttestationChallenge(ch)
+                    kpg.initialize(b.build())
                     kpg.generateKeyPair()
                     true
                 }.getOrDefault(false)
@@ -2586,6 +2836,8 @@ object KeyAttestationHoneyBadger {
         strongBox: Boolean,
         challenge: ByteArray,
         sharedKs: KeyStore? = null,
+        attestKeyAlias: String? = null,
+        captureKeyChars: Boolean = false,
     ): ProbeAttempt {
         val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
             .getOrElse { return ProbeAttempt(false, emptyList(), null, false, challenge, "KeyStore load: ${it.message}") }
@@ -2605,6 +2857,9 @@ object KeyAttestationHoneyBadger {
             if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 builder.setIsStrongBoxBacked(true)
             }
+            if (attestKeyAlias != null && !strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAttestKeyAlias(attestKeyAlias)
+            }
             val tBefore = System.currentTimeMillis()
             val kp = kpg.apply { initialize(builder.build()) }.generateKeyPair()
             val tAfter = System.currentTimeMillis()
@@ -2613,6 +2868,12 @@ object KeyAttestationHoneyBadger {
                 .orEmpty()
             if (rawChain.isEmpty()) {
                 return ProbeAttempt(false, emptyList(), null, false, challenge, "empty cert chain")
+            }
+
+            val capturedChars = if (captureKeyChars) {
+                runCatching { ProbeBridge.nativeGetKeystoreKeyChars(alias) }.getOrDefault("")
+            } else {
+                ""
             }
 
             var kiSec = -1
@@ -2659,6 +2920,7 @@ object KeyAttestationHoneyBadger {
                 keyInfoPurposes = kiPurposes,
                 genStartMs = tBefore,
                 genEndMs = tAfter,
+                keystoreCharsJson = capturedChars,
             )
         } catch (e: StrongBoxUnavailableException) {
             ProbeAttempt(false, emptyList(), null, false, challenge, "StrongBoxUnavailableException")
@@ -3706,7 +3968,13 @@ object KeyAttestationHoneyBadger {
             errSummary.contains("Invalid key blob", ignoreCase = true)
     }
 
-    private fun runProbeA10CharAndWrapDiff(context: Context, sharedKs: KeyStore?): HoneyBadgerFinding {
+    private fun runProbeA10CharAndWrapDiff(
+        context: Context,
+        sharedKs: KeyStore?,
+        primaryEc: ProbeAttempt? = null,
+        sharedAttestAlias: String? = null,
+        a6DirectUse1Kd: ParsedKeyDescription? = null,
+    ): HoneyBadgerFinding {
         val t0 = System.nanoTime()
         val ks = sharedKs ?: runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }.getOrNull()
             ?: return HoneyBadgerFinding(
@@ -3767,21 +4035,30 @@ object KeyAttestationHoneyBadger {
             // -----------------------------------------------------------------
             // 1. [H1 + H1b] Attested EC cert hwEnforced vs Keystore2 getKeyEntry TEE chars,
             //    and EC TEE chars vs AES TEE chars (same boot & security level)
+            //    Reuses primary hb_tee_ec_1 cert + captured chars when available (saves 1 full direct keygen!)
             // -----------------------------------------------------------------
             runCatching {
-                val ch = ByteArray(24).also { rng.nextBytes(it) }
-                val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                kpg.initialize(
-                    KeyGenParameterSpec.Builder("hb_a10_ec", KeyProperties.PURPOSE_SIGN)
-                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                        .setDigests(KeyProperties.DIGEST_SHA256)
-                        .setAttestationChallenge(ch)
-                        .build(),
-                )
-                kpg.generateKeyPair()
-                val cert = ks.getCertificateChain("hb_a10_ec")?.firstOrNull() as? X509Certificate
-                val kd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
-                val hw = kd?.teeEnforced
+                val hw: ParsedAuthList?
+                val ecRaw: String
+                if (primaryEc != null && primaryEc.ok && primaryEc.keystoreCharsJson.isNotEmpty()) {
+                    hw = primaryEc.keyDesc?.teeEnforced
+                    ecRaw = primaryEc.keystoreCharsJson
+                } else {
+                    val ch = ByteArray(24).also { rng.nextBytes(it) }
+                    val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                    kpg.initialize(
+                        KeyGenParameterSpec.Builder("hb_a10_ec", KeyProperties.PURPOSE_SIGN)
+                            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                            .setDigests(KeyProperties.DIGEST_SHA256)
+                            .setAttestationChallenge(ch)
+                            .build(),
+                    )
+                    kpg.generateKeyPair()
+                    val cert = ks.getCertificateChain("hb_a10_ec")?.firstOrNull() as? X509Certificate
+                    val kd = cert?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                    hw = kd?.teeEnforced
+                    ecRaw = runCatching { ProbeBridge.nativeGetKeystoreKeyChars("hb_a10_ec") }.getOrDefault("{}")
+                }
                 if (hw != null) {
                     ecCertLevels = JSONObject().apply {
                         put("osVer", hw.osVersion ?: -1)
@@ -3790,7 +4067,6 @@ object KeyAttestationHoneyBadger {
                         put("bootPl", hw.bootPatchLevel ?: -1)
                     }
                 }
-                val ecRaw = runCatching { ProbeBridge.nativeGetKeystoreKeyChars("hb_a10_ec") }.getOrDefault("{}")
                 ecCharsJson = runCatching { JSONObject(ecRaw) }.getOrElse { JSONObject() }
 
                 val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -3857,19 +4133,26 @@ object KeyAttestationHoneyBadger {
 
             // -----------------------------------------------------------------
             // 2. [H3a + H4a] App-Attest-Key Differential (API 31+ & FEATURE_KEYSTORE_APP_ATTEST_KEY)
+            //    Reuses Phase 2A/A1 shared PURPOSE_ATTEST_KEY and A6 direct maxUsage=1 key!
             // -----------------------------------------------------------------
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && hasAppAttestKey) {
-                runCatching {
-                    val chAk = ByteArray(24).also { rng.nextBytes(it) }
-                    val kpgAk = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    kpgAk.initialize(
-                        KeyGenParameterSpec.Builder("hb_a10_ak", KeyProperties.PURPOSE_ATTEST_KEY)
-                            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                            .setAttestationChallenge(chAk)
-                            .build(),
-                    )
-                    kpgAk.generateKeyPair()
-                    akOk = ks.containsAlias("hb_a10_ak")
+                val effectiveAkAlias = if (sharedAttestAlias != null && ks.containsAlias(sharedAttestAlias)) {
+                    akOk = true
+                    sharedAttestAlias
+                } else {
+                    runCatching {
+                        val chAk = ByteArray(24).also { rng.nextBytes(it) }
+                        val kpgAk = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                        kpgAk.initialize(
+                            KeyGenParameterSpec.Builder("hb_a10_ak", KeyProperties.PURPOSE_ATTEST_KEY)
+                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                .setAttestationChallenge(chAk)
+                                .build(),
+                        )
+                        kpgAk.generateKeyPair()
+                        akOk = ks.containsAlias("hb_a10_ak")
+                    }
+                    "hb_a10_ak"
                 }
 
                 if (akOk) {
@@ -3895,7 +4178,7 @@ object KeyAttestationHoneyBadger {
                                 .setDigests(KeyProperties.DIGEST_SHA256)
                                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
                                 .setBlockModes(KeyProperties.BLOCK_MODE_ECB)
-                                .setAttestKeyAlias("hb_a10_ak")
+                                .setAttestKeyAlias(effectiveAkAlias)
                                 .setAttestationChallenge(chExp)
                                 .build(),
                         )
@@ -3954,18 +4237,20 @@ object KeyAttestationHoneyBadger {
                     // [H4a] setMaxUsageCount(1) TEE enforcement differential: direct vs attest-key-attested
                     runCatching {
                         val kpgU1 = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                        val ch1 = ByteArray(16).also { rng.nextBytes(it) }
-                        kpgU1.initialize(
-                            KeyGenParameterSpec.Builder("hb_a10_u1_direct", KeyProperties.PURPOSE_SIGN)
-                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                                .setDigests(KeyProperties.DIGEST_SHA256)
-                                .setAttestationChallenge(ch1)
-                                .setMaxUsageCount(1)
-                                .build(),
-                        )
-                        kpgU1.generateKeyPair()
-                        val kd1 = (ks.getCertificateChain("hb_a10_u1_direct")?.firstOrNull() as? X509Certificate)
-                            ?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                        val kd1 = a6DirectUse1Kd ?: run {
+                            val ch1 = ByteArray(16).also { rng.nextBytes(it) }
+                            kpgU1.initialize(
+                                KeyGenParameterSpec.Builder("hb_a10_u1_direct", KeyProperties.PURPOSE_SIGN)
+                                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                    .setDigests(KeyProperties.DIGEST_SHA256)
+                                    .setAttestationChallenge(ch1)
+                                    .setMaxUsageCount(1)
+                                    .build(),
+                            )
+                            kpgU1.generateKeyPair()
+                            (ks.getCertificateChain("hb_a10_u1_direct")?.firstOrNull() as? X509Certificate)
+                                ?.getExtensionValue(ATTESTATION_OID)?.let { parseKeyDescriptionFromExtension(it) }
+                        }
 
                         val ch2 = ByteArray(16).also { rng.nextBytes(it) }
                         kpgU1.initialize(
@@ -3973,7 +4258,7 @@ object KeyAttestationHoneyBadger {
                                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                                 .setDigests(KeyProperties.DIGEST_SHA256)
                                 .setAttestationChallenge(ch2)
-                                .setAttestKeyAlias("hb_a10_ak")
+                                .setAttestKeyAlias(effectiveAkAlias)
                                 .setMaxUsageCount(1)
                                 .build(),
                         )

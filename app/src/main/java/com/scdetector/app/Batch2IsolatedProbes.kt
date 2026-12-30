@@ -199,7 +199,7 @@ object Batch2IsolatedRunner {
             appCtx.bindService(
                 Intent(appCtx, ProbeB2Service::class.java),
                 conn,
-                Context.BIND_AUTO_CREATE,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
             )
         }.getOrDefault(false)
 
@@ -413,7 +413,7 @@ object Batch2IsolatedRunner {
             appCtx.bindService(
                 Intent(appCtx, ProbeIsolatedService::class.java),
                 conn,
-                Context.BIND_AUTO_CREATE,
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
             )
         }.getOrDefault(false)
 

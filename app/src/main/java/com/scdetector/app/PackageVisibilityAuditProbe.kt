@@ -673,6 +673,7 @@ object PackageVisibilityAuditProbe {
                 // Scan full active app UID range 10000..10999 so recently installed high UIDs are ALWAYS covered!
                 val allLiveHidden = ArrayList<Int>(128)
                 for (u in (userBase + 10000) until (userBase + 11000)) {
+                    if ((u and 31) == 0 && !withinBudget(reserveMs = 180L)) break
                     if (u == myUid) continue
                     val pr = runCatching { gateway.getPriorityUser(u) }.getOrDefault(-1)
                     if (pr >= 0) {

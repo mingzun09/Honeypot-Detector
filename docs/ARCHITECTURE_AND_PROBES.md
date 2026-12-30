@@ -17,7 +17,7 @@
 3. 对自身 UID 调用 `setpriority(PRIO_USER, my_uid, +10)` 会永久降低本进程调度优先级（改传 `-20` 可在 `find_user()` 之后因权限不足返回 `-EACCES`，达到零副作用的等效观测）；
 4. 并发 `Signature.initSign()` 的硬件槽位压测若先于常规密钥证明运行，会触发安全芯片 LRU 驱逐，干扰正常密钥操作。
 
-因此 `v2.6.3` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、跨架构系统调用层 [hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（兼容 `arm64-v8a` / `armeabi-v7a` / `x86_64`，零 `libc++`/`__cxa_atexit` 自污染）：Phase 0–1 先冻结现场，再由 `HoneypotViewModel` 并发扇出独立的 Binder / 隔离进程引擎，兼顾零自污染与 50%–70% 提速。
+因此 `v2.6.4` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、跨架构系统调用层 [hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 与 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中强制实施以下拓扑序（兼容 `arm64-v8a` / `armeabi-v7a` / `x86_64`，零 `libc++`/`__cxa_atexit` 自污染）：Phase 0–1 先冻结现场，再由 `HoneypotViewModel` 带独立超时看门狗并发扇出各 Binder / 隔离进程引擎；同时对全部 `fork()` 子进程施加 `WNOHANG`/`SIGKILL` 硬超时，对 Phase 2A 直连密钥并行重叠并在系统 RKP 网络超时回退时自动启用已验证硬件 `setAttestKeyAlias` 加速。
 
 | 阶段 | 模式 | 执行内容与隔离机制 | 消费的检测项 |
 | :--- | :--- | :--- | :--- |

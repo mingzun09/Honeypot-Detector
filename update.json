@@ -1,24 +1,24 @@
 {
-  "version": "2.6.3",
-  "versionCode": 263,
-  "tag": "v2.6.3",
+  "version": "2.6.4",
+  "versionCode": 264,
+  "tag": "v2.6.4",
   "releaseDate": "2026-12-30",
   "minSdk": 28,
   "abi": "arm64-v8a,armeabi-v7a,x86_64",
-  "apkName": "HoneypotDetector-v2.6.3-multiabi.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.3/HoneypotDetector-v2.6.3-multiabi.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.3",
-  "sha256": "4375f53f2718f3812097b25e8cd77bff45c910d9b17fed360c820d605eaea063",
+  "apkName": "HoneypotDetector-v2.6.4-multiabi.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.4/HoneypotDetector-v2.6.4-multiabi.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.4",
+  "sha256": "5f4b8465bf74dd31aded453a68835f546c56d7d8eba2cf24c1b94b746771a9a4",
   "changelog": {
     "zh": [
-      "新增 Phase-5 探针 [B17] 应用可见性时序与存储元数据联合审计（总探针数升至 54 项，致谢社区 Issue #3 @QiuVQ67）：采用 AOSP 无客户端缓存公开 API（getPackageUid / getNameForUid）绕过 PropertyInvalidatedCache，结合 1A 定向高危包交错 ABBA 漏斗（MAD 自校准 + 2x40 对 75%+ 胜率复核）与 1B 活体第三方 UID 单峰右尾离群检验（免疫 Android 11+ 原生 AppsFilter 固有开销，总耗时 ~260ms）",
-      "[B17] 同步集成 /data/app 文件系统元数据下界校验（兼容 Android 9-10 与 11-18 目录布局，无 QUERY_ALL_PACKAGES 零误报）与外部存储 Android/{data,obb} 双阴性 ENOENT 自校准探测（单通道降级 Tier-2 防卸载残留误报，与 1A 命中同包时联合升级 Tier-1），并按序排布在 B8/B16 之后消除 PMS 自竞争",
-      "修复 [B16] 通道 3 重打包 ZIP 1980/1981 时间戳判定在 UTC+8 等时区的边界偏移；通过全部 39 项 JVM 单元测试、95 项 ARM64 原生单测与 Release Lint 0 错误校验"
+      "修复在网络受限且设备 TEE RKP 密钥池耗尽时扫描耗时拉长（长达 ~96s 看似一直探测中）的问题：消除 A10 与前序阶段 3 处完全重复的直连密钥生成，并行重叠 Phase 2A 必要直连密钥，并在命中 rkpd 网络超时回退（>=1500ms）时自动将 A2/A3/A6 子探测切至已验证硬件 setAttestKeyAlias 加速（零精度损失，实机从 96.0s 降至 ~5.7s）",
+      "补齐全链路防卡死看门狗与后台高负载防护：HoneypotViewModel 新增脱离 coroutineScope 阻塞死等的单引擎独立硬超时；Native C++20 全部 6 处 fork() 子进程接入 WNOHANG 退避轮询与超时 SIGKILL 回收及 poll() 限时管道读；AppZygote cgroup 复核增加 400ms 封顶；子服务绑定补充 BIND_IMPORTANT；B17 活体 UID 扫描内嵌墙钟预算检查",
+      "扫描中卡片新增实时阶段文案与秒级计时提示（触发 RKP 回退加速时明确告知），同步更新首页卡片为 54 项检测描述；通过全部 40 项 JVM 单测、95 项原生单测与 Release Lint 0 错误校验"
     ],
     "en": [
-      "Added Phase-5 probe [B17] Package Visibility Timing & Storage Metadata Audit (54 total probes; community Issue #3 contribution by @QiuVQ67): uses uncached public PackageManager APIs (getPackageUid / getNameForUid) to bypass PropertyInvalidatedCache, combining 1A targeted high-risk ABBA funnel (MAD self-calibration + 2x40-pair >=75% win-rate confirmation) with 1B unimodal live third-party UID right-tail outlier detection (immune to stock Android 11+ AppsFilter overhead; ~260ms total)",
-      "[B17] integrates zero-permission /data/app VFS metadata lower-bound invariants (supporting Android 9-10 and 11-18 layouts with 0% FP without QUERY_ALL_PACKAGES) and self-calibrated external storage Android/{data,obb} ENOENT checks (standalone Tier-2 for uninstall-residue safety; joint escalation to Tier-1 when corroborated with 1A on the same package), scheduled strictly after B8/B16 to prevent PMS contention",
-      "Fixed timezone boundary handling in [B16] Channel 3 1980/1981 repack ZIP epoch detection across UTC+8 and global offsets; passes 39 JVM unit tests, 95 native ARM64 tests, and 0 Release Lint errors"
+      "Fixed prolonged scans (~96s appearing stuck on 'Scanning') on restricted networks with exhausted TEE RKP key pools: eliminated 3 duplicate direct keygens in A10, overlapped required Phase 2A direct keygens concurrently, and added adaptive setAttestKeyAlias hardware-attestation acceleration when rkpd network fallback (>=1500ms) is detected (zero accuracy loss; real-device time reduced from 96.0s to ~5.7s)",
+      "Added end-to-end anti-hang watchdogs and high-background-load hardening: non-blocking per-engine hard timeouts in HoneypotViewModel, bounded WNOHANG + SIGKILL waitpid and poll() pipe timeouts across all 6 native fork() probes, 400ms cap in AppZygote cgroup recheck, BIND_IMPORTANT on probe services, and wall-budget checks in B17 live-UID discovery",
+      "Added live phase status and elapsed seconds to the scanning card (with explicit RKPD fallback acceleration notice) and updated intro card copy to 54 probes; passes 40 JVM unit tests, 95 native tests, and 0 Release Lint errors"
     ]
   }
 }

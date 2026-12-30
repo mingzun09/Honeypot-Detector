@@ -520,7 +520,12 @@ private fun HoneypotApp(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (isRunning) {
-                    item(key = "scanning") { ExpressiveScanningCard() }
+                    item(key = "scanning") {
+                        ExpressiveScanningCard(
+                            stageKey = uiState.scanStageKey,
+                            elapsedSec = uiState.scanElapsedSec,
+                        )
+                    }
                 }
 
                 if (errorMsg != null) {

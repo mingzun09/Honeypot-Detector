@@ -39,13 +39,17 @@
     <string name="empty_filter_msg">当前筛选条件下无异常项。</string>
 
     <string name="scanning_title">正在执行 6 阶段蜜罐探针流水线</string>
+    <string name="scanning_title_elapsed_fmt">正在执行 6 阶段探针流水线 · %1$ds</string>
     <string name="scanning_subtitle">依次执行零污染快照、VFS、KeyMint 矩阵、Binder AIDL 与隔离进程探测…</string>
+    <string name="scanning_stage_native">阶段 1 · 正在冻结零污染进程快照、只读文件系统与内核边界…</string>
+    <string name="scanning_stage_fanout">阶段 2 · 正在并发执行 KeyMint 证明、生物密钥、服务与隔离进程探测…</string>
+    <string name="scanning_stage_rkpd_fallback">检测到系统 RKP 网络超时回退，已自动启用硬件证明密钥加速…</string>
     <string name="intro_title">无 Root 蜜罐系统完整性研究</string>
-    <string name="intro_subtitle">4 大技术域 · 39 组探针 · 50 项检测 · 6 阶段零污染流水线</string>
-    <string name="intro_pillar_att_title">硬件证明与密钥链 (A1–A9)</string>
-    <string name="intro_pillar_att_desc">证明密钥双引擎、2016–2026 官方硬件根与 1,822 条离线吊销表、远程配置 CBOR、API 36 模块摘要与 APEX 闭环、启动态判别、原生密钥库 AIDL 与操作句柄生命周期审计。</string>
-    <string name="intro_pillar_zygisk_title">运行时、进程空间与系统服务 (B1–B15)</string>
-    <string name="intro_pillar_zygisk_desc">核心共享库脏页/代码段/符号表、CFI 影子页残影、编译守护抽象套接字、信号处理器归属、隔离视角与优先级边界响应、方法/代理完整性与多服务可见性一致性。</string>
+    <string name="intro_subtitle">4 大技术域 · 54 项检测 · 6 阶段零污染流水线</string>
+    <string name="intro_pillar_att_title">硬件证明与密钥链 (A1–A11)</string>
+    <string name="intro_pillar_att_desc">证明密钥双引擎、2016–2026 官方硬件根与 1,828 条离线吊销表、远程配置 CBOR、API 36 模块摘要与 APEX 闭环、密钥库操作句柄与 SOTER 生物密钥协议审计。</string>
+    <string name="intro_pillar_zygisk_title">运行时、进程空间与系统服务 (B1–B17)</string>
+    <string name="intro_pillar_zygisk_desc">核心共享库脏页/代码段/符号表、CFI 影子页、编译守护套接字、信号处理器归属、隔离视角与早期读写记账、安装会话及可见性时序联合审计。</string>
     <string name="intro_pillar_ksu_title">挂载拓扑、文件系统与内核底座 (C1–C9 · D1–D6)</string>
     <string name="intro_pillar_ksu_desc">只读分区元数据与物理布局、挂载拓扑与挂载间隙、句柄与事件监控底层设备号、目录定位幂等性、预加载页内容比对、隔离孵化器策略、属性共享内存与策略时间戳断层。</string>
 

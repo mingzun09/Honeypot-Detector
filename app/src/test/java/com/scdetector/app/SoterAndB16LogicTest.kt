@@ -490,4 +490,13 @@ class SoterAndB16LogicTest {
         assertEquals(listOf("org.example.custommgr"), merged.tier1Hits)
         assertTrue(merged.tier2Hits.isEmpty())
     }
+
+    @Test
+    fun rkpdSlowFallbackBypassGate() {
+        assertFalse(KeyAttestationHoneyBadger.shouldUseRkpdBypassAttestKey(teeEc1GenMs = 45L, sharedAttestReady = true))
+        assertFalse(KeyAttestationHoneyBadger.shouldUseRkpdBypassAttestKey(teeEc1GenMs = 1499L, sharedAttestReady = true))
+        assertTrue(KeyAttestationHoneyBadger.shouldUseRkpdBypassAttestKey(teeEc1GenMs = 1500L, sharedAttestReady = true))
+        assertTrue(KeyAttestationHoneyBadger.shouldUseRkpdBypassAttestKey(teeEc1GenMs = 6550L, sharedAttestReady = true))
+        assertFalse(KeyAttestationHoneyBadger.shouldUseRkpdBypassAttestKey(teeEc1GenMs = 6550L, sharedAttestReady = false))
+    }
 }
