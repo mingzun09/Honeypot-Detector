@@ -25,7 +25,7 @@
 - **`reveny/Android-Native-Root-Detector` 公開 Issue**：OPLUS ColorOS `/system_ext/*/oplusex/*`・`/product/*` `overlay-overlay`・`/mnt/opex` の正規マウント誤検知事例から 4 条件 RO `overlay` ホワイトリストを抽出。
 - **`vvb2060/KeyAttestation`・`eltavine/Duck-Detector-Refactoring` 公開リポジトリ／Issue**：Xiaomi `-74`、中国版 MediaTek 未プロビジョニング RKP StrongBox、MediaTek KeyMint 3.0 `K_attest` テンプレート特性、Samsung Knox / 非 GMS Huawei ルート差、RKP `OID .30`、Google 旧ルート `f92009e853b6b045` 期限切れ免除。
 - **Google 公式 Key Attestation 失効リスト（`https://android.googleapis.com/attestation/status`）および API 36 `KeyStoreManager` 仕様**：`assets/attestation_status_snapshot.json`（1,828 件）内蔵および `getSupplementaryAttestationInfo(MODULE_HASH)` 照合。
-- **コミュニティ貢献・Issue 提案への謝辞**：[Issue #2](https://github.com/mingzun09/Honeypot-Detector/issues/2) にて Oplus/ColorOS `Settings.Secure.debug_package` の無権限サイドロード記録チャネルを提案・詳細解析してくださった **[@QiuVQ67](https://github.com/QiuVQ67)** 氏（`v2.5.0` `[B16]` に統合）、ならびに [Issue #3](https://github.com/mingzun09/Honeypot-Detector/issues/3) にて Binder クエリタイミング・`/data/app` メタデータ・外部ストレージ残骸の 3 チャネルを提案いただいた同氏（非キャッシュ公開 API 化・誤検知対策を経て `v2.6.3` `[B17]` として統合）に感謝いたします。
+- **コミュニティ貢献・Issue 提案への謝辞**：[Issue #2](https://github.com/mingzun09/Honeypot-Detector/issues/2) にて Oplus/ColorOS `Settings.Secure.debug_package` の無権限サイドロード記録チャネルを提案・詳細解析してくださった **[@QiuVQ67](https://github.com/QiuVQ67)** 氏（`v2.5.0` `[B16]` に統合）、[Issue #3](https://github.com/mingzun09/Honeypot-Detector/issues/3) にて Binder クエリタイミング・`/data/app` メタデータ・外部ストレージ残骸の 3 チャネルを提案いただいた同氏（非キャッシュ公開 API 化・誤検知対策を経て `v2.6.3` `[B17]` として統合）、ならびに [Issue #5](https://github.com/mingzun09/Honeypot-Detector/issues/5)（着想元：AppVis）にて非 Root クロスサービス可視性チャネルとマルチ OEM 設定台帳を提案いただいた同氏（AOSP ソース・実機 `oplus-framework.jar` 照合と非 Hidden API 回避・誤検知対策を経て `v2.6.5` `[B18]` として統合）に感謝いたします。
 
 ---
 

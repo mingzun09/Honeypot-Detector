@@ -63,6 +63,10 @@ object PackageInstallerSideChannelProbe {
     data class AuditResult(
         val finding: HoneyBadgerFinding,
         val piSoterInstalled: Boolean,
+        val piCalibrated: Boolean = false,
+        val piConfirmedAbsent: Set<String> = emptySet(),
+        val piLiveT1Hits: Set<String> = emptySet(),
+        val piLiveT2Hits: Set<String> = emptySet(),
     )
 
     private const val EXTRA_REQ_SID = "hb_pi_req_sid"
@@ -97,7 +101,7 @@ object PackageInstallerSideChannelProbe {
     )
 
     /** Tier-2 companion hook / root-ecosystem packages (never includes general tools like Termux/MT/DevCheck/Shizuku). */
-    private val TIER2_COMPANION_PKGS: List<String> = listOf(
+    internal val TIER2_COMPANION_PKGS: List<String> = listOf(
         "org.lsposed.lspatch",
         "me.weishu.exp",
         "io.va.exposed",
@@ -821,6 +825,10 @@ object PackageInstallerSideChannelProbe {
         AuditResult(
             finding = finding,
             piSoterInstalled = piSoterInstalled || (debugHasSoter && !piSoterStatus.startsWith("ABSENT(")),
+            piCalibrated = piCalibrated,
+            piConfirmedAbsent = piConfirmedAbsent.toSet(),
+            piLiveT1Hits = piT1Hits.toSet(),
+            piLiveT2Hits = piT2Hits.toSet(),
         )
     }
 }

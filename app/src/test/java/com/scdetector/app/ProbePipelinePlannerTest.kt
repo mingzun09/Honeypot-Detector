@@ -67,6 +67,7 @@ class ProbePipelinePlannerTest {
         assertTrue(plan.shouldRunB15)
         assertTrue(plan.shouldRunB16)
         assertTrue(plan.shouldRunB17)
+        assertTrue(plan.shouldRunB18)
 
         val noRaw = ProbePipelinePlanner.plan(includeRaw = false)
         assertEquals(0, noRaw.flags)
@@ -88,6 +89,7 @@ class ProbePipelinePlannerTest {
         assertFalse(attPlan.shouldRunB15)
         assertFalse(attPlan.shouldRunB16)
         assertFalse(attPlan.shouldRunB17)
+        assertFalse(attPlan.shouldRunB18)
 
         // SOTER only (A11)
         val soterPlan = ProbePipelinePlanner.plan("A11")
@@ -144,7 +146,15 @@ class ProbePipelinePlannerTest {
         assertTrue(b17Plan.isBatch2Single)
         assertTrue(b17Plan.shouldRunB17)
         assertFalse(b17Plan.shouldRunB16)
+        assertFalse(b17Plan.shouldRunB18)
         assertFalse(b17Plan.shouldRunNative)
+
+        val b18Plan = ProbePipelinePlanner.plan("B18")
+        assertTrue(b18Plan.isBatch2Single)
+        assertTrue(b18Plan.shouldRunB18)
+        assertFalse(b18Plan.shouldRunB16)
+        assertFalse(b18Plan.shouldRunB17)
+        assertFalse(b18Plan.shouldRunNative)
 
         // Single native probe & phase mask
         val natProbe = ProbePipelinePlanner.plan("C1,C3")

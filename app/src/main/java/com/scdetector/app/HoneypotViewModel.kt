@@ -382,9 +382,21 @@ class HoneypotViewModel @JvmOverloads constructor(
             }
         }
 
-        // Run B17 strictly AFTER HMA (B8) and B16 finish so system_server PMS Binder has zero self-contention!
+        val b18SnapDeferred = async(Dispatchers.IO) {
+            if (plan.shouldRunB18) {
+                runGuardedBlocking<CrossServiceVisibilityProbe.ChannelSnapshot?>(
+                    timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    onTimeout = { null },
+                ) { CrossServiceVisibilityProbe.collect(appCtx) }
+            } else {
+                null
+            }
+        }
+
+        // Run B17 strictly AFTER HMA (B8), B16, and B18 sampling finish so system_server PMS Binder has zero self-contention!
         val hmaFindings = hmaDeferred.await()
         val b16Res = b16Deferred.await()
+        val b18Snap = if (plan.shouldRunB18) b18SnapDeferred.await() else null
         val b17Deferred = async(Dispatchers.IO) {
             if (plan.shouldRunB17) {
                 runGuardedBlocking(
@@ -410,13 +422,50 @@ class HoneypotViewModel @JvmOverloads constructor(
         val (attTel, attFindings) = attDeferred.await()
         val rawSoterFindings = soterDeferred.await()
         val artFindings = artDeferred.await()
+        val b17Findings = b17Deferred.await()
+        val b17TimingPkgHits = b17Findings.firstOrNull { it.code == "B17" }?.rawEvidence?.let { raw ->
+            runCatching {
+                val arr = JSONObject(raw).optJSONArray("timingPkgHits") ?: return@runCatching emptySet()
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "")
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }.getOrDefault(emptySet())
+        }.orEmpty()
+        val b18Res = if (plan.shouldRunB18) {
+            if (b18Snap != null) {
+                CrossServiceVisibilityProbe.finalize(
+                    snap = b18Snap,
+                    b16PiCalibrated = b16Res?.piCalibrated == true,
+                    b16PiConfirmedAbsent = b16Res?.piConfirmedAbsent.orEmpty(),
+                    b16PiLiveT1Hits = b16Res?.piLiveT1Hits.orEmpty(),
+                    b17TimingPkgHits = b17TimingPkgHits,
+                )
+            } else {
+                CrossServiceVisibilityProbe.AuditResult(
+                    finding = timeoutFinding(
+                        id = "cross_service_pkg_oracle",
+                        code = "B18",
+                        domain = "zygisk_art",
+                        title = "跨服务包可见性与系统配置账本审计",
+                        stageLabel = "跨服务可见性审计",
+                        timeoutMs = ENGINE_TIMEOUT_IPC_MS,
+                    ),
+                    crossSvcSoterInstalled = false,
+                )
+            }
+        } else {
+            null
+        }
         val batch2Findings = b2Deferred.await() + d1d2Deferred.await() + b15Deferred.await() +
-            listOfNotNull(b16Res?.finding) + b17Deferred.await()
+            listOfNotNull(b16Res?.finding, b18Res?.finding) + b17Findings
 
         val soterSignals = ProbePipelinePlanner.extractSoterSignals(
             natObj = natObj,
             batch2Findings = batch2Findings,
-            piSoterInstalled = b16Res?.piSoterInstalled == true,
+            piSoterInstalled = (b16Res?.piSoterInstalled == true) || (b18Res?.crossSvcSoterInstalled == true),
         )
         val soterFindings = rawSoterFindings.map { f ->
             if (f.code == "A11") {

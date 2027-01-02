@@ -57,6 +57,7 @@ object ProbeLocalizer {
         "early_io_accounting" to "Early Process I/O Accounting & Channel Audit",
         "pkg_installer_oracle" to "Package Installer Session & Sideload Ledger Audit",
         "pkg_visibility_correlator" to "Package Visibility Timing & Storage Metadata Audit",
+        "cross_service_pkg_oracle" to "Cross-Service Package Visibility & System Ledger Audit",
 
         // Domain C: Mount Topology & VFS Integrity
         "ksu_erofs_statx" to "Read-Only Partition Metadata & Synthetic Inode Audit",
@@ -111,6 +112,7 @@ object ProbeLocalizer {
         "early_io_accounting" to "Early main-thread I/O accounting, dead-thread conservation, and pure-ioctl Binder channel baseline collected.",
         "pkg_installer_oracle" to "PackageInstaller 3-point calibration and sideload ledger audit passed with zero high-risk packages found.",
         "pkg_visibility_correlator" to "Binder query timing distribution, /data/app VFS metadata, and external storage cross-checks are consistent.",
+        "cross_service_pkg_oracle" to "Cross-service package visibility channels and multi-OEM system configuration ledgers passed self-calibration with zero high-risk anomalies.",
         "kasumi_dir_lseek" to "All RO parent directories preserve POSIX SEEK_END idempotency, lseek(12), and native d_off.",
         "kasumi_inotify_fdinfo" to "All RO inotify fdinfo watches match statx sdev/ino and preserve exportfs fhandle-bytes.",
         "ksu_appzygote_selinux" to "AppZygote 5D SELinux cross-check, avd.seqno, and status deep ABI show no anomalies.",
@@ -134,6 +136,7 @@ object ProbeLocalizer {
         "early_io_accounting" to "已完成早期主线程读写记账、幽灵线程守恒差与纯 ioctl 通道基线采样。",
         "pkg_installer_oracle" to "安装会话三点自校准与侧载记录校验通过，未发现高风险特权或注入管理包。",
         "pkg_visibility_correlator" to "Binder 查询时序分布、/data/app 文件系统元数据与外部存储交叉核验均未发现隐藏异常。",
+        "cross_service_pkg_oracle" to "跨服务包可见性通道与多品牌系统配置账本自校准通过，未发现高风险隐藏包或篡改异常。",
         "ksu_erofs_statx" to "全部只读分区文件均保持原生驱动元数据属性、不可变位与合法节点上界。",
         "ksu_erofs_dirent" to "只读目录物理布局（偏移、字典序、链接数、节点号）与真实路径一致。",
         "ksu_vfs_mmap_w_ok" to "隔离子进程只读映射四维互证与写权限拒绝 (-EROFS) 校验通过。",

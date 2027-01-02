@@ -13,10 +13,10 @@
 [![Native](https://img.shields.io/badge/Core-Zero--STL%20C%2B%2B20%20%C2%B7%20Kotlin-00599C?style=flat-square)](#一多语言核心架构与零污染流水线)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a%20%C2%B7%20armeabi--v7a%20%C2%B7%20x86__64-0091BD?style=flat-square)](https://developer.android.com/ndk/guides/abis)
 [![Page Size](https://img.shields.io/badge/Page%20Size-4KB%20%2F%2016KB%20Aligned-6750A4?style=flat-square)](https://developer.android.com/guide/practices/page-sizes)
-[![Probes](https://img.shields.io/badge/Probes-54%20Deterministic%20Checks-126B56?style=flat-square)](#二4-大技术域与-54-项探针全景矩阵)
+[![Probes](https://img.shields.io/badge/Probes-55%20Deterministic%20Checks-126B56?style=flat-square)](#二4-大技术域与-55-项探针全景矩阵)
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 
-[下载最新版 APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [架构与流水线](#一多语言核心架构与零污染流水线) · [54 项探针矩阵](#二4-大技术域与-54-项探针全景矩阵) · [客户端与报告](#三客户端体验与结构化分析报告) · [多厂商校准](#四跨版本与多厂商oem实机校准摘要) · [源码构建与测试](#五目录结构构建与测试指南windows-powershell) · [架构详解](docs/ARCHITECTURE_AND_PROBES.md)
+[下载最新版 APK](https://github.com/mingzun09/Honeypot-Detector/releases/latest) · [架构与流水线](#一多语言核心架构与零污染流水线) · [55 项探针矩阵](#二4-大技术域与-55-项探针全景矩阵) · [客户端与报告](#三客户端体验与结构化分析报告) · [多厂商校准](#四跨版本与多厂商oem实机校准摘要) · [源码构建与测试](#五目录结构构建与测试指南windows-powershell) · [架构详解](docs/ARCHITECTURE_AND_PROBES.md)
 
 </div>
 
@@ -29,13 +29,13 @@
 
 ## 核心特性一览
 
-| 维度 | `v2.6.4` 设计指标 |
+| 维度 | `v2.6.5` 设计指标 |
 | :--- | :--- |
-| **运行边界** | 普通无特权应用沙盒（无特殊权限、`Seccomp=2`），54 项检测 100% 离线执行；网络权限仅用于设置页手动检查更新（强制 HTTPS、限定 GitHub 域名、64KB 响应上限）。 |
+| **运行边界** | 普通无特权应用沙盒（无特殊权限、`Seccomp=2`），55 项检测 100% 离线执行；网络权限仅用于设置页手动检查更新（强制 HTTPS、限定 GitHub 域名、64KB 响应上限）。 |
 | **原生底座** | 零 STL C++20（`-DANDROID_STL=none -fno-exceptions -fno-rtti -fno-use-cxa-atexit`）+ RAII 原语 + ARM64 / ARM32 / x86_64 最小系统调用抽象层，64 位支持 16KB 页对齐，零 `libc++` / `__cxa_atexit` 自污染。 |
-| **确定性不变量** | 全部 54 项检测基于 AOSP 与 Linux 内核源码级行为不变量及自校准通道，标题均采用中性异常表述，每项输出完整结论摘要、核心证据串与全量 `rawEvidence` 原始字段。 |
+| **确定性不变量** | 全部 55 项检测基于 AOSP 与 Linux 内核源码级行为不变量及自校准通道，标题均采用中性异常表述，每项输出完整结论摘要、核心证据串与全量 `rawEvidence` 原始字段。 |
 | **密钥与生物认证** | 内置 Google 官方硬件证明根证书（2016–2026，含后量子根）与 **1,828** 条官方离线吊销快照；集成官方 SOTER SDK（BSD-3-Clause）；支持 6 态启动状态判别与离线纯 RKP 安全降级。 |
-| **客户端与验证** | Material 3 Expressive（默认折叠卡片、实时阶段进度与秒级计时、中英双语、三档深浅色、动态取色、一键导出 `.md` / JSON）；通过 40 项 JVM 单测、95 项原生双架构（`x86_64` / `arm64-v8a`）单测与 Release Lint 0 错误校验。 |
+| **客户端与验证** | Material 3 Expressive（默认折叠卡片、实时阶段进度与秒级计时、中英双语、三档深浅色、动态取色、一键导出 `.md` / JSON）；通过 44 项 JVM 单测、95 项原生双架构（`x86_64` / `arm64-v8a`）单测与 Release Lint 0 错误校验。 |
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 1.2 6 阶段零自污染流水线
 
-多项检测若无序混跑会互相干扰（例如提前 `fork()` 会改变内存页写时复制状态、提前加载库会改变链接器空闲槽位、并发占用硬件密钥槽位会互相驱逐）。因此 `v2.6.4` 按副作用大小将全部检测排成 6 个阶段：前两阶段先只读冻结现场，后续阶段再逐步执行有副作用的检测，并将改变进程状态的操作放入一次性子进程或独立进程中完成（配备全链路引擎看门狗、Native `fork()` 超时回收与 RKP 网络超时自适应硬件加速）。
+多项检测若无序混跑会互相干扰（例如提前 `fork()` 会改变内存页写时复制状态、提前加载库会改变链接器空闲槽位、并发占用硬件密钥槽位会互相驱逐）。因此 `v2.6.5` 按副作用大小将全部检测排成 6 个阶段：前两阶段先只读冻结现场，后续阶段再逐步执行有副作用的检测，并将改变进程状态的操作放入一次性子进程或独立进程中完成（配备全链路引擎看门狗、Native `fork()` 超时回收与 RKP 网络超时自适应硬件加速）。
 
 ```mermaid
 flowchart TD
@@ -67,15 +67,15 @@ flowchart TD
 
 ---
 
-## 二、4 大技术域与 54 项探针全景矩阵
+## 二、4 大技术域与 55 项探针全景矩阵
 
 > [!TIP]
-> 每项检测的完整原理、AOSP / Linux 内核源码依据与降级边界见 [docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md)。下表按技术域折叠，点击即可展开查看与 App 卡片完全一致的 54 项检测清单。
+> 每项检测的完整原理、AOSP / Linux 内核源码依据与降级边界见 [docs/ARCHITECTURE_AND_PROBES.md](docs/ARCHITECTURE_AND_PROBES.md)。下表按技术域折叠，点击即可展开查看与 App 卡片完全一致的 55 项检测清单。
 
 | 技术域 | 数量 | 核心覆盖范围 | 执行阶段 |
 | :--- | :---: | :--- | :---: |
 | **域 A · 硬件证明与密钥链** | **14** | 证书链与官方硬件根、DER / CBOR 解析、RKP 与 1,828 条离线 CRL、KeyMint / StrongBox 协议边界、原生 Keystore2 Binder、SOTER 生物认证硬件密钥 | P2 · P3 · P4 · P5 |
-| **域 B · 运行时、进程空间与系统服务** | **23** | 核心 ELF 脏页 / RELRO / BTI / 代码段与 2,048 库 GOT 审计、Bionic `atexit`、CFI 影子页、双层 `rt_sigaction`、SELinux 策略审计、跨服务可见性、安装会话与包可见性时序/存储联合审计 | P0 · P2 · P3 · P4 · P5 |
+| **域 B · 运行时、进程空间与系统服务** | **24** | 核心 ELF 脏页 / RELRO / BTI / 代码段与 2,048 库 GOT 审计、Bionic `atexit`、CFI 影子页、双层 `rt_sigaction`、SELinux 策略审计、跨服务可见性、安装会话、可见性时序/存储与跨服务配置账本审计 | P0 · P2 · P3 · P4 · P5 |
 | **域 C · 挂载拓扑与文件系统** | **9** | 只读分区元数据与目录物理布局、8 KiB 流式只读映射校验、跨挂载重命名边界、挂载拓扑与传播组过滤、句柄与 `inotify` 底层一致性 | P0 · P1 · P3 |
 | **域 D · 内核底座与安全策略** | **8** | 隔离孵化器安全状态页、三进程挂载与目录视野差分、属性共享内存域、进程入口与 vDSO / CPU 标识、系统调用 ABI 哨兵页与策略时间戳断层 | P0 · P3 · P4 · P5 |
 
@@ -102,7 +102,7 @@ flowchart TD
 </details>
 
 <details>
-<summary><strong>域 B：运行时、进程空间与系统服务（23 项）</strong></summary>
+<summary><strong>域 B：运行时、进程空间与系统服务（24 项）</strong></summary>
 
 | 编号 | 检测项（展示标识） | 阶段 | 检测原理 |
 | :--- | :--- | :---: | :--- |
@@ -129,6 +129,7 @@ flowchart TD
 | **B15** | 进程早期读写记账与通道自检（`early_io_accounting`） | P5 | 对比名称等长的普通进程与隔离进程在启动最早时刻的内核读写计数，识别额外的二进制短写通信握手（启发式，已过滤厂商日志干扰）。 |
 | **B16** | 安装会话包存在性与侧载记录闭环审计（`pkg_installer_oracle`） | P5 | 零权限结合增量安装会话校验短路差异（三点正负自校准 + 命中近邻复核，零弹窗）、合规深链与打包结构多信号审计（穿透改包名/重打包）及厂商只读侧载记录，核验高风险特权/注入管理包并联动 A11 反隐藏。 |
 | **B17** | 应用可见性时序与存储元数据联合审计（`pkg_visibility_correlator`） | P5 | 绕过客户端缓存直调无缓存包查询 Binder（定向高危包交错 ABBA 漏斗 + 活体第三方 UID 单峰右尾离群检验），并联合 `/data/app` 文件系统元数据物理下界与自校准外部存储目录残留交叉核验（同包双通道命中升级 Tier 1）。 |
+| **B18** | 跨服务包可见性与系统配置账本审计（`cross_service_pkg_oracle`） | P5 | 零权限、零 Hidden API 绕过联合 5 条自校准跨服务通道：Android 15+ 公开 `LauncherApps#getAppMarketActivityIntent` 三点单例比对（含粗暴返 `null` 篡改识别）、AOSP 跨服务与 `DeviceIdle` 门控核验、品牌门控 OEM 只读服务（ColorOS 进程/权限库、小米/三星/vivo 公开权限库/荣耀）及 41 项多品牌系统配置与原生属性账本（并与 B17 时序联合提权、协同 A11）。 |
 
 </details>
 
@@ -170,8 +171,8 @@ flowchart TD
 ## 三、客户端体验与结构化分析报告
 
 - **紧凑卡片，完整取证**：主页卡片默认折叠，保持一屏清爽；点开任意检测项即可看到完整的结论摘要、核心证据串与全部原始字段，无任何截断。异常卡片同样默认折叠，避免刷屏。
-- **双语与深浅色**：界面与 54 项检测标题/摘要自动跟随系统中英文（Android 13+ 支持单应用语言设置）；支持「跟随系统 / 浅色 / 深色」三档切换与 Material You 动态取色。
-- **结构化 `.md` 报告**：一键导出 Markdown 分析文件，包含运行环境总览、分域汇总、硬件密钥认证遥测、生物认证硬件密钥健康遥测、置顶的异常详情、54 项总览矩阵与按技术域折叠的原始取证附录；也可一键复制原始 JSON。
+- **双语与深浅色**：界面与 55 项检测标题/摘要自动跟随系统中英文（Android 13+ 支持单应用语言设置）；支持「跟随系统 / 浅色 / 深色」三档切换与 Material You 动态取色。
+- **结构化 `.md` 报告**：一键导出 Markdown 分析文件，包含运行环境总览、分域汇总、硬件密钥认证遥测、生物认证硬件密钥健康遥测、置顶的异常详情、55 项总览矩阵与按技术域折叠的原始取证附录；也可一键复制原始 JSON。
 - **手动检查更新**：设置页可手动读取仓库 [update.json](update.json) 检查新版本，并一键复制完整 SHA-256 校验值。
 
 ---
@@ -216,7 +217,7 @@ SideChannelDetector/
 │   │   ├── cpp/                     # CMakeLists.txt、JNI 桥接、早期读写记账（hb_io_early.cpp）与 16KB 纯 C 空库
 │   │   ├── res/                     # 矢量蜜罐图标、中英双语资源、深浅色主题与 FileProvider
 │   │   └── java/com/scdetector/app/ # NativeProbeGateway、ProbePipelinePlanner、证明/SOTER 引擎、报告与 MD3E UI
-│   └── src/test/java/com/scdetector/app/  # 5 组 Kotlin JVM 单元测试（40 项测试）
+│   └── src/test/java/com/scdetector/app/  # 6 组 Kotlin JVM 单元测试（44 项测试）
 ├── soter-core/                      # 离线集成的官方 Tencent/soter SDK（BSD-3-Clause，见 soter-core/LICENSE）
 ├── soter-stubs/                     # 仅编译期使用的兼容存根（不打入 APK）
 ├── docs/
@@ -232,7 +233,7 @@ SideChannelDetector/
 ### 1. 构建 Android APK 与质量校验
 
 ```powershell
-# 运行全部 JVM 单元测试（40 项）
+# 运行全部 JVM 单元测试（44 项）
 .\gradlew.bat :app:testDebugUnitTest
 
 # 运行完整 Release Lint 静态检查（0 错误门禁）

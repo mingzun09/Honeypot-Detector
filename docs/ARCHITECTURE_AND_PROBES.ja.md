@@ -17,7 +17,7 @@
 3. 自 UID への `setpriority(PRIO_USER, my_uid, +10)` は優先度を恒久的に下げます（代わりに `-20` を渡すと `find_user()` 通過後に `-EACCES` となり、副作用ゼロで同等の観測ができます）；
 4. 並列 `Signature.initSign()` のスロット負荷試験を通常の鍵証明より先に実行すると、セキュアエレメントの LRU 追い出しが発生します。
 
-そのため `v2.6.4` ではゼロ STL C++20 ネイティブコア [hb_engine.cpp](../native-core/src/hb_engine.cpp)・[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)・[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) と [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し（`arm64-v8a`/`armeabi-v7a`/`x86_64` 対応）、Phase 0–1 で現場を凍結した後にエンジン単位のウォッチドッグ保護下で独立エンジンを並列実行するとともに、ネイティブ `fork()` タイムアウト回収と RKP ネットワークタイムアウト時の `setAttestKeyAlias` 適応高速化を行います：
+そのため `v2.6.5` ではゼロ STL C++20 ネイティブコア [hb_engine.cpp](../native-core/src/hb_engine.cpp)・[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)・[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) と [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) にて以下の順序を厳格に適用し（`arm64-v8a`/`armeabi-v7a`/`x86_64` 対応）、Phase 0–1 で現場を凍結した後にエンジン単位のウォッチドッグ保護下で独立エンジンを並列実行するとともに、ネイティブ `fork()` タイムアウト回収と RKP ネットワークタイムアウト時の `setAttestKeyAlias` 適応高速化を行います：
 
 | フェーズ | モード | 実行内容と隔離機構 | 対象の検査 |
 | :--- | :--- | :--- | :--- |
@@ -27,7 +27,7 @@
 | **Phase 2** | 集約 | 標準鍵マトリクスを一度生成し、ランタイム・パッケージ管理・設定を読み取り専用で監査（失効リストと VINTF はプロセス単位でキャッシュ） | `A1`, `A2`, `A3`, `A7`, `A8`, `B7`, `B8`, `B8A` |
 | **Phase 3** | 分離 | 低副作用の単点検査：`A4`・`B11`・`C2`（ゼロ `malloc` 使い捨て子プロセス）・`C4`・`C9`・`B6`（コンテキストスイッチロックステップ含む）・`D2S` | `A4`, `B11`, `C2`, `C4`, `C9`, `B6`, `D2S` |
 | **Phase 4** | 分離 | 鍵検査は `A6 → A5 → A9 → A10` の直列実行；`D4`・`D1A`・`D5`（ゼロ `malloc`）・`B14`（`CPU 0` 固定 ABBA + 64 回校正・1.5 秒上限）は独立した使い捨て `fork()` 子プロセスで実行 | `A6`, `A5`, `A9`, `A10`, `D4`, `D1A`, `D5`, `B14` |
-| **Phase 5** | 分離 | クロスプロセス隔離・非同期チャネル（バックグラウンドスレッド IPC）：`A11`（メイン／隔離の二視点）、`:probe_b2`（`B2`）、名前長 46 バイトの初期プロセス（`B15`）、インストールセッション・サイドロード記録監査（`B16`）、`B8`/`B16` 完了後の非キャッシュ Binder タイミング・`/data/app` メタデータ・外部ストレージ統合監査（`B17`）、隔離 Zygote + 隔離プロセス（`B9` / `B13` / `D1` / `D2`） | `A11`, `B2`, `B9`, `B13`, `B15`, `B16`, `B17`, `D1`, `D2` |
+| **Phase 5** | 分離 | クロスプロセス隔離・非同期チャネル（バックグラウンドスレッド IPC）：`A11`（メイン／隔離の二視点）、`:probe_b2`（`B2`）、名前長 46 バイトの初期プロセス（`B15`）、インストールセッション・サイドロード記録監査（`B16`）、`B16` と並列採取する 5 チャネルのクロスサービス可視性・設定台帳監査（`B18`；`B17` は `B8`/`B16`/`B18` 採取完了後に実行して PMS 競合を防ぎ結果を `B18` へ相関連携）、隔離 Zygote + 隔離プロセス（`B9` / `B13` / `D1` / `D2`） | `A11`, `B2`, `B9`, `B13`, `B15`, `B16`, `B17`, `B18`, `D1`, `D2` |
 
 ---
 
@@ -48,9 +48,9 @@
 - **`A8` リモートプロビジョニング・失効・起動状態判定（`att_rkp_crl_egreen`）**：依存ゼロ CBOR で `ProvisioningInfo (OID .30)` を解析。1,828 件の公式失効スナップショット（旧ルート `f92009e853b6b045` の非リーフ期限切れ免除に準拠）を照合し、Android 16/17 では `getSupplementaryAttestationInfo(MODULE_HASH)` を `Tag 724` と `/apex/apex-info-list.xml` で閉ループ検証。`NATIVE_GREEN` / `SELF_SIGNED_YELLOW` / `NATIVE_ORANGE` / `SPOOFED_GREEN (eGreen)` / `FORCED_OR_SPLIT_ORANGE (fOrange)` / `FAILED_RED` の 6 状態を出力します。
 - **`A9` 鍵ストア操作ハンドルライフサイクル・例外チェーン整合性（`att_binder_lifecycle`）**：合成操作ハンドル（`abort()` 後の `finish()` が空ボディの `-28`、Tier 1）、AOSP に存在しない異源エラー形式（Tier 1、純正の `Update failed for AppUid(...)` は除外）、`TAG_EARLY_BOOT_ONLY` の `-73` 必須（Tier 1）、Binder 往復基準で正規化した AES-GCM の人工遅延下限（Tier 2）、Qualcomm 限定の 17/35 スロット差分（Tier 2）。
 - **`A10` 鍵特性閉ループ・ラップ鍵インポート差分（`att_char_wrap_diff`）**：`H1` / `H1b` は `getKeyEntry()` で内部ハードウェア特性を取得し証明書・EC / AES 特性と照合、`H3a` は CTS `SecureKeyWrapper` インポート差分、`H4a` は 2 経路での `setMaxUsageCount(1)` 一致性を比較します。
-- **`A11` 生体認証ハードウェア鍵プロトコル・境界検証（`biometric_key_protocol`）**：公式 `Tencent/soter`（`:soter-core`、BSD-3-Clause）をオフライン統合し、証明書モード・Treble 前・Treble 実装に対応。`S1` / `S1b` は純 BigInteger RSASSA-PSS 検証と偽造特徴、`S2` は固定優先度の VINTF HAL（`vendor.xiaomi.hardware.soterservice` 含む）・AuthKey 検証・challenge / UID による判定（Qualcomm の拒否 `-26`、MediaTek Trustonic のゼロ指紋 `fid='0'`、署名検証済みの非 Qualcomm `ut_TEE` キャッシュ数値 `fid` はいずれも正常とし、双方向の HAL 矛盾や Qualcomm 未認証署名は Tier 1 で拒否）、`S3a` / `S3b` は引数境界、`S4` は 3 者 `cpu_id` 閉ループとバイナリ／「ASCII 16 進 + `\0`」エンコードの自動正規化、`S5`–`S7` は UID・署名チェーン・可視性閉ループ、`S8` は TA 生存判定（旧インターフェースの空値は無視）、`S9`–`S11` は SDK 照合・HAL サービス状態・凍結／ディスク APK 監査。さらに `C3` / `C5` / `D2` / `B16` の 4 経路と連携し、サービス隠蔽で「非対応」を装う状態を Tier 1（`FROZEN_OR_HIDDEN`）に格上げします。
+- **`A11` 生体認証ハードウェア鍵プロトコル・境界検証（`biometric_key_protocol`）**：公式 `Tencent/soter`（`:soter-core`、BSD-3-Clause）をオフライン統合し、証明書モード・Treble 前・Treble 実装に対応。`S1` / `S1b` は純 BigInteger RSASSA-PSS 検証と偽造特徴、`S2` は固定優先度の VINTF HAL（`vendor.xiaomi.hardware.soterservice` 含む）・AuthKey 検証・challenge / UID による判定（Qualcomm の拒否 `-26`、MediaTek Trustonic のゼロ指紋 `fid='0'`、署名検証済みの非 Qualcomm `ut_TEE` キャッシュ数値 `fid` はいずれも正常とし、双方向の HAL 矛盾や Qualcomm 未認証署名は Tier 1 で拒否）、`S3a` / `S3b` は引数境界、`S4` は 3 者 `cpu_id` 閉ループとバイナリ／「ASCII 16 進 + `\0`」エンコードの自動正規化、`S5`–`S7` は UID・署名チェーン・可視性閉ループ、`S8` は TA 生存判定（旧インターフェースの空値は無視）、`S9`–`S11` は SDK 照合・HAL サービス状態・凍結／ディスク APK 監査。さらに `C3` / `C5` / `D2` / `B16` / `B18` と連携し、サービス隠蔽で「非対応」を装う状態を Tier 1（`FROZEN_OR_HIDDEN`）に格上げします。
 
-### 領域 B：ランタイム・プロセスメモリ・システムサービス（23 項目）
+### 領域 B：ランタイム・プロセスメモリ・システムサービス（24 項目）
 
 - **`B1` コア共有ライブラリのダーティページ・RELRO・BTI 整合性（`elf_smaps_relro_bti`）**：Zygote プリロードの 6 コアライブラリで `r-xp` ダーティゼロ、`PT_GNU_RELRO` のプライベートダーティゼロ、ARMv9 BTI と `VmFlags: bt` の一致を確認し、RELRO 匿名化と同一 inode の孤立 `---p` シャドウバックアップも検出します。
 - **`B2` 隔離プロセスのリンカスロット割当・匿名ページ検証（`isolated_linker_alloc`）**：UI レス短命プロセスで 16KB 空ライブラリを 2 つ読み込み、`solist` 計数・LIFO スロット再利用・匿名実行ページを観測します。
@@ -75,6 +75,7 @@
 - **`B15` プロセス初期 I/O 会計・チャネル自己検査（`early_io_accounting`、Tier 2）**：`instantiateClassLoader()` で `task_io_accounting` を採取（Release では一時的に `PR_SET_DUMPABLE` を切替え即復元）し、純 `ioctl` ゼロ増分自己校正、`signal->ioac` 保存則、名前長が等しいプロセス間のバイナリ短書込密度（平均 `<= 28` バイト／回、2/2 回コールドスタート確認）を組み合わせます。
 - **`B16` インストールセッション存在性・サイドロード記録閉ループ監査（`pkg_installer_oracle`）**：権限不要の `PackageInstaller` `MODE_INHERIT_EXISTING` 10 バイト無効ペイロード検証ショートサーキット（3 点自己校正、単一受信器 3 並列・4.0 秒上限、近傍再確認およびシステムアンカー校正による `A11` 連携、ポップアップなし）、準拠 `<queries>` ディープリンク・APK 構造マルチシグナル監査（改名／再パッケージ検出、誤検知ゼロ）および Oplus / ColorOS の `Settings.Secure.debug_package` サイドロード記録（コミュニティ Issue `#2` に謝意）を併用します。
 - **`B17` アプリ可視性タイミング・ストレージメタデータ統合監査（`pkg_visibility_correlator`、コミュニティ Issue `#3` に謝意）**：`PropertyInvalidatedCache` を回避する非キャッシュ公開 API `getPackageUid` / `getNameForUid` を用い（`B8`/`B16` 完了後に実行して PMS 競合を回避）、1A 標的パッケージの MAD 自己校正＋2×40 対 ABBA 検証、1B 最大 96 稼働 UID の単峰右尾外れ値検出（純正 `AppsFilter` 誤検知回避）、`/data/app` VFS 下限検証および自己校正外部ストレージ `Android/{data,obb}` 検査を統合します（同一パッケージの二経路一致時は Tier 1 に昇格）。
+- **`B18` クロスサービス可視性・システム設定台帳監査（`cross_service_pkg_oracle`、コミュニティ Issue `#5`・AppVis 着想に謝意）**：無権限・非 Hidden API 回避の 5 チャネル自己校正監査を統合します。Android 15+ 公開 SDK `LauncherApps#getAppMarketActivityIntent` の 3 点シングルトン校正（粗雑な `null` 返却フック検出含む）、陽性対照を `android` に是正した AOSP DPMS 差分、`QUERY_ALL_PACKAGES` ゲートで純正誤検知を防ぐ `DeviceIdle` 検証、ブランドゲート OEM 読み取り専用サービス（PLK110 実機で `OplusActivityManager#isProcessRunning`・`ISecurityPermissionService` が HMA 隠蔽 5/5 検出＋`A11` 連携を実証、Xiaomi／Samsung／Vivo 公開権限 DB／Honor 対応）、および 41 項目のマルチ OEM 設定・ネイティブプロパティ台帳（`B16`/`B17` 相関時は Tier 1 へ昇格）で構成されます。
 
 ### 領域 C：マウントトポロジとファイルシステム（9 項目）
 

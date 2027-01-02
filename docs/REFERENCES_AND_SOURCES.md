@@ -53,6 +53,7 @@
 - **社区贡献与 Issue 提案致谢**：
   - 感谢 **[@QiuVQ67](https://github.com/QiuVQ67)** 在 [Issue #2](https://github.com/mingzun09/Honeypot-Detector/issues/2) 中提出并详尽分析的 Oplus/ColorOS `Settings.Secure.debug_package` 零权限侧载包名记录通道，该通道已于 `v2.5.0` 集成至 `[B16]` 双通道包可见性与侧载审计探针。
 - 感谢 **[@QiuVQ67](https://github.com/QiuVQ67)** 在 [Issue #3](https://github.com/mingzun09/Honeypot-Detector/issues/3) 中整理的面向应用列表隐藏模块的三大检测思路（Binder 查询时序分布、`/data/app` 文件系统元数据交叉与外部存储目录残留），经绕过 `PropertyInvalidatedCache` 无缓存优化与反误报自校准后已于 `v2.6.3` 集成至独立探针 `[B17]`（`pkg_visibility_correlator`）。
+  - 感谢 **[@QiuVQ67](https://github.com/QiuVQ67)** 在 [Issue #5](https://github.com/mingzun09/Honeypot-Detector/issues/5) 中整理分享的非 Root 跨服务应用可见性侧信道提案与多厂商服务/配置账本清单（检测灵感来源：AppVis），经 AOSP 源码（`LauncherAppsService.java`、`DevicePolicyManagerService.java`、`DeviceIdleController.java`）与实机 `oplus-framework.jar` 核验、零 Hidden API 绕过及防误报优化后，已于 `v2.6.5` 集成至独立探针 `[B18]`（`cross_service_pkg_oracle`）。
 
 ---
 

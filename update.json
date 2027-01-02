@@ -1,24 +1,24 @@
 {
-  "version": "2.6.4",
-  "versionCode": 264,
-  "tag": "v2.6.4",
-  "releaseDate": "2026-12-30",
+  "version": "2.6.5",
+  "versionCode": 265,
+  "tag": "v2.6.5",
+  "releaseDate": "2027-01-02",
   "minSdk": 28,
   "abi": "arm64-v8a,armeabi-v7a,x86_64",
-  "apkName": "HoneypotDetector-v2.6.4-multiabi.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.4/HoneypotDetector-v2.6.4-multiabi.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.4",
-  "sha256": "5f4b8465bf74dd31aded453a68835f546c56d7d8eba2cf24c1b94b746771a9a4",
+  "apkName": "HoneypotDetector-v2.6.5-multiabi.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.5/HoneypotDetector-v2.6.5-multiabi.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.5",
+  "sha256": "27a7fed1b5ed2ec824959ad69ef64994315c5e9004c6d28c396895abce62543e",
   "changelog": {
     "zh": [
-      "修复在网络受限且设备 TEE RKP 密钥池耗尽时扫描耗时拉长（长达 ~96s 看似一直探测中）的问题：消除 A10 与前序阶段 3 处完全重复的直连密钥生成，并行重叠 Phase 2A 必要直连密钥，并在命中 rkpd 网络超时回退（>=1500ms）时自动将 A2/A3/A6 子探测切至已验证硬件 setAttestKeyAlias 加速（零精度损失，实机从 96.0s 降至 ~5.7s）",
-      "补齐全链路防卡死看门狗与后台高负载防护：HoneypotViewModel 新增脱离 coroutineScope 阻塞死等的单引擎独立硬超时；Native C++20 全部 6 处 fork() 子进程接入 WNOHANG 退避轮询与超时 SIGKILL 回收及 poll() 限时管道读；AppZygote cgroup 复核增加 400ms 封顶；子服务绑定补充 BIND_IMPORTANT；B17 活体 UID 扫描内嵌墙钟预算检查",
-      "扫描中卡片新增实时阶段文案与秒级计时提示（触发 RKP 回退加速时明确告知），同步更新首页卡片为 54 项检测描述；通过全部 40 项 JVM 单测、95 项原生单测与 Release Lint 0 错误校验"
+      "新增 Phase 5 探针 [B18]「跨服务包可见性与系统配置账本审计」（cross_service_pkg_oracle），总探针数增至 55 项（域 B 24 项），采纳并优化社区 Issue #5（致谢 @QiuVQ67，灵感来源 AppVis）",
+      "B18 零权限、零 Hidden API 绕过集成 5 条自校准子通道：① Android 15+ 纯公开 SDK LauncherApps#getAppMarketActivityIntent 三点单例校准（覆盖商店/伪造商店来源包并抓捕粗暴返 null Hook）；② AOSP DPMS 日历策略差分（修正阳性对照为 android，targetSdk=36 严格沙盒优雅降级）；③ DeviceIdleController 裂脑校验与 QUERY_ALL_PACKAGES 门控防原厂误报；④ 品牌门控 OEM 只读通道（ColorOS/Oplus 实机验证 OplusActivityManager#isProcessRunning 与 ISecurityPermissionService 穿透 HMA 5/5 检出并同步联动 A11，另覆小米/三星/vivo 公开权限库/荣耀）；⑤ 41 项多品牌 Settings 与 Bionic 原生属性配置账本",
+      "新增 B18 权限/配置账本与 B17 Binder 时序的跨通道联合提权（防止 HMA 拦截 B16 时把在机隐藏包误标为残留），通过全部 44 项 JVM 单测、95 项原生单测与 Release Lint 0 错误校验"
     ],
     "en": [
-      "Fixed prolonged scans (~96s appearing stuck on 'Scanning') on restricted networks with exhausted TEE RKP key pools: eliminated 3 duplicate direct keygens in A10, overlapped required Phase 2A direct keygens concurrently, and added adaptive setAttestKeyAlias hardware-attestation acceleration when rkpd network fallback (>=1500ms) is detected (zero accuracy loss; real-device time reduced from 96.0s to ~5.7s)",
-      "Added end-to-end anti-hang watchdogs and high-background-load hardening: non-blocking per-engine hard timeouts in HoneypotViewModel, bounded WNOHANG + SIGKILL waitpid and poll() pipe timeouts across all 6 native fork() probes, 400ms cap in AppZygote cgroup recheck, BIND_IMPORTANT on probe services, and wall-budget checks in B17 live-UID discovery",
-      "Added live phase status and elapsed seconds to the scanning card (with explicit RKPD fallback acceleration notice) and updated intro card copy to 54 probes; passes 40 JVM unit tests, 95 native tests, and 0 Release Lint errors"
+      "Added Phase-5 probe [B18] Cross-Service Package Visibility & System Ledger Audit (cross_service_pkg_oracle), expanding total probes to 55 (Domain B: 24), adopting and hardening community Issue #5 (thanks @QiuVQ67, inspired by AppVis)",
+      "B18 integrates 5 zero-permission, zero-Hidden-API-bypass self-calibrated channels: (1) Android 15+ pure public SDK LauncherApps#getAppMarketActivityIntent with 3-point singleton calibration and blunt return-null hook detection; (2) AOSP DPMS calendar policy differential (fixed 'android' positive control, clean fallback under targetSdk 36); (3) DeviceIdleController S_aux ⊆ S_PMS split check with QUERY_ALL_PACKAGES gating to prevent stock AppsFilter FP; (4) brand-gated OEM read-only adapters (ColorOS/Oplus verified live on PLK110 with 5/5 HMA-hidden recall & A11 SOTER corroboration, plus Xiaomi/Samsung/Vivo public permission provider/Honor); (5) 41-entry multi-brand Settings & Bionic native property ledger",
+      "Added cross-channel corroboration between B18 permission/config ledgers and B17 Binder timing (preventing installed HMA-hidden packages from being mislabeled stale when B16 is hooked); passes 44 JVM unit tests, 95 native tests, and 0 Release Lint errors"
     ]
   }
 }

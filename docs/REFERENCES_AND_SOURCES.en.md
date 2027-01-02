@@ -53,6 +53,7 @@ When designing cross-OEM structural whitelists, noise-reduction guards, and boun
 - **Community Contributions & Issue Proposals**:
   - Special thanks to **[@QiuVQ67](https://github.com/QiuVQ67)** ([Issue #2](https://github.com/mingzun09/Honeypot-Detector/issues/2)) for discovering and analyzing the Oplus/ColorOS `Settings.Secure.debug_package` zero-permission sideload package ledger, integrated in `v2.5.0` as Channel 2 of probe `[B16]`.
 - Special thanks to **[@QiuVQ67](https://github.com/QiuVQ67)** ([Issue #3](https://github.com/mingzun09/Honeypot-Detector/issues/3)) for proposing and analyzing three package-visibility hiding detection channels (Binder query timing statistics, `/data/app` VFS metadata cross-checks, and external storage directory residue), hardened with uncached public Binder APIs (`getPackageUid`/`getNameForUid`) and anti-FP self-calibration into probe `[B17]` (`pkg_visibility_correlator`) in `v2.6.3`.
+  - Special thanks to **[@QiuVQ67](https://github.com/QiuVQ67)** ([Issue #5](https://github.com/mingzun09/Honeypot-Detector/issues/5), inspired by AppVis) for proposing the non-root cross-service package-visibility channels and multi-OEM service/settings ledgers; verified against AOSP sources (`LauncherAppsService.java`, `DevicePolicyManagerService.java`, `DeviceIdleController.java`) and live `oplus-framework.jar` signatures, hardened with zero Hidden-API bypass and anti-FP gating into probe `[B18]` (`cross_service_pkg_oracle`) in `v2.6.5`.
 
 ---
 
