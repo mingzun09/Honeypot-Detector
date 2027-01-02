@@ -34,8 +34,20 @@
     <string name="filter_attestation">证书链</string>
     <string name="filter_zygisk">运行时</string>
     <string name="filter_ksu">挂载/内核</string>
-    <string name="findings_header_fmt">探针明细 (%1$d) · 点击展开完整取证</string>
-    <string name="filter_anomalies_only_fmt">仅异常(%1$d)</string>
+    <string name="findings_header_fmt">探针明细 (%1$d)</string>
+    <string name="filter_anomalies_only_fmt">仅看异常 · %1$d</string>
+    <string name="group_anomalies_fmt">异常项 (%1$d)</string>
+    <string name="group_clean_fmt">已通过 (%1$d)</string>
+    <string name="group_unavailable_fmt">不可用 / 跳过 (%1$d)</string>
+    <string name="menu_export_report">导出或复制报告</string>
+    <string name="hero_env_more">环境遥测</string>
+    <string name="hero_score_fmt">风险 %1$d/100</string>
+    <string name="raw_fields_show_all_fmt">展开全部 %1$d 项原始采样字段</string>
+    <string name="raw_fields_hide_all">收起原始采样字段</string>
+    <string name="settings_group_general">外观与常规</string>
+    <string name="settings_group_about">关于与研究声明</string>
+    <string name="settings_arch_expand">展开架构与兼容详情</string>
+    <string name="settings_arch_collapse">收起架构与兼容详情</string>
     <string name="empty_filter_msg">当前筛选条件下无异常项。</string>
 
     <string name="scanning_title">正在执行 6 阶段蜜罐探针流水线</string>
@@ -47,11 +59,11 @@
     <string name="intro_title">无 Root 蜜罐系统完整性研究</string>
     <string name="intro_subtitle">4 大技术域 · 55 项检测 · 6 阶段零污染流水线</string>
     <string name="intro_pillar_att_title">硬件证明与密钥链 (A1–A11)</string>
-    <string name="intro_pillar_att_desc">证明密钥双引擎、2016–2026 官方硬件根与 1,828 条离线吊销表、远程配置 CBOR、API 36 模块摘要与 APEX 闭环、密钥库操作句柄与 SOTER 生物密钥协议审计。</string>
+    <string name="intro_pillar_att_desc">官方硬件根与 1,828 条离线吊销表、RKP / KeyMint 协议与 SOTER 生物密钥全链路校验。</string>
     <string name="intro_pillar_zygisk_title">运行时、进程空间与系统服务 (B1–B18)</string>
-    <string name="intro_pillar_zygisk_desc">核心共享库脏页/代码段/符号表、CFI 影子页、编译守护套接字、信号处理器归属、隔离视角与早期读写记账、安装会话及可见性时序联合审计。</string>
+    <string name="intro_pillar_zygisk_desc">核心共享库完整性、CFI 与信号闭环、隔离视角、安装会话、可见性时序与跨服务配置账本。</string>
     <string name="intro_pillar_ksu_title">挂载拓扑、文件系统与内核底座 (C1–C9 · D1–D6)</string>
-    <string name="intro_pillar_ksu_desc">只读分区元数据与物理布局、挂载拓扑与挂载间隙、句柄与事件监控底层设备号、目录定位幂等性、预加载页内容比对、隔离孵化器策略、属性共享内存与策略时间戳断层。</string>
+    <string name="intro_pillar_ksu_desc">只读分区元数据与挂载间隙、事件句柄一致性、隔离孵化器策略、属性共享内存与策略时序。</string>
 
     <string name="hero_clean">环境纯净 · 全域通过</string>
     <string name="hero_suspicious">发现启发式异常信号</string>

@@ -34,8 +34,20 @@
     <string name="filter_attestation">Attest</string>
     <string name="filter_zygisk">Runtime</string>
     <string name="filter_ksu">Kernel/VFS</string>
-    <string name="findings_header_fmt">Probes (%1$d) · Tap for full forensics</string>
-    <string name="filter_anomalies_only_fmt">Alerts (%1$d)</string>
+    <string name="findings_header_fmt">Probes (%1$d)</string>
+    <string name="filter_anomalies_only_fmt">Alerts · %1$d</string>
+    <string name="group_anomalies_fmt">Alerts (%1$d)</string>
+    <string name="group_clean_fmt">Passed (%1$d)</string>
+    <string name="group_unavailable_fmt">Unavailable / Skipped (%1$d)</string>
+    <string name="menu_export_report">Export or copy report</string>
+    <string name="hero_env_more">Telemetry</string>
+    <string name="hero_score_fmt">Risk %1$d/100</string>
+    <string name="raw_fields_show_all_fmt">Show all %1$d raw telemetry fields</string>
+    <string name="raw_fields_hide_all">Hide raw telemetry fields</string>
+    <string name="settings_group_general">Appearance &amp; General</string>
+    <string name="settings_group_about">About &amp; Disclaimer</string>
+    <string name="settings_arch_expand">Show architecture &amp; compatibility</string>
+    <string name="settings_arch_collapse">Hide architecture &amp; compatibility</string>
     <string name="empty_filter_msg">No anomalies match the current filter.</string>
 
     <string name="scanning_title">Running 6-Phase Honeypot Probe Pipeline</string>
@@ -47,11 +59,11 @@
     <string name="intro_title">Non-Root Honeypot Integrity Research</string>
     <string name="intro_subtitle">4 Domains · 55 Probes · 6-Phase Zero-Pollution Pipeline</string>
     <string name="intro_pillar_att_title">Hardware Attestation &amp; Keystore (A1–A11)</string>
-    <string name="intro_pillar_att_desc">AttestKey dual-engine, Google 2016–2026 roots &amp; 1,828-entry CRL, RKP ProvisioningInfo CBOR, API 36 MODULE_HASH/APEX closure, Keystore2 lifecycle &amp; SOTER biometric key protocol.</string>
+    <string name="intro_pillar_att_desc">Google hardware roots, 1,828 offline CRL entries, RKP &amp; KeyMint bounds, and SOTER biometric keys.</string>
     <string name="intro_pillar_zygisk_title">Runtime, Process Memory &amp; Services (B1–B18)</string>
-    <string name="intro_pillar_zygisk_desc">Core ELF RELRO/BTI/text/GOT, CFI Shadow, abstract sockets, signal handlers, isolated profile/cgroup, early I/O accounting, install-session &amp; visibility timing audits.</string>
+    <string name="intro_pillar_zygisk_desc">Core ELF integrity, CFI &amp; signal closure, isolated views, install sessions, timing &amp; cross-service ledgers.</string>
     <string name="intro_pillar_ksu_title">Mounts, VFS &amp; Kernel Base (C1–C9 · D1–D6)</string>
-    <string name="intro_pillar_ksu_desc">RO partition metadata &amp; layout, mount-ID gaps &amp; overlay semantics, O_PATH &amp; inotify fdinfo, dir seek idempotency, preloaded VMA content, AppZygote SELinux, prop_area &amp; timestamp chronometer.</string>
+    <string name="intro_pillar_ksu_desc">RO partition layout &amp; mount gaps, inotify/fdinfo backing identity, AppZygote SELinux &amp; property trie.</string>
 
     <string name="hero_clean">Clean · All Domains Passed</string>
     <string name="hero_suspicious">Heuristic Anomalies Found</string>

@@ -29,13 +29,13 @@
 
 ## Key Highlights at a Glance
 
-| Dimension | `v2.6.5` Design Baseline |
+| Dimension | `v2.6.8` Design Baseline |
 | :--- | :--- |
 | **Sandbox Boundary** | Standard unprivileged app sandbox (no special permissions, `Seccomp=2`), all 55 checks run 100% offline; network permission is used solely for manual *Check Updates* in Settings (HTTPS only, GitHub hosts only, 64KB cap). |
 | **Native Core** | Zero-STL C++20 (`-DANDROID_STL=none -fno-exceptions -fno-rtti -fno-use-cxa-atexit`) + RAII primitives + minimal ARM64 / ARM32 / x86_64 syscall abstraction; 16KB ELF page-aligned on 64-bit with zero `libc++` / `__cxa_atexit` self-pollution. |
 | **Deterministic Invariants** | All 55 checks are anchored to AOSP and Linux kernel source-verified invariants and self-calibrated channels, with neutral anomaly titles, full summaries, core evidence strings, and complete `rawEvidence` telemetry. |
 | **Key & Biometric Verification** | Bundles Google official hardware attestation roots (2016–2026, including the post-quantum root) and **1,828** official offline revocation entries; integrates the official SOTER SDK (BSD-3-Clause); classifies 6 boot states and gracefully handles offline RKP. |
-| **Client & Verification** | Material 3 Expressive (collapsed cards, live phase progress & elapsed timer, EN/ZH UI, 3 theme modes, dynamic color, one-tap `.md` / JSON export); verified with 44 JVM unit tests, 95 native unit tests across `x86_64` & `arm64-v8a`, and 0 Release Lint errors. |
+| **Client & Verification** | Material 3 Expressive (compact segmented grouped cards, progressive telemetry/forensics disclosure, scroll-collapsing FAB, 3-tier responsive NavigationRail & two-pane dashboard, wavy live progress, EN/ZH UI, dynamic color, `.md` / JSON export); verified with 44 JVM unit tests, 95 native unit tests across `x86_64` & `arm64-v8a`, and 0 Release Lint errors. |
 
 ---
 
@@ -51,7 +51,7 @@
 
 ### 1.2 Zero-Pollution 6-Phase Pipeline
 
-Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.6.5` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process — backed by per-engine watchdogs, bounded native `fork()` reaping, and adaptive RKP-timeout AttestKey acceleration.
+Running checks in arbitrary order makes them interfere with each other (an early `fork()` changes memory page state, an early library load changes linker state, and concurrent hardware key operations evict each other's slots). `v2.6.8` therefore orders all checks into 6 phases by side-effect level: the first two phases "freeze the scene" with read-only sampling, later phases run checks with side effects, and anything that alters process state runs in a disposable child process or a separate process — backed by per-engine watchdogs, bounded native `fork()` reaping, and adaptive RKP-timeout AttestKey acceleration.
 
 ```mermaid
 flowchart TD

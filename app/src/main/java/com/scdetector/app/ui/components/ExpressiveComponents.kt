@@ -2,8 +2,10 @@ package com.scdetector.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +13,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -34,9 +40,11 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,9 +77,28 @@ import com.scdetector.app.HoneyBadgerFinding
 import com.scdetector.app.R
 import com.scdetector.app.UnifiedHoneyBadgerReport
 import com.scdetector.app.ui.i18n.ProbeLocalizer
+import com.scdetector.app.ui.theme.ExpressiveGroupShapes
+import com.scdetector.app.ui.theme.ExpressiveSpacing
+import com.scdetector.app.ui.theme.expressiveCard
+import com.scdetector.app.ui.theme.expressiveInset
+import com.scdetector.app.ui.theme.isLightPalette
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+
+@Composable
+fun SectionGroupLabel(
+    text: String,
+    color: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+        color = color,
+        modifier = modifier.padding(start = 4.dp, top = 2.dp, bottom = 4.dp),
+    )
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -81,6 +109,33 @@ fun <T> ExpressiveSegmentedGroup(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    if (fontScale >= 1.15f && items.size >= 4) {
+        // Under large accessibility font scales, switch to horizontally scrollable FilterChips so labels never clip.
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items.forEach { item ->
+                val isChecked = item == selected
+                FilterChip(
+                    selected = isChecked,
+                    onClick = { onSelect(item) },
+                    label = {
+                        Text(
+                            text = labelOf(item),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                        )
+                    },
+                )
+            }
+        }
+        return
+    }
+
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -97,8 +152,10 @@ fun <T> ExpressiveSegmentedGroup(
                 checked = isChecked,
                 onCheckedChange = { checked -> if (checked) onSelect(item) },
                 shapes = shapes,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = labelOf(item),
@@ -132,14 +189,14 @@ fun StatusPill(
         Text(
             text = text,
             style = if (compact) {
-                MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
             } else {
-                MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
-                horizontal = if (compact) 7.dp else 8.dp,
+                horizontal = if (compact) 8.dp else 10.dp,
                 vertical = if (compact) 2.dp else 3.dp,
             ),
         )
@@ -153,11 +210,8 @@ fun ExpressiveScanningCard(
     elapsedSec: Int = 0,
     modifier: Modifier = Modifier,
 ) {
-    val titleText = if (elapsedSec > 0) {
-        stringResource(R.string.scanning_title_elapsed_fmt, elapsedSec)
-    } else {
-        stringResource(R.string.scanning_title)
-    }
+    val cs = MaterialTheme.colorScheme
+    val titleText = stringResource(R.string.scanning_title)
     val subText = when (stageKey) {
         "native" -> stringResource(R.string.scanning_stage_native)
         "rkpd_fallback" -> stringResource(R.string.scanning_stage_rkpd_fallback)
@@ -167,133 +221,165 @@ fun ExpressiveScanningCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ContainedLoadingIndicator(modifier = Modifier.size(38.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = subText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
-    val cookie9Shape = MaterialShapes.Cookie9Sided.toShape()
-    val burstShape = MaterialShapes.SoftBurst.toShape()
-    val cloverShape = MaterialShapes.Clover4Leaf.toShape()
-    val cookie7Shape = MaterialShapes.Cookie7Sided.toShape()
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = cs.secondaryContainer,
+        contentColor = cs.onSecondaryContainer,
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(ExpressiveSpacing.HeroPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ContainedLoadingIndicator(modifier = Modifier.size(38.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.onSecondaryContainer,
+                    )
+                    Text(
+                        text = subText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSecondaryContainer.copy(alpha = 0.85f),
+                    )
+                }
+                if (elapsedSec > 0) {
+                    StatusPill(
+                        text = "${elapsedSec}s",
+                        containerColor = cs.onSecondaryContainer.copy(alpha = 0.14f),
+                        contentColor = cs.onSecondaryContainer,
+                        compact = true,
+                    )
+                }
+            }
+            LinearWavyProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = cs.secondary,
+                trackColor = cs.onSecondaryContainer.copy(alpha = 0.16f),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun ExpressiveIntroCard(modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    val cookie9Shape = MaterialShapes.Cookie9Sided.toShape()
+    val pillars = listOf(
+        Triple(
+            Icons.Rounded.Key,
+            stringResource(R.string.intro_pillar_att_title),
+            stringResource(R.string.intro_pillar_att_desc),
+        ),
+        Triple(
+            Icons.Rounded.Memory,
+            stringResource(R.string.intro_pillar_zygisk_title),
+            stringResource(R.string.intro_pillar_zygisk_desc),
+        ),
+        Triple(
+            Icons.Rounded.Security,
+            stringResource(R.string.intro_pillar_ksu_title),
+            stringResource(R.string.intro_pillar_ksu_desc),
+        ),
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(ExpressiveSpacing.CardGap),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = cs.primaryContainer.copy(alpha = if (cs.isLightPalette()) 0.60f else 0.42f),
+            contentColor = cs.onPrimaryContainer,
+        ) {
+            Row(
+                modifier = Modifier.padding(ExpressiveSpacing.HeroPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(cookie9Shape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(cs.primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp),
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
-                Column {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = stringResource(R.string.intro_title),
                         style = MaterialTheme.typography.titleMediumEmphasized,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = cs.onPrimaryContainer,
                     )
                     Text(
                         text = stringResource(R.string.intro_subtitle),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = cs.onPrimaryContainer.copy(alpha = 0.85f),
                     )
                 }
             }
-
-            IntroPillarRow(
-                icon = Icons.Rounded.Key,
-                shape = burstShape,
-                title = stringResource(R.string.intro_pillar_att_title),
-                desc = stringResource(R.string.intro_pillar_att_desc),
-            )
-            IntroPillarRow(
-                icon = Icons.Rounded.Memory,
-                shape = cloverShape,
-                title = stringResource(R.string.intro_pillar_zygisk_title),
-                desc = stringResource(R.string.intro_pillar_zygisk_desc),
-            )
-            IntroPillarRow(
-                icon = Icons.Rounded.Security,
-                shape = cookie7Shape,
-                title = stringResource(R.string.intro_pillar_ksu_title),
-                desc = stringResource(R.string.intro_pillar_ksu_desc),
-            )
         }
-    }
-}
 
-@Composable
-private fun IntroPillarRow(
-    icon: ImageVector,
-    shape: Shape,
-    title: String,
-    desc: String,
-) {
-    Row(
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(shape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                desc,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(ExpressiveSpacing.GroupItemGap)) {
+            pillars.forEachIndexed { idx, (icon, title, desc) ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = ExpressiveGroupShapes.forIndex(idx, pillars.size),
+                    color = cs.expressiveCard(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(ExpressiveSpacing.CardPadding),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = cs.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = cs.onSurface,
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -303,9 +389,11 @@ private fun IntroPillarRow(
 fun ExpressiveHeroVerdictCard(
     report: UnifiedHoneyBadgerReport,
     elapsedMs: Long,
+    selectedDomainKey: String = "all",
     onDomainClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var envExpanded by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val containerColor = when (report.overallVerdict) {
         "CLEAN" -> cs.tertiaryContainer
@@ -349,6 +437,11 @@ fun ExpressiveHeroVerdictCard(
         "UNAVAILABLE" -> stringResource(R.string.hero_unavailable)
         else -> stringResource(R.string.hero_detected_fmt, report.totalTier1Hits)
     }
+    val secStr = if (elapsedMs >= 1000L) {
+        String.format(Locale.US, "%.1fs", elapsedMs / 1000.0)
+    } else {
+        "${elapsedMs}ms"
+    }
 
     Surface(
         modifier = modifier
@@ -359,10 +452,15 @@ fun ExpressiveHeroVerdictCard(
         contentColor = onContainerColor,
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(ExpressiveSpacing.HeroPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Layer 1: Compact Expressive verdict header (tapping toggles low-level telemetry pills)
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { envExpanded = !envExpanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -393,40 +491,37 @@ fun ExpressiveHeroVerdictCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = stringResource(
-                            R.string.hero_meta_fmt,
-                            report.totalScore,
-                            report.uid,
-                            report.seccompMode,
-                            report.seccompFilters,
-                        ),
+                        text = "${stringResource(R.string.hero_score_fmt, report.totalScore)} · ${stringResource(R.string.pill_probes_fmt, report.findings.size)} · $secStr",
                         style = MaterialTheme.typography.labelSmall,
                         color = onContainerColor.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                StatusPill("T1: ${report.totalTier1Hits}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
-                StatusPill(
-                    stringResource(R.string.pill_probes_fmt, report.findings.size),
-                    onContainerColor.copy(alpha = 0.12f),
-                    onContainerColor,
-                    compact = true,
+                Icon(
+                    imageVector = if (envExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = stringResource(if (envExpanded) R.string.cd_collapse else R.string.cd_expand),
+                    tint = onContainerColor.copy(alpha = 0.72f),
+                    modifier = Modifier.size(20.dp),
                 )
-                StatusPill("ELF: ${report.elfLibsChecked}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
-                StatusPill("RO: ${report.roFilesScanned}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
-                val secStr = if (elapsedMs >= 1000L) String.format(Locale.US, "%.1fs", elapsedMs / 1000.0) else "${elapsedMs}ms"
-                StatusPill(secStr, onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
             }
 
-            HorizontalDivider(color = onContainerColor.copy(alpha = 0.14f))
+            // Optional progressive telemetry strip (collapsed by default so Hero stays compact!)
+            AnimatedVisibility(visible = envExpanded) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusPill("T1: ${report.totalTier1Hits}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                    StatusPill("UID: ${report.uid}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                    StatusPill("Seccomp: ${report.seccompMode}/${report.seccompFilters}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                    StatusPill("ELF: ${report.elfLibsChecked}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                    StatusPill("RO: ${report.roFilesScanned}", onContainerColor.copy(alpha = 0.12f), onContainerColor, compact = true)
+                }
+            }
 
+            // Layer 2: Compact 3-domain tiles (full domain titles, zero ellipsis!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -434,6 +529,7 @@ fun ExpressiveHeroVerdictCard(
                 report.domains.forEach { dom ->
                     DomainCompactTile(
                         domain = dom,
+                        selected = selectedDomainKey == dom.key,
                         onContainerColor = onContainerColor,
                         onClick = { onDomainClick(dom.key) },
                         modifier = Modifier.weight(1f),
@@ -447,6 +543,7 @@ fun ExpressiveHeroVerdictCard(
 @Composable
 private fun DomainCompactTile(
     domain: DomainSummary,
+    selected: Boolean,
     onContainerColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -470,14 +567,16 @@ private fun DomainCompactTile(
         "SUSPICIOUS" -> "S:${domain.score}"
         else -> "T1:${domain.tier1Hits}"
     }
+    val tileShape = RoundedCornerShape(12.dp)
 
     Surface(
         modifier = modifier
-            .clip(MaterialTheme.shapes.small)
+            .clip(tileShape)
             .clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.small,
-        color = onContainerColor.copy(alpha = 0.08f),
+        shape = tileShape,
+        color = onContainerColor.copy(alpha = if (selected) 0.16f else 0.08f),
         contentColor = onContainerColor,
+        border = if (selected) BorderStroke(1.5.dp, onContainerColor.copy(alpha = 0.55f)) else null,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
@@ -495,8 +594,7 @@ private fun DomainCompactTile(
                 )
                 Text(
                     text = shortTitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -521,7 +619,6 @@ fun ExpressiveAttestationCard(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
-    val cloverShape = MaterialShapes.Clover4Leaf.toShape()
     val rawBlock = remember(telemetry, kernelRelease) {
         buildString {
             appendLine("BootClass  : ${telemetry.bootStateClass}")
@@ -538,27 +635,38 @@ fun ExpressiveAttestationCard(
         }
     }
 
+    val bootPillColors = when {
+        telemetry.bootStateClass.contains("GREEN", ignoreCase = true) && !telemetry.bootStateClass.contains("SPOOF", ignoreCase = true) ->
+            cs.tertiaryContainer to cs.onTertiaryContainer
+        telemetry.bootStateClass.contains("YELLOW", ignoreCase = true) || telemetry.bootStateClass.contains("UNPINNED", ignoreCase = true) ->
+            cs.secondaryContainer to cs.onSecondaryContainer
+        else -> cs.errorContainer to cs.onErrorContainer
+    }
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = cs.surfaceContainerLow,
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+        shape = ExpressiveGroupShapes.Single,
+        color = cs.expressiveCard(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(ExpressiveSpacing.CardPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable { expanded = !expanded },
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = !expanded }
+                    .heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(cloverShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(cs.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -569,17 +677,22 @@ fun ExpressiveAttestationCard(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
                     Text(
                         text = stringResource(R.string.att_card_title),
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
                         color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${telemetry.bootStateClass} · ${telemetry.rootClassification}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = cs.onSurfaceVariant,
+                        color = bootPillColors.second.takeIf { !telemetry.bootStateClass.contains("GREEN", ignoreCase = true) }
+                            ?: cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -592,6 +705,7 @@ fun ExpressiveAttestationCard(
                 )
             }
 
+            // Clean compact 3-pod summary strip (2 lines per pod, zero clutter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -599,69 +713,92 @@ fun ExpressiveAttestationCard(
                 TelemetryPod(
                     label = stringResource(R.string.att_pod_sec_level),
                     value = telemetry.attestationSecLevel,
-                    sub = "v${telemetry.attestationVersion}/${telemetry.keyMintVersion}",
                     modifier = Modifier.weight(1f),
                 )
                 TelemetryPod(
                     label = stringResource(R.string.att_pod_boot),
-                    value = telemetry.verifiedBootState,
-                    sub = when (telemetry.deviceLocked) {
+                    value = when (telemetry.deviceLocked) {
                         true -> stringResource(R.string.att_locked)
                         false -> stringResource(R.string.att_unlocked)
-                        null -> "-"
+                        null -> telemetry.verifiedBootState
                     },
                     modifier = Modifier.weight(1f),
                 )
                 TelemetryPod(
                     label = stringResource(R.string.att_pod_matrix),
                     value = "${if (telemetry.teeEcOk) "EC" else "-"}·${if (telemetry.teeRsaOk) "RSA" else "-"}·${if (telemetry.strongBoxOk) "SB" else "-"}",
-                    sub = stringResource(
-                        R.string.att_chain_der_fmt,
-                        telemetry.chainLength,
-                        if (telemetry.derOrderValid) "OK" else "ERR",
-                    ),
                     modifier = Modifier.weight(1f),
                 )
             }
 
             AnimatedVisibility(visible = expanded) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = cs.surfaceContainerHigh,
+                    shape = RoundedCornerShape(14.dp),
+                    color = cs.expressiveInset(),
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ExpressiveSpacing.InnerPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = stringResource(R.string.att_expanded_title),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = cs.primary,
                                 modifier = Modifier.weight(1f),
                             )
-                            IconButton(
-                                onClick = { onCopyTelemetry(rawBlock) },
-                            ) {
+                            IconButton(onClick = { onCopyTelemetry(rawBlock) }) {
                                 Icon(
                                     imageVector = Icons.Rounded.ContentCopy,
                                     contentDescription = stringResource(R.string.cd_copy_details),
                                     tint = cs.primary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                         }
+
                         SelectionContainer {
-                            Text(
-                                text = rawBlock,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = cs.onSurfaceVariant,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                StructuredKvRow("Boot / Lock", "${telemetry.verifiedBootState} · ${telemetry.bootStateClass}")
+                                StructuredKvRow("Attest / KeyMint", "v${telemetry.attestationVersion} / v${telemetry.keyMintVersion} · ${stringResource(R.string.att_chain_der_fmt, telemetry.chainLength, if (telemetry.derOrderValid) "OK" else "ERR")}")
+                                StructuredKvRow("RKP / CRL", "vb=${telemetry.rkpVbState.ifBlank { "-" }} · CRL=${telemetry.crlStatus}")
+                                StructuredKvRow("Patches", "OS=${telemetry.osPatchLevel ?: "-"} · Boot=${telemetry.bootPatchLevel ?: "-"} · Vendor=${telemetry.vendorPatchLevel ?: "-"}")
+                                StructuredKvRow("ModHash724", "${telemetry.hasModuleHash} · OSVer=${telemetry.osVersion ?: "-"}")
+                                StructuredKvRow("Kernel", kernelRelease.ifBlank { "-" })
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 2.dp),
+                                    color = cs.outlineVariant.copy(alpha = 0.45f),
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = cs.expressiveCard(),
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            appendLine("VBH    : ${telemetry.verifiedBootHashHex.ifBlank { "(none)" }}")
+                                            appendLine("vbmeta : ${telemetry.propVbmetaDigest.ifBlank { "(none)" }}")
+                                            appendLine("VBK    : ${telemetry.verifiedBootKeyHex.ifBlank { "(none)" }}")
+                                            append("pVBK   : ${telemetry.propVbmetaPubKeyDigest.ifBlank { "(none)" }}")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 17.sp,
+                                        ),
+                                        color = cs.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -671,17 +808,39 @@ fun ExpressiveAttestationCard(
 }
 
 @Composable
+private fun StructuredKvRow(key: String, value: String) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = key,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = cs.onSurface,
+            modifier = Modifier.weight(0.36f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.weight(0.64f),
+        )
+    }
+}
+
+@Composable
 private fun TelemetryPod(
     label: String,
     value: String,
-    sub: String,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
-        shape = MaterialTheme.shapes.small,
-        color = cs.surfaceContainerHigh,
+        shape = RoundedCornerShape(10.dp),
+        color = cs.expressiveInset(),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -689,7 +848,7 @@ private fun TelemetryPod(
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -697,18 +856,11 @@ private fun TelemetryPod(
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
                 ),
                 color = cs.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = sub,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
-                color = cs.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -745,49 +897,45 @@ private fun parseRawEvidenceRows(rawJson: String?): List<Pair<String, String>> {
     }.getOrDefault(emptyList())
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveFindingCard(
     finding: HoneyBadgerFinding,
     onCopyEvidence: (String) -> Unit,
     modifier: Modifier = Modifier,
+    shape: Shape = ExpressiveGroupShapes.Single,
 ) {
-    var expanded by rememberSaveable(finding.id) {
-        mutableStateOf(false)
-    }
+    var expanded by rememberSaveable(finding.id) { mutableStateOf(false) }
+    var showAllRaw by rememberSaveable(finding.id) { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
+    val isLight = cs.isLightPalette()
     val config = LocalConfiguration.current
     val isZh = remember(config) { ProbeLocalizer.isChinese(config) }
     val displayTitle = remember(finding.id, finding.title, isZh) { ProbeLocalizer.title(finding, isZh) }
     val displaySummary = remember(finding.id, finding.summary, finding.verdict, isZh) { ProbeLocalizer.summary(finding, isZh) }
+    val isAlert = finding.verdict == "DETECTED" || finding.verdict == "SUSPICIOUS"
 
-    val badgeShape = when (finding.verdict) {
-        "DETECTED" -> MaterialShapes.Gem.toShape()
-        "SUSPICIOUS" -> MaterialShapes.SoftBurst.toShape()
-        "UNAVAILABLE" -> MaterialShapes.Cookie7Sided.toShape()
-        else -> MaterialShapes.Cookie9Sided.toShape()
-    }
     val (cardBg, badgeBg, badgeFg, icon) = when (finding.verdict) {
         "DETECTED" -> Tuple4(
-            cs.errorContainer.copy(alpha = 0.42f),
+            cs.errorContainer.copy(alpha = if (isLight) 0.50f else 0.36f),
             cs.error,
             cs.onError,
             Icons.Rounded.GppBad,
         )
         "SUSPICIOUS" -> Tuple4(
-            cs.secondaryContainer.copy(alpha = 0.50f),
+            cs.secondaryContainer.copy(alpha = if (isLight) 0.58f else 0.38f),
             cs.secondary,
             cs.onSecondary,
             Icons.Rounded.WarningAmber,
         )
         "UNAVAILABLE" -> Tuple4(
-            cs.surfaceContainerLow,
+            cs.expressiveCard(),
             cs.surfaceContainerHighest,
             cs.onSurfaceVariant,
             Icons.Rounded.Shield,
         )
         else -> Tuple4(
-            cs.surfaceContainerLow,
+            cs.expressiveCard(),
             cs.tertiaryContainer,
             cs.onTertiaryContainer,
             Icons.Rounded.CheckCircle,
@@ -825,15 +973,17 @@ fun ExpressiveFindingCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .clickable { expanded = !expanded },
-        shape = MaterialTheme.shapes.medium,
+            .clip(shape)
+            .clickable { expanded = !expanded }
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()),
+        shape = shape,
         color = cardBg,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Compact primary row matching original height with reduced visual density
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -841,7 +991,7 @@ fun ExpressiveFindingCard(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(badgeShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(badgeBg),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -853,59 +1003,69 @@ fun ExpressiveFindingCard(
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (finding.code.isNotEmpty()) {
-                            StatusPill(
-                                text = finding.code,
-                                containerColor = cs.surfaceContainerHighest,
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = cs.surfaceContainerHighest,
                                 contentColor = cs.primary,
-                                compact = true,
-                            )
+                            ) {
+                                Text(
+                                    text = finding.code,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                         Text(
                             text = displayTitle,
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
                             color = cs.onSurface,
                             maxLines = if (expanded) Int.MAX_VALUE else 1,
-                            overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                     }
+
                     if (!expanded) {
-                        Text(
-                            text = displaySummary,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        // Show 1 concise summary line for alerts (preserving compact card height); keep passing rows at 2 lines.
+                        if (isAlert) {
+                            Text(
+                                text = displaySummary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                color = cs.onSurface.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         val metaLine = buildString {
                             append(if (finding.tier == 1) "T1" else "T2")
                             append(" · ")
                             append(domainText)
-                            append(" · P")
-                            append(finding.phase)
                             if (durStr.isNotEmpty()) {
                                 append(" · ")
                                 append(durStr)
                             }
-                            if (rawFieldsLabel.isNotEmpty()) {
+                            if (rawFieldsLabel.isNotEmpty() && !isAlert) {
                                 append(" · ")
                                 append(rawFieldsLabel)
                             }
                         }
                         Text(
                             text = metaLine,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = cs.onSurfaceVariant.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -914,7 +1074,7 @@ fun ExpressiveFindingCard(
 
                 Column(
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     StatusPill(
                         text = shortVerdict,
@@ -931,52 +1091,41 @@ fun ExpressiveFindingCard(
                 }
             }
 
+            // Expanded progressive forensics panel
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusPill(
-                            text = stringResource(if (finding.tier == 1) R.string.tier1_label else R.string.tier2_label),
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurface,
-                            compact = true,
-                        )
-                        StatusPill(
-                            text = domainText,
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurfaceVariant,
-                            compact = true,
-                        )
-                        StatusPill(
-                            text = "Phase ${finding.phase} · ${finding.isolation}",
-                            containerColor = cs.surfaceContainerHigh,
-                            contentColor = cs.onSurfaceVariant,
-                            compact = true,
-                        )
-                        if (durStr.isNotEmpty()) {
-                            StatusPill(
-                                text = durStr,
-                                containerColor = cs.surfaceContainerHigh,
-                                contentColor = cs.primary,
-                                compact = true,
-                            )
-                        }
-                    }
+                    // Clean metadata summary line instead of 4 redundant pill boxes
+                    Text(
+                        text = buildString {
+                            append(stringResource(if (finding.tier == 1) R.string.tier1_label else R.string.tier2_label))
+                            append(" · ")
+                            append(domainText)
+                            append(" · P")
+                            append(finding.phase)
+                            append(" (")
+                            append(finding.isolation)
+                            append(")")
+                            if (durStr.isNotEmpty()) {
+                                append(" · ")
+                                append(durStr)
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = cs.onSurfaceVariant,
+                    )
 
                     Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = cs.surfaceContainerHighest.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.expressiveInset(),
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(ExpressiveSpacing.InnerPadding),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -984,9 +1133,10 @@ fun ExpressiveFindingCard(
                             ) {
                                 Text(
                                     text = stringResource(R.string.finding_forensics_title_fmt, ProbeLocalizer.displayId(finding)),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = cs.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(
@@ -1012,66 +1162,78 @@ fun ExpressiveFindingCard(
                                         imageVector = Icons.Rounded.ContentCopy,
                                         contentDescription = stringResource(R.string.cd_copy_forensics),
                                         tint = cs.primary,
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }
 
                             SelectionContainer {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
                                             text = stringResource(R.string.section_summary),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = cs.onSurface,
                                         )
                                         Text(
                                             text = displaySummary,
-                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = cs.onSurfaceVariant,
                                         )
                                     }
 
                                     if (finding.evidence.isNotBlank()) {
-                                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
                                                 text = stringResource(R.string.section_evidence),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                 color = cs.onSurface,
                                             )
-                                            Text(
-                                                text = finding.evidence,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 11.sp,
-                                                    lineHeight = 16.sp,
-                                                ),
-                                                color = cs.onSurfaceVariant,
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = cs.expressiveCard(),
+                                            ) {
+                                                Text(
+                                                    text = finding.evidence,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 11.5.sp,
+                                                        lineHeight = 17.sp,
+                                                    ),
+                                                    color = cs.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(10.dp),
+                                                )
+                                            }
                                         }
                                     }
 
                                     if (rawRows.isNotEmpty()) {
-                                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.45f))
+                                        val needsCollapse = rawRows.size > 6
+                                        val displayedRows = if (needsCollapse && !showAllRaw) rawRows.take(4) else rawRows
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 text = stringResource(R.string.section_raw_fields_fmt, rawRows.size),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                                 color = cs.onSurface,
                                             )
-                                            rawRows.forEach { (k, v) ->
-                                                if (v.contains('\n')) {
-                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            displayedRows.forEach { (k, v) ->
+                                                val stackVertically = v.contains('\n') || v.length > 36 || k.length > 22
+                                                if (stackVertically) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 2.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    ) {
                                                         Text(
                                                             text = k,
                                                             style = MaterialTheme.typography.labelSmall.copy(
                                                                 fontFamily = FontFamily.Monospace,
                                                                 fontWeight = FontWeight.SemiBold,
-                                                                fontSize = 11.sp,
                                                             ),
                                                             color = cs.primary,
                                                         )
@@ -1079,8 +1241,8 @@ fun ExpressiveFindingCard(
                                                             text = v,
                                                             style = MaterialTheme.typography.bodySmall.copy(
                                                                 fontFamily = FontFamily.Monospace,
-                                                                fontSize = 10.5.sp,
-                                                                lineHeight = 15.sp,
+                                                                fontSize = 11.5.sp,
+                                                                lineHeight = 17.sp,
                                                             ),
                                                             color = cs.onSurfaceVariant,
                                                             modifier = Modifier.padding(start = 8.dp),
@@ -1088,28 +1250,67 @@ fun ExpressiveFindingCard(
                                                     }
                                                 } else {
                                                     Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 1.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                         verticalAlignment = Alignment.Top,
                                                     ) {
                                                         Text(
                                                             text = k,
                                                             style = MaterialTheme.typography.labelSmall.copy(
                                                                 fontFamily = FontFamily.Monospace,
-                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
                                                             ),
                                                             color = cs.primary,
-                                                            modifier = Modifier.weight(0.44f),
+                                                            modifier = Modifier.weight(0.45f),
                                                         )
                                                         Text(
                                                             text = v,
                                                             style = MaterialTheme.typography.bodySmall.copy(
                                                                 fontFamily = FontFamily.Monospace,
-                                                                fontSize = 11.sp,
-                                                                lineHeight = 15.sp,
+                                                                fontSize = 11.5.sp,
+                                                                lineHeight = 17.sp,
                                                             ),
                                                             color = cs.onSurfaceVariant,
-                                                            modifier = Modifier.weight(0.56f),
+                                                            modifier = Modifier.weight(0.55f),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (needsCollapse) {
+                                                Spacer(Modifier.height(2.dp))
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { showAllRaw = !showAllRaw }
+                                                        .heightIn(min = 42.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = cs.expressiveCard(),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = if (showAllRaw) {
+                                                                stringResource(R.string.raw_fields_hide_all)
+                                                            } else {
+                                                                stringResource(R.string.raw_fields_show_all_fmt, rawRows.size)
+                                                            },
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = cs.primary,
+                                                        )
+                                                        Spacer(Modifier.size(4.dp))
+                                                        Icon(
+                                                            imageVector = if (showAllRaw) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                            contentDescription = null,
+                                                            tint = cs.primary,
+                                                            modifier = Modifier.size(18.dp),
                                                         )
                                                     }
                                                 }

@@ -17,7 +17,7 @@
 3. 對自身 UID 呼叫 `setpriority(PRIO_USER, my_uid, +10)` 會永久降低本行程排程優先權（改傳 `-20` 可在 `find_user()` 之後因權限不足回傳 `-EACCES`，達成零副作用等效觀測）；
 4. 並發 `Signature.initSign()` 硬體槽位壓測若先於常規金鑰證明執行，會觸發安全晶片 LRU 驅逐並干擾正常金鑰操作。
 
-因此 `v2.6.5` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（相容 `arm64-v8a`/`armeabi-v7a`/`x86_64`，零自污染）：Phase 0–1 先凍結現場，再以引擎級看門狗並發扇出獨立引擎，並配備 Native `fork()` 超時回收與系統 RKP 網路超時自適應 `setAttestKeyAlias` 硬體加速：
+因此 `v2.6.8` 在零 STL C++20 原生引擎 [hb_engine.cpp](../native-core/src/hb_engine.cpp)、[hb_snapshot.cpp](../native-core/src/hb_snapshot.cpp)、[hb_arch_syscall.hpp](../native-core/src/hb_arch_syscall.hpp) 與 [HoneypotViewModel.kt](../app/src/main/java/com/scdetector/app/HoneypotViewModel.kt) 中強制實施以下拓撲序（相容 `arm64-v8a`/`armeabi-v7a`/`x86_64`，零自污染）：Phase 0–1 先凍結現場，再以引擎級看門狗並發扇出獨立引擎，並配備 Native `fork()` 超時回收與系統 RKP 網路超時自適應 `setAttestKeyAlias` 硬體加速：
 
 | 階段 | 模式 | 執行內容與隔離機制 | 消費的檢測項 |
 | :--- | :--- | :--- | :--- |

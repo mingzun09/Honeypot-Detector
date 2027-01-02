@@ -1,24 +1,24 @@
 {
-  "version": "2.6.5",
-  "versionCode": 265,
-  "tag": "v2.6.5",
+  "version": "2.6.8",
+  "versionCode": 268,
+  "tag": "v2.6.8",
   "releaseDate": "2027-01-02",
   "minSdk": 28,
   "abi": "arm64-v8a,armeabi-v7a,x86_64",
-  "apkName": "HoneypotDetector-v2.6.5-multiabi.apk",
-  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.5/HoneypotDetector-v2.6.5-multiabi.apk",
-  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.5",
-  "sha256": "27a7fed1b5ed2ec824959ad69ef64994315c5e9004c6d28c396895abce62543e",
+  "apkName": "HoneypotDetector-v2.6.8-multiabi.apk",
+  "apkUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/download/v2.6.8/HoneypotDetector-v2.6.8-multiabi.apk",
+  "releaseUrl": "https://github.com/mingzun09/Honeypot-Detector/releases/tag/v2.6.8",
+  "sha256": "738da18e2f4714370e9b3c28a9567fa6b0c15562e1ae05ac7abe3d4d3a78d0c4",
   "changelog": {
     "zh": [
-      "新增 Phase 5 探针 [B18]「跨服务包可见性与系统配置账本审计」（cross_service_pkg_oracle），总探针数增至 55 项（域 B 24 项），采纳并优化社区 Issue #5（致谢 @QiuVQ67，灵感来源 AppVis）",
-      "B18 零权限、零 Hidden API 绕过集成 5 条自校准子通道：① Android 15+ 纯公开 SDK LauncherApps#getAppMarketActivityIntent 三点单例校准（覆盖商店/伪造商店来源包并抓捕粗暴返 null Hook）；② AOSP DPMS 日历策略差分（修正阳性对照为 android，targetSdk=36 严格沙盒优雅降级）；③ DeviceIdleController 裂脑校验与 QUERY_ALL_PACKAGES 门控防原厂误报；④ 品牌门控 OEM 只读通道（ColorOS/Oplus 实机验证 OplusActivityManager#isProcessRunning 与 ISecurityPermissionService 穿透 HMA 5/5 检出并同步联动 A11，另覆小米/三星/vivo 公开权限库/荣耀）；⑤ 41 项多品牌 Settings 与 Bionic 原生属性配置账本",
-      "新增 B18 权限/配置账本与 B17 Binder 时序的跨通道联合提权（防止 HMA 拦截 B16 时把在机隐藏包误标为残留），通过全部 44 项 JVM 单测、95 项原生单测与 Release Lint 0 错误校验"
+      "全面优化 Material 3 Expressive 界面布局与信息密度：保持原有精致紧凑卡片尺寸的同时，建立自适应深浅色及动态取色的三层表面对比（柔和画布 + 清晰卡片 + 内嵌块），引入 MD3E 分段圆角分组列表（按「异常项 / 已通过 / 不可用」清晰分区）与波浪进度条",
+      "精简首屏与卡片视觉噪点：顶栏报告导出收敛为统一菜单（保留导出 .md / 复制 Markdown / 复制 JSON），主裁决卡底层遥测与探针长原始字段支持渐进折叠展开，硬件证明遥测卡收紧为清爽双行指标槽，筛选区「仅看异常」左移避开右下角且 FAB 随滚动自动收拢",
+      "新增 3 档宽屏响应式适配（Compact 手机 / Medium 平板折叠屏左侧 NavigationRail / Expanded 840dp+ 双栏主从仪表盘与双栏设置页），设置页按使用频率重排并统一 >=48–50dp 触控热区；业务逻辑与全部 55 项探针零改动，通过 44 项 JVM 单测与 Release Lint 0 错误校验"
     ],
     "en": [
-      "Added Phase-5 probe [B18] Cross-Service Package Visibility & System Ledger Audit (cross_service_pkg_oracle), expanding total probes to 55 (Domain B: 24), adopting and hardening community Issue #5 (thanks @QiuVQ67, inspired by AppVis)",
-      "B18 integrates 5 zero-permission, zero-Hidden-API-bypass self-calibrated channels: (1) Android 15+ pure public SDK LauncherApps#getAppMarketActivityIntent with 3-point singleton calibration and blunt return-null hook detection; (2) AOSP DPMS calendar policy differential (fixed 'android' positive control, clean fallback under targetSdk 36); (3) DeviceIdleController S_aux ⊆ S_PMS split check with QUERY_ALL_PACKAGES gating to prevent stock AppsFilter FP; (4) brand-gated OEM read-only adapters (ColorOS/Oplus verified live on PLK110 with 5/5 HMA-hidden recall & A11 SOTER corroboration, plus Xiaomi/Samsung/Vivo public permission provider/Honor); (5) 41-entry multi-brand Settings & Bionic native property ledger",
-      "Added cross-channel corroboration between B18 permission/config ledgers and B17 Binder timing (preventing installed HMA-hidden packages from being mislabeled stale when B16 is hooked); passes 44 JVM unit tests, 95 native tests, and 0 Release Lint errors"
+      "Systematically refined Material 3 Expressive layout and visual density while preserving compact card ergonomics: introduced light/dark & Material You adaptive 3-tier tonal surfaces, MD3E segmented grouped list corners (grouped by Alerts / Passed / Unavailable), and wavy expressive progress indicator",
+      "Reduced first-screen clutter via progressive disclosure: consolidated TopAppBar report actions into one export menu (.md / Markdown / JSON), made Hero low-level sandbox telemetry and long (>6) rawEvidence blocks collapsible, streamlined attestation pods to 2 clean lines, repositioned the Alerts-only chip clear of the FAB, and added scroll-collapsing FAB",
+      "Added 3-tier responsive breakpoints (Compact phone / Medium NavigationRail / Expanded 840dp+ two-pane dashboard and two-column Settings), reordered Settings by usage frequency with accessible touch targets; zero probe logic changes, passing 44 JVM unit tests and 0 Release Lint errors"
     ]
   }
 }
